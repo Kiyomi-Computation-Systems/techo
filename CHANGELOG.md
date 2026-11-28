@@ -107,6 +107,20 @@ Each release's changes. Dates are UTC.
   their counts, and `POST /v1/tags/rename` and `/remove` change a tag on up to
   500 nodes a call, with no `If-Match` and no copy kept. The seventh
   migration adds them: run `techo migrate` with the server stopped.
+- Search: `GET /v1/search?q=` finds your nodes by the words of their title,
+  newest body, tags and a Contact's props, newest made first, each item with
+  an `excerpt`. It takes the list's `state`, `tag`, `parent` and paging, and
+  a `kind`. `q` is Techo's own: every word required, `"a phrase"`, one
+  `prefix*`; nothing in it is SQLite's syntax. A deleted node is gone from
+  search at once.
+- The eighth migration builds the search index: about 20 seconds for 200,000
+  notes, and disk for the index and the `-wal`. Run `techo migrate` with the
+  server stopped. Techo now needs SQLite 3.44 or later, with FTS5.
+- `techo search rebuild` builds the index again. It may run beside the
+  server. Run with the server stopped, it leaves no byte of a deleted node's
+  words in the file, which a delete alone does not promise for the index.
+- A tag's rename or removal stops before 500 nodes once their bodies pass
+  1 MiB in all; `left` says to call again.
 
 ### Changed
 

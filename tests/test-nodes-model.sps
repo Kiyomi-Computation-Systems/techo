@@ -2,7 +2,8 @@
 ;;; The nodes model suite: ADR-0007's third layer for D5's versioned write
 ;;; (slice 4, task 5a), the node lifecycle (slice 4b, task 4a), the tree
 ;;; (slice 5a, task 4a), links (slice 5b, task 4a), props and a Task's
-;;; commands (slice 6, task 4a), and tags (slice 7a, task 4a). Seeded random
+;;; commands (slice 6, task 4a), tags (slice 7a, task 4a) and search (slice
+;;; 7b, task 4). Seeded random
 ;;; sequences of requests by two accounts run against the real handlers
 ;;; (make-app inside wrap-server, raw HTTP through a test host) and real
 ;;; SQLite (the test doorway on a migrated file), with a wall clock the
@@ -10,23 +11,29 @@
 ;;; model's, which is the plan's rules written again in (nodes-model), never
 ;;; the tables of (techo nodes) nor (techo links)' link-command, nor
 ;;; (techo props), (techo tasks), (techo contact), (techo when), (techo
-;;; tags) or (techo chars); the answers
+;;; tags), (techo chars) or (techo search); the answers
 ;;; are held to laws that need no model; the four tables and every key's
 ;;; last_used are read whole and held to laws that need no model (H1 to H6,
 ;;; H11, H2', H3', H15'', H16, G3', G6', G7', G9, G11, G12, G16; P1 to P4,
 ;;; P8, P11, P12, P15, P16; H1', H4'', H14', Q1, Q2, Q8, Q9; R1, R2, R4,
 ;;; R5, R9, R13, R14, G11'; L2 to L11 and L13, and a step's own, as the
 ;;; bulk move's) and to the model's world, its links, props and tags among
-;;; it; and every request's write jobs are counted (R15, L10).
+;;; it; every request's write jobs are counted (R15, L10); and after every
+;;; request that made one, the search index is held to FTS5's integrity
+;;; check with rank 1 (S1).
 ;;;
 ;;;   1. the oracle on hand-made worlds, pure: the lifecycle's, then a tree
 ;;;      on it, then a chain to the depth's boundary, then links on it, then
-;;;      props and a Task's commands on it, then tags on it; then the props
-;;;      corpus and the tags corpus, each by itself and each entry once
-;;;      through the real handlers
-;;;   2. the run: SEQUENCES seeds of 97 to 140 requests, every one to agree;
+;;;      props and a Task's commands on it, then tags on it, then search on
+;;;      it (each column, a phrase, a prefix, the filters, the cursor, S6,
+;;;      the step's budget); then the props corpus and the tags corpus,
+;;;      each by itself and each entry once through the real handlers; and
+;;;      the search words against every other text the run writes
+;;;   2. the run: SEQUENCES seeds of 103 to 148 requests, every one to agree;
 ;;;      a crowd seed (ending in 04 or 54) first holds over 500 carriers of
-;;;      a tag, renames and removes it until left is 0, then 14 to 27;
+;;;      a tag, renames and removes it until left is 0, then 14 to 27; one
+;;;      ending in 54 is heavy, its bodies past a step's 1 MiB budget, then
+;;;      4 to 9;
 ;;;      a family seed (ending in 3 or 7) first makes a mixed tree; a linked
 ;;;      seed (ending in 1 or 9) first makes a hub of links both ways and
 ;;;      steps it through the states; a deep seed (a multiple of fifteen)
@@ -53,10 +60,15 @@
 ;;;      {} and on seeded ones, R17's two orderings; slice 7a's: each kind of
 ;;;      tags sent and what came of it, the other writes on tagged nodes,
 ;;;      the filter by count, refusal and raw value, the tags list, each
-;;;      command's outcome and refusal, and a crowd's steps over 500
+;;;      command's outcome and refusal, and a crowd's steps over 500;
+;;;      slice 7b's: each answer of a search, each kind of term, each
+;;;      filter and first page's after, each q refused, a node found by one
+;;;      column alone, S7's partial overlap of tags, R5, S6, and the rare
+;;;      ones (a Contact by its words, an older snapshot's words, no
+;;;      excerpt, a step its budget stopped)
 ;;;   4. teeth: the oracle given a twisted rule disagrees with the handlers;
-;;;      each tree, link and slice 6 twist on the first seeds whose run
-;;;      reached what it bends
+;;;      each tree, link, slice 6 and search twist on the first seeds whose
+;;;      run reached what it bends
 ;;;
 ;;; No sequence reaches a bulk move's cap of 1,000 children: the route
 ;;; suite holds it (tests/test-node-routes.sps, "bulk: of 1,005 children").
@@ -1087,6 +1099,137 @@
              (filter-at ta 'a #f '(work bare) #f) (filter-at ta 'a #f (map (lambda (i) 'work) (from-to 1 10)) #f)
              (filter-at ta 'a #f (map (lambda (i) 'work) (from-to 0 10)) #f))))
 
+;;; Search, on the hand world (slice 7b)
+
+;; text-put : Natural Tag Natural (U Natural 'create) (U String #f) String String (U Entry #f) (U 'absent (Listof Symbol)) -> Event
+(define (text-put at tag n pre kind title body props names)
+  (make-event 'put at tag (key-of tag) (nid n) pre '() (make-tagged-content kind title body "text/plain" props 'absent (names->sent names))
+              #f #f #f #f '() 'absent))
+
+;; search-at : Natural Tag (Listof Term) (U String #f) (U String #f) (Listof Symbol) (U Natural #f) -> Event
+;; A search for TERMS in STATE, of KIND, carrying the tags NAMES, its first page after node AFTER
+(define (search-at at tag terms state kind names after)
+  (make-search-event at tag (key-of tag) #f 'absent '()
+                     (make-search-spec (list 'terms terms 'strict) state kind
+                                       (map (lambda (n) (list 'entry (tag-named n) 'strict)) names) (and after (nid after)) #f)))
+(define (search-q at tag sq) (make-search-event at tag (key-of tag) #f 'absent '() (make-search-spec sq #f #f '() #f #f)))
+
+(define sat (+ t0 200))
+
+;; searched : hand, then a's 80, a Note "zebra violet" with the body
+;; umber and the tag LYNX; 81, a Note "violet zebra" tagged Zebra; 82, a
+;; Contact whose words are "zebra violet umber"; 83, a Note "ozone" with
+;; the body "kumquat zebra", trashed at 2; 85, a Note "zebra" replaced by
+;; "ivory" at 2; b's 86, a Note "zebra"; a's 87, a Note with the body
+;; kumquat, trashed at 2. Made in that order.
+(define searched
+  (attempt
+   (lambda ()
+     (walk-world hand
+                 (list (text-put sat 'a 80 'create "note" "zebra violet" "umber" #f '(lynx-upper))
+                       (text-put (+ sat 1) 'a 81 'create "note" "violet zebra" "" #f '(zebra-capital))
+                       (text-put (+ sat 2) 'a 82 'create "contact" "t" "b" (corpus 'contact-search-name) 'absent)
+                       (text-put (+ sat 3) 'a 83 'create "note" "ozone" "kumquat zebra" #f 'absent)
+                       (life-at (+ sat 4) 'a a1 83 1 'trash)
+                       (text-put (+ sat 5) 'a 85 'create "note" "zebra" "" #f 'absent)
+                       (text-put (+ sat 6) 'a 85 1 #f "ivory" "" #f 'absent)
+                       (text-put (+ sat 7) 'b 86 'create "note" "zebra" "" #f 'absent)
+                       (text-put (+ sat 8) 'a 87 'create "note" "x" "kumquat" #f 'absent)
+                       (life-at (+ sat 9) 'a a1 87 1 'trash))))))
+
+(define st (+ sat 20))
+
+;; found : Twist World Event -> (U (Listof String) (List Status Code))     the ids a search finds, or its refusal
+(define (found twist w e)
+  (attempt (lambda ()
+             (let ((x (expect twist w e)))
+               (if (= (expectation-status x) 200)
+                   (map (lambda (i) (member-of i "id")) (expectation-items x))
+                   (list (expectation-status x) (expectation-code x)))))))
+
+(test-equal "oracle: a search finds by the newest title, body, tags and a Contact's words, newest made first; a phrase only side by side; a prefix; the owner's alone; an older snapshot's words are not found"
+  (list (map id-of '(82 81 80)) (map id-of '(82 80)) (map id-of '(82 80)) (list (id-of 80)) (list (id-of 85))
+        (list (id-of 86)) '() '())
+  (map (lambda (e) (found as-planned searched e))
+       (list (search-at st 'a '((word . "zebra")) #f #f '() #f)
+             (search-at st 'a '((phrase . "zebra violet")) #f #f '() #f)
+             (search-at st 'a '((prefix . "um")) #f #f '() #f)
+             (search-at st 'a '((word . "lynx")) #f #f '() #f)
+             (search-at st 'a '((word . "ivory")) #f #f '() #f)
+             (search-at st 'b '((word . "zebra")) #f #f '() #f)
+             (search-at st 'a '((word . "zebra") (word . "nebula")) #f #f '() #f)
+             (search-at st 'a '((word . "kumquat")) #f #f '() #f))))
+
+(test-equal "oracle: a search's filters are the list's: the state asked, a kind, every tag; after a node, those made before it; after another account's node, none; each item the list's with its excerpt"
+  (list (map id-of '(87 83)) (list (id-of 82)) (list (id-of 81)) (list (id-of 80)) '() '() 'text 'absent)
+  (append
+   (map (lambda (e) (found as-planned searched e))
+        (list (search-at st 'a '((word . "kumquat")) "trashed" #f '() #f)
+              (search-at st 'a '((word . "zebra")) #f "contact" '() #f)
+              (search-at st 'a '((word . "zebra")) #f #f '(zebra) #f)
+              (search-at st 'a '((word . "zebra")) #f #f '() 81)
+              (search-at st 'a '((word . "zebra")) #f #f '() 86)
+              (search-at st 'a '((word . "zebra")) #f #f '(zebra lynx) #f)))
+   (list (attempt (lambda () (member-of (car (expectation-items (expect as-planned searched (search-at st 'a '((word . "lynx")) #f #f '() #f))))
+                                        "excerpt")))
+         (attempt (lambda () (member-of (car (expectation-items (expect as-planned searched (search-at st 'a '((word . "lynx")) #f #f '() #f))))
+                                        "body"))))))
+
+(test-equal "oracle: a q missing, twice or refused, a kind that is no kind, a state refused, is 400 with no job; a parent of another account's is 404"
+  '((400 "invalid_request") (400 "invalid_request") (400 "invalid_request") (400 "invalid_request") (400 "invalid_request")
+    (400 "invalid_request") (404 "not_found"))
+  (map (lambda (e) (found as-planned searched e))
+       (list (search-q st 'a 'missing) (search-q st 'a 'twice) (search-q st 'a '(refused "ze* um*" two-prefixes))
+             (search-q st 'a '(refused "ze\x0;bra" nul))
+             (search-at st 'a '((word . "zebra")) #f "folder" '() #f)
+             (search-at st 'a '((word . "zebra")) "purged" #f '() #f)
+             (make-search-event st 'a a1 #f (list 'id (nid 86) #f) '()
+                                (make-search-spec '(terms ((word . "zebra")) strict) #f #f '() #f #f)))))
+
+;; S6 on the hand world: kumquat in the trashed state, a page of one (87),
+;; 87 purged, then the pages after it.
+(define purge-87 (make-event 'purge st 'a a1 (nid 87) 2 (list (cons "If-Match" "\"2\"")) #f #f #f #f #f '() 'absent))
+
+(test-equal "oracle: S6: a search's first page, its last item's node purged, then the pages after it: no skip, no repeat; one write job; the node purged"
+  (list 200 (map id-of '(87 83)) 1 'purged (list (id-of 83)) '())
+  (attempt
+   (lambda ()
+     (let* ((e (make-search-event st 'a a1 1 'absent '()
+                                  (make-search-spec '(terms ((word . "kumquat")) strict) "trashed" #f '() #f purge-87)))
+            (x (expect as-planned searched e))
+            (w (expectation-world x)))
+       (list (expectation-status x) (map (lambda (i) (member-of i "id")) (expectation-items x)) (expectation-jobs x)
+             (mnode-state (node-in w 87))
+             (map (lambda (i) (member-of i "id")) (expectation-items (expect as-planned w (search-at st 'a '((word . "kumquat")) "trashed" #f '() 87))))
+             (map (lambda (i) (member-of i "id")) (expectation-items (expect as-planned w (search-at st 'a '((word . "kumquat")) "trashed" #f '() 83)))))))))
+
+;; Twisted rules of search, for the oracle and for the teeth below. A
+;; search's twist sees no cell, the decision (search), no situation.
+
+;; search-ignores-tags : a search does not read tags.
+(define (search-ignores-tags cell decision s) (if (equal? decision '(search)) '(search no-tags) decision))
+
+;; search-reads-old-snapshots : a search reads every snapshot's title and body.
+(define (search-reads-old-snapshots cell decision s) (if (equal? decision '(search)) '(search any-snapshot) decision))
+
+(test-equal "oracle: each search twist changes the answer it bends: LYNX on 80's tags not found; 85's old title zebra found"
+  (list '() (map id-of '(85 82 81 80)))
+  (list (found search-ignores-tags searched (search-at st 'a '((word . "lynx")) #f #f '() #f))
+        (found search-reads-old-snapshots searched (search-at st 'a '((word . "zebra")) #f #f '() #f))))
+
+(test-equal "oracle: a step stops at its budget: past the first, while the newest bodies come to 1 MiB; a first body over the budget is taken alone (R2)"
+  '((("left" . 1) ("renamed" . 2)) (("left" . 2) ("renamed" . 1)))
+  (attempt
+   (lambda ()
+     (let* ((big (lambda (bytes) (make-string bytes #\x)))
+            (w1 (walk-world hand (map (lambda (k) (text-put (+ sat k) 'a (+ 3000 k) 'create "note" "t" (big 400000) #f '(crowd)))
+                                      (from-to 1 3))))
+            (w2 (walk-world hand (cons (text-put sat 'a 3100 'create "note" "t" (big 1048577) #f '(crowd))
+                                       (map (lambda (k) (text-put (+ sat k) 'a (+ 3100 k) 'create "note" "t" "" #f '(crowd)))
+                                            (from-to 1 2))))))
+       (map (lambda (w) (expectation-json (expect as-planned w (step-at st 'a 'rename-tag '(("from" . crowd) ("to" . throng))))))
+            (list w1 w2))))))
+
 ;;; The store every sequence runs on, emptied by each
 
 (define dir (attempt (lambda () (fresh-dir "test-nodes-model"))))
@@ -1130,7 +1273,11 @@
 
   (test-equal "tag corpus: every entry, as a create's tags and as a list's ?tag=, and every raw query value, is answered as the corpus says"
     '()
-    (attempt (lambda () (tag-corpus-breaks store)))))
+    (attempt (lambda () (tag-corpus-breaks store))))
+
+  (test-equal "search corpus: no text the run writes holds a search word but where the run puts one, nor a token that begins as a search word or the absent prefix does, nor an absent word: each word and each two-letter prefix finds the control alone"
+    '()
+    (attempt (lambda () (search-corpus-breaks store)))))
 
 ;;; Replay: one seed, traced
 
@@ -1169,7 +1316,9 @@
 (define requests (apply + (map verdict-requests agreed)))
 (define (crowd? v) (eq? (verdict-style v) 'crowd))
 (define shortest (fold-left min 1000 (map verdict-steps (filter (lambda (v) (not (crowd? v))) agreed))))
-(define shortest-crowd (fold-left min 1000 (map verdict-steps (filter crowd? agreed))))
+(define (heavy? v) (and (crowd? v) (heavy-crowd-seed? (verdict-seed v))))
+(define shortest-crowd (fold-left min 1000 (map verdict-steps (filter (lambda (v) (and (crowd? v) (not (heavy? v)))) agreed))))
+(define shortest-heavy (fold-left min 1000 (map verdict-steps (filter heavy? agreed))))
 
 (define d5-events '(create replace replace-other-kind restore restore-unknown))
 (define move-events '(move move-children))
@@ -1583,7 +1732,7 @@
 ;; the crowd's script
 (define crowd-aims
   (append '(step-rename-cap step-remove-cap step-left-above-0 list-tags-count-capped)
-          (map (lambda (k) (aim-of "crowd-" k)) (from-to 1 15))))
+          (map (lambda (k) (aim-of "crowd-" k)) (from-to 1 17))))
 
 ;; tag-floors : (Listof (Pair (Listof Symbol) Natural))
 ;; Each group's floor is about half the fewest seen over six runs of 300
@@ -1599,6 +1748,53 @@
         (cons tag-filter-aims 4) (cons list-tags-aims 4) (cons step-aims 2) (cons crowd-aims 3)))
 (define tag-aims-all (append tags-raw-aims (apply append (map car tag-floors))))
 
+;;; Slice 7b's coverage: search
+
+;; search-outcome-aims : each answer, found or not, pages followed
+(define search-outcome-aims
+  '(search-200 search-400 search-404-parent search-found search-none-found search-pages-followed))
+
+;; search-term-aims : each kind of term, a word no text holds, one to three terms
+(define search-term-aims
+  '(search-term-word search-term-phrase search-term-prefix search-term-absent search-terms-1 search-terms-2 search-terms-3))
+
+;; search-filter-aims : each filter and each first page's after (B11: a purged node's)
+(define search-filter-aims
+  '(search-state-active search-state-archived search-state-trashed search-with-kind search-tags-1 search-tags-2
+    search-with-parent search-after-own search-after-purged search-after-theirs search-after-none))
+
+;; search-q-aims : each q the plan refuses
+(define search-q-aims
+  '(search-q-missing search-q-twice search-q-empty search-q-prefix-of-one search-q-two-prefixes search-q-eleven-terms
+    search-q-over-256 search-q-nul))
+
+;; search-rule-aims : a node found by one column alone, each of three; S7's
+;; partial overlap of tags; a phrase whose words are apart; R5's node
+;; found under a trashed folder; S6's purge between pages
+(define search-rule-aims
+  '(search-needs-title search-needs-body search-needs-tags search-tags-partial-overlap search-phrase-not-adjacent
+    search-found-under-trashed search-purge-between))
+
+;; rare-search-aims : a Contact found by its words alone (the search
+;; corpus holds each one's words besides); a node only an older snapshot
+;; holds the words of; a found node with no excerpt (a heavy crowd's); a
+;; step its 1 MiB budget stopped (S8, a heavy crowd's); S6 with a node
+;; found after the purged one (the hand world's oracle holds it besides)
+(define rare-search-aims
+  '(search-needs-props search-older-snapshot-only search-excerpt-null step-budget-stopped search-purge-rest-found))
+
+;; search-floors : (Listof (Pair (Listof Symbol) Natural))
+;; Each group's floor is about half the fewest seen over three runs of
+;; 300 (FIRST 1, 1001, 2001): an answer 42 (a parent's 404), a term 158
+;; (three terms), a filter 15 (after a purged node), a refused q 9, a
+;; rule 10 (a node found under a trashed folder); the rare ones 2 (a
+;; Contact by its words alone, an older snapshot's words).
+(define search-floors
+  (list (cons search-outcome-aims 20) (cons search-term-aims 80)
+        (cons search-filter-aims 7) (cons search-q-aims 4)
+        (cons search-rule-aims 5) (cons rare-search-aims 1)))
+(define search-aims-all (apply append (map car search-floors)))
+
 (define (at-least floor n) (if (>= n floor) (list 'at-least floor) (list 'only n)))
 
 (define (cell-name c) (format "~a x ~a x ~a" (car c) (or (cadr c) "-") (caddr c)))
@@ -1610,9 +1806,9 @@
 
   (test-equal "the run: every one of the sequences ran and agreed" sequences (length agreed))
 
-  (test-equal "the run: every sequence is at least 60 requests, a crowd's at least 29 (its script and 14 to 27)"
-    '((at-least 60) (at-least 29))
-    (list (at-least 60 shortest) (at-least 29 shortest-crowd)))
+  (test-equal "the run: every sequence is at least 60 requests, a crowd's at least 31 (its script and 14 to 27), a heavy crowd's at least 21 (its script and 4 to 9)"
+    '((at-least 60) (at-least 31) (at-least 21))
+    (list (at-least 60 shortest) (at-least 31 shortest-crowd) (at-least 21 shortest-heavy)))
 
   (test-equal "the run: at least 20,000 requests" '(at-least 20000) (at-least 20000 steps))
 
@@ -1701,7 +1897,7 @@
           (list 'at-least (cdr group))
           (at-least (cdr group) (hashtable-ref aims-hit aim 0))))
       (car group)))
-   (append tree-floors link-floors props-floors tag-floors))
+   (append tree-floors link-floors props-floors tag-floors search-floors))
 
   (for-each
    (lambda (v)
@@ -1764,12 +1960,18 @@
               (display (format "   at least ~a:\n" (cdr group)))
               (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0)))) (car group)))
             tag-floors)
+  (display "  search (slice 7b):\n")
+  (for-each (lambda (group)
+              (display (format "   at least ~a:\n" (cdr group)))
+              (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0)))) (car group)))
+            search-floors)
   (display "  and with no floor:\n")
   (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0))))
             (list-sort (lambda (x y) (string<? (symbol->string x) (symbol->string y)))
                        (filter (lambda (aim) (not (or (memq aim aims) (memq aim some-aims) (memq aim rare-aims)
                                                       (memq aim tree-aims-all) (memq aim link-aims-all)
-                                                      (memq aim props-aims-all) (memq aim tag-aims-all))))
+                                                      (memq aim props-aims-all) (memq aim tag-aims-all)
+                                                      (memq aim search-aims-all))))
                                (vector->list (hashtable-keys aims-hit))))))
 
 ;;; 4. Teeth: the oracle with a twisted rule, the handlers as they are
@@ -1872,6 +2074,15 @@
     #t
     (bites? status-claim-taken '(status-fixed-status status-fixed-closed status-fixed-closed-while-todo)
             '("status: the model has 200, the handlers answered 409"))))
+
+(unless replay-seed
+  (test-equal "teeth: a rule that does not search tags disagrees with the handlers' items"
+    #t
+    (bites? search-ignores-tags '(search-needs-tags) '("GET /v1/search" "the items: the model has")))
+
+  (test-equal "teeth: a rule that searches older snapshots too disagrees with the handlers' items"
+    #t
+    (bites? search-reads-old-snapshots '(search-older-snapshot-only) '("GET /v1/search" "the items: the model has"))))
 
 (unless (raised? store) (close-test-store! store))
 

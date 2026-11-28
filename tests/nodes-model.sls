@@ -3,8 +3,8 @@
 ;;; for tests/test-nodes-model.sps: D5's versioned write (slice 4, task 5a),
 ;;; the node lifecycle (slice 4b, task 4a), the tree (slice 5a, task 4a),
 ;;; links (slice 5b, task 4a), props and a Task's commands (slice 6, task
-;;; 4a), and tags (slice 7a, task 4a). Test-only: it lives in tests/, which
-;;; make test puts on Chez's library path.
+;;; 4a), tags (slice 7a, task 4a) and search (slice 7b, task 4). Test-only:
+;;; it lives in tests/, which make test puts on Chez's library path.
 ;;;
 ;;; The model (pure)
 ;;; ----------------
@@ -113,9 +113,35 @@
 ;;; stopped at 1,000 (H6). POST /v1/tags/rename and /remove: a
 ;;; precondition 400, a media type 415, a body over 16 KiB 413, no JSON
 ;;; invalid_json, not exactly its members 400, all before the job; else a
-;;; step: the first min(500, carriers) by id, in any live state (L13), each
-;;; at its next revision with the owner's next change row tags, in id
-;;; order, no snapshot; {WORD: n, "left": m}, no ETag, never a 404.
+;;; step: the first carriers by id, in any live state (L13), at most 500
+;;; and past the first only while their newest bodies come to 1 MiB
+;;; (slice 7b's R2), each at its next revision with the owner's next
+;;; change row tags, in id order, no snapshot; {WORD: n, "left": m}, no
+;;; ETag, never a 404.
+;;;
+;;; Search (slice 7b) is the plan's rules written again here too, never
+;;; (techo search) nor SQLite's tokenizer: the run writes search-words
+;;; only between spaces, in titles and bodies (a time in three each), as
+;;; tags (four of the common ones) and in three Contacts' props, whose
+;;; words are written by hand (contact-search-words); no other text it
+;;; writes holds one, nor a token that begins as one does
+;;; (search-corpus-breaks holds that on the server). So a text is its
+;;; pieces between spaces, each a search word or another, and a column's
+;;; tags are its tags, by code point. GET /v1/search: a q missing, twice
+;;; or refused (refused-queries, written by hand), a ?kind= that is no kind
+;;; or twice, and ?state=, ?parent= and ?tag= as the list refuses them,
+;;; are 400 before the job; a ?parent= that is no live node of the
+;;; account's 404; else the account's live nodes in the state asked, by
+;;; their own state (R5), of the kind, under the parent, carrying every
+;;; tag, whose newest title, body, present tags or Contact's words hold
+;;; every term (a word a piece, a phrase its words side by side in one
+;;; column, a prefix the start of a word), newest made first (nodes.num,
+;;; the order the world made them in), after the first page's after (a
+;;; purged node's place too, B11; none after another account's), each the
+;;; list's item with an excerpt: null for a newest body over 64 KiB, else
+;;; a string of at most 240 characters whose words the model does not
+;;; predict. A search-purge (S6) pages a search once, purges its last
+;;; item's node, then pages on after it.
 ;;;
 ;;; A Twist stands between the decision and its performance. The run uses
 ;;; `as-planned`, which changes nothing; the suite's teeth pass a twisted
@@ -123,7 +149,8 @@
 ;;; the cell, the decision and the Situation: what the model read of the
 ;;; tree (the verdict, the parent, where the node kept out sits above it,
 ;;; its depth, the node's children, and what the decision would be were the
-;;; verdict ok).
+;;; verdict ok). A search's twist sees no cell, the decision (search) and
+;;; no Situation, and may add a rule's symbols to it (SearchRule).
 ;;;
 ;;; Each write names the cell it would step, in node-command's terms
 ;;; (Found State Event), by the model's own reading: what the job finds
@@ -135,8 +162,9 @@
 ;;; The run (the shell)
 ;;; -------------------
 ;;; `run-sequence` empties one migrated file, seeds the two accounts and
-;;; their four keys through the store, generates a seeded sequence of 97 to
-;;; 140 requests (xorshift32; 88 to 127 before slice 7a's tags took a tenth
+;;; their four keys through the store, generates a seeded sequence of 103 to
+;;; 148 requests (xorshift32; 97 to 140 before slice 7b's searches took a
+;;; twentieth of them, 88 to 127 before slice 7a's tags took a tenth
 ;;; of them, 82 to 119 before slice 6's commands took a tenth, 60 to 87
 ;;; before links took a quarter), and sends each as raw HTTP through make-app inside wrap-server,
 ;;; in a test host, with a wall clock the sequence steps. After every
@@ -159,11 +187,18 @@
 ;;; and no other node's tags changed; L5, L6 and L13 on a step's, with
 ;;; H1, H2', H3', H4 and G6' restated for many nodes and no snapshot, as
 ;;; the bulk move's are) and to the model's world, its links, props and
-;;; tags among it. The first request with a
+;;; tags among it; a search's answer to laws that need no rule of its
+;;; own (H6, G14, G8, H18' and S7, as a list's); a search-purge's purge to
+;;; a purge's laws; and after each request that made a write job, the
+;;; search index to FTS5's integrity check with rank 1 (S1, the review's
+;;; B2), a read changing no word. The first request with a
 ;;; difference ends the sequence with a report that replays from its seed.
 ;;; A plain seed (neither deep, a family nor linked) first writes the Tasks
 ;;; seed-world makes straight into the emptied file, as rows from before
-;;; slice 6, and the model starts from that world.
+;;; slice 6, and the model starts from that world. Whatever is written
+;;; straight in, nodes in the order the world made them (so nodes.num runs
+;;; as the world does), the index is rebuilt from it before the first
+;;; request (B3), and held to the check.
 ;;;
 ;;; One seed in fifteen (a multiple of fifteen) is deep: it first makes a
 ;;; chain of 65 Projects by creates with a parent, one under the last, so
@@ -174,16 +209,22 @@
 ;;; costs four of another's). One in five (ending in 3 or 7) is a family:
 ;;; it first makes a mixed tree (family-event), so that bulk moves meet
 ;;; children of every state and kind and loops close two and three levels
-;;; down; then its 88 to 127. One in five more (ending in 1 or 9) is
+;;; down; then its 103 to 148. One in five more (ending in 1 or 9) is
 ;;; linked: it first makes a hub of links both ways (linked-event), so that
-;;; link lists page and a purge takes links both ways; then its 88 to 127.
+;;; link lists page and a purge takes links both ways; then its 103 to 148.
 ;;; One in fifty (ending in 04 or 54) is a crowd: its file first holds 501
 ;;; to 560 Notes carrying crowd (1,001 to 1,060 for 04), in every state,
 ;;; written straight in (crowd-world); then a script renames crowd and
 ;;; removes throng, 500 a step, until left is 0, a carrier added and one
-;;; restored between steps, with the tags list and the filter between
-;;; them; then 14 to 27 requests. So a step leaves left above 0, a rename
-;;; takes several calls, and a count stops at 1,000.
+;;; restored between steps, with the tags list, the filter and a search
+;;; under the filter's tags between them, and a search last; then 14 to 27
+;;; requests. So a step leaves left above 0, a rename takes several calls,
+;;; and a count stops at 1,000. A crowd ending in 54 is heavy (S8): its
+;;; Notes' bodies are search words, about 2,300 bytes each and two of
+;;; 70,000, so a step stops at its 1 MiB budget with fewer than 500 touched,
+;;; its searches find every Note (S7: as the filter lists them) and two
+;;; with no excerpt; then 4 to 9 requests, as its tables are large to read
+;;; after each.
 ;;;
 ;;; No sequence reaches a bulk move's cap of 1,000 children: the route
 ;;; suite holds it.
@@ -211,9 +252,12 @@
           make-tagged-content mnode-tags msnap-tags tag-corpus tag-named tag-entry-name tag-entry-sent
           tag-entry-stored numbered-sent make-filter-spec make-filter-event
           make-tags-list-spec make-command-spec make-tag-event crowd-seed? tag-corpus-self-breaks
-          tag-corpus-breaks query-raw-cases)
+          tag-corpus-breaks query-raw-cases
+          ;; slice 7b
+          search-words absent-words make-search-spec make-search-event search-corpus-breaks
+          heavy-crowd-seed?)
   (import (rnrs)
-          (only (chezscheme) format)
+          (only (chezscheme) format make-weak-eq-hashtable)
           (only (chez-sqlite3) sql-null?)
           (only (chez-sodium) blake2b)
           (only (jsonparse easy) json->string string->json)
@@ -842,6 +886,43 @@
   ;; a-claim : the Task's verdict of a value that claims nothing: {}
   (define no-claim (claim #f #f #f #f))
 
+  ;; search-words : (Listof String)
+  ;; The words a search looks for (slice 7b): plain lowercase ASCII, no two
+  ;; beginning with the same two letters, and none sharing its first two
+  ;; letters with a token of any other text the run writes (title-pool,
+  ;; body-pool, the tags corpus, the props corpus, a crowd's titles);
+  ;; search-corpus-breaks holds that against the server. The run writes a
+  ;; search word only between spaces, so whether a text holds a word, a
+  ;; phrase or a prefix is exact by cutting it at its spaces: the model
+  ;; needs no tokenizer of its own (the review's note on the model).
+  (define search-words '("ivory" "kumquat" "lynx" "ozone" "umber" "violet" "yodel" "zebra"))
+
+  ;; absent-words : (Listof String)     words no text the run writes holds
+  ;; absent-prefix : String             two letters no token begins with
+  (define absent-words '("nebula" "dwarf"))
+  (define absent-prefix "dw")
+
+  ;; The props of the three Contacts that hold search words, as sent and
+  ;; as stored (each its own canonical text), and the words SQLite keeps
+  ;; for each in nodes.words (R7, H1): every string in the text's order,
+  ;; the members kind, grammaticalGender, organizationId and countryCode
+  ;; left out, joined by spaces, written by hand. Every other entry's words
+  ;; hold no search word.
+  (define contact-search-name
+    "{'name':{'components':[{'kind':'given','value':'zebra violet'},{'kind':'surname','value':'umber'}]}}")
+  (define contact-search-org-sent
+    "{'titles':{'t1':{'organizationId':'o1','name':'kumquat'}},'organizations':{'o1':{'name':'ozone yodel'}}}")
+  (define contact-search-org
+    "{'organizations':{'o1':{'name':'ozone yodel'}},'titles':{'t1':{'name':'kumquat','organizationId':'o1'}}}")
+  (define contact-search-label-sent "{'emails':{'e1':{'label':'lynx ivory','address':'a@b'}}}")
+  (define contact-search-label "{'emails':{'e1':{'address':'a@b','label':'lynx ivory'}}}")
+
+  ;; contact-search-words : (Listof (Pair String String))     a stored text, and its words
+  (define contact-search-words
+    (list (cons (q contact-search-name) "zebra violet umber")
+          (cons (q contact-search-org) "ozone yodel kumquat")
+          (cons (q contact-search-label) "a@b lynx ivory")))
+
   ;; props-corpus : (Listof Entry)
   (define props-corpus
     (list
@@ -962,6 +1043,11 @@
                   "{'addresses':{'tokyo':{'countryCode':'JP','components':[{'kind':'locality','value':'\\u6771\\u4eac'}]}}}"
                   "contact" "{'addresses':{'tokyo':{'components':[{'kind':'locality','value':'\x6771;\x4eac;'}],'countryCode':'JP'}}}")
      (props-entry 'contact-email "{'emails':{'e1':{'address':'a@b'}}}" "contact" "{'emails':{'e1':{'address':'a@b'}}}")
+     ;; A Contact found by its words (slice 7b): a name of two strings, an
+     ;; organisation and a title, a label beside an address
+     (props-entry 'contact-search-name contact-search-name "contact" contact-search-name)
+     (props-entry 'contact-search-org contact-search-org-sent "contact" contact-search-org)
+     (props-entry 'contact-search-label contact-search-label-sent "contact" contact-search-label)
      (props-entry 'contact-rich rich-sent "contact" rich-canonical)
      (props-entry 'contact-at-cap (capped-contact 4096 #t) "contact" at-cap-text)
      (props-entry 'contact-over-cap (capped-contact 4097 #t) "contact" 'too-large)
@@ -1132,6 +1218,23 @@
   (define filter-most 10)
   (define step-most 500)
   (define count-most 1000)
+
+  ;; step-bytes : Natural     1 MiB of newest bodies, a step's budget (slice 7b, R2)
+  (define step-bytes 1048576)
+
+  ;; utf8-bytes : String -> Natural     S's length in UTF-8, as SQLite's octet_length counts a text
+  (define (utf8-bytes s) (bytevector-length (string->utf8 s)))
+
+  ;; step-taken : (Listof Natural) -> Natural
+  ;; How many carriers, by id, one step of a rename or a removal takes,
+  ;; given each one's newest body's bytes in that order (R2, the review's
+  ;; interface): the first always; each later one while the running sum,
+  ;; its own body in it, is at most step-bytes; never more than step-most.
+  (define (step-taken sizes)
+    (let loop ((ss sizes) (k 0) (sum 0))
+      (cond ((or (null? ss) (= k step-most)) k)
+            ((and (> k 0) (> (+ sum (car ss)) step-bytes)) k)
+            (else (loop (cdr ss) (+ k 1) (+ sum (car ss)))))))
   (define tag-chars-most 64)
 
   ;; TagEntry: name sent stored
@@ -1164,6 +1267,10 @@
      (te 'crowd "crowd" "crowd") (te 'crowd-capital "Crowd" "crowd") (te 'crowd-upper "CROWD" "crowd")
      (te 'throng "throng" "throng") (te 'throng-capital "Throng" "throng") (te 'throng-upper "THRONG" "throng")
      (te 'c-plus-plus "c++" "c++") (te 'c-plus-plus-upper "C++" "c++")
+     ;; Search words as tags (slice 7b): each one search word, so a node is
+     ;; found by its tags and a phrase meets two tags side by side
+     (te 'zebra "zebra" "zebra") (te 'zebra-capital "Zebra" "zebra") (te 'umber "umber" "umber")
+     (te 'violet "violet" "violet") (te 'lynx-upper "LYNX" "lynx") (te 'lynx "lynx" "lynx")
      (te 'slash "a/b" "a/b") (te 'ampersand "a&b" "a&b")
      (te 'party "\x1f389;" "\x1f389;")
      (te 'e-acute "\xe9;" "\xe9;") (te 'e-acute-upper "\xc9;" "\xe9;") (te 'e-combining "E\x301;" "\xe9;")
@@ -1300,11 +1407,13 @@
 
   ;; common-tags : (Listof TagEntry)
   ;; The tags most requests send, by both accounts alike, so that a
-  ;; filter, a count and a step meet carriers, and the other account's.
+  ;; filter, a count and a step meet carriers, and the other account's;
+  ;; four of them search words (slice 7b), so a search meets tags.
   (define common-tags
     (map tag-named '(work work-capital work-upper work-full-width home home-capital errands errands-capital
                      home-life home-life-words work-space work-space-words nihon c-plus-plus c-plus-plus-upper
-                     slash ampersand party e-acute e-combining a-b a-b-nbsp quotes)))
+                     slash ampersand party e-acute e-combining a-b a-b-nbsp quotes
+                     zebra zebra-capital umber violet lynx-upper)))
 
   ;; tag-set : (Listof String) -> (Listof String)     sorted by code point, each once
   (define (tag-set ts)
@@ -1497,8 +1606,9 @@
   ;;   link      a link's request (link, unlink, list-links): its LinkSpec;
   ;;             #f for every other
   ;;   tagq      slice 7a's: a list's FilterSpec (#f for no ?tag=), the
-  ;;             tags list's TagsListSpec, a command's CommandSpec; #f for
-  ;;             every other
+  ;;             tags list's TagsListSpec, a command's CommandSpec; slice
+  ;;             7b's: a search's SearchSpec (kinds search and
+  ;;             search-purge); #f for every other
   ;; make-event : Symbol Natural Tag Bytevector (U Bytevector #f) Any (Listof Header)
   ;;              (U Content #f) (U Natural #f) (U Natural #f) (U String 'twice #f)
   ;;              Boolean (Listof Symbol) ParentRef -> Event
@@ -1542,6 +1652,50 @@
   ;; KIND list-tags (with LIMIT), rename-tag or remove-tag, with HEADERS.
   (define (make-tag-event kind now tag key headers limit aims spec)
     (make-event* kind now tag key #f #f headers #f #f limit #f #f aims 'absent #f spec))
+
+  ;; SearchQuery: a search's q as the request sends it (slice 7b)
+  ;;   (List 'terms (Listof Term) Symbol)   terms the generator built, written by
+  ;;                                        query-text, a space sent as %20 ('strict) or + ('plus)
+  ;;   (List 'refused String Symbol)        a q the plan refuses (refused-queries), sent as it is, and its name
+  ;;   'missing                             no q
+  ;;   'twice                               q=zebra twice
+  ;; Term = (Pair (U 'word 'phrase 'prefix) String)
+  ;; SearchSpec: query state kind tags after purge
+  ;;   query   a SearchQuery
+  ;;   state   ?state=: #f for none, a String, or 'twice
+  ;;   kind    ?kind=: #f for none, a String, or 'twice
+  ;;   tags    ?tag=: (Listof QueryTag)
+  ;;   after   the first page's after: a node's id, or #f
+  ;;   purge   S6: the purge Event sent after the first page, of its last
+  ;;           item's node, or #f for a search alone
+  ;; make-search-spec : SearchQuery (U String 'twice #f) (U String 'twice #f) (Listof QueryTag)
+  ;;                    (U Bytevector #f) (U Event #f) -> SearchSpec
+  (define-record-type search-spec (fields query state kind tags after purge))
+
+  ;; make-search-event : Natural Tag Bytevector (U Natural #f) ParentRef (Listof Symbol) SearchSpec -> Event
+  ;; GET /v1/search, LIMIT a page, ?parent= PARENT: KIND search, or
+  ;; search-purge when the spec has a purge (then LIMIT is the first page's).
+  (define (make-search-event now tag key limit parent aims spec)
+    (make-event* (if (search-spec-purge spec) 'search-purge 'search) now tag key #f #f '() #f #f limit #f #f aims
+                 parent #f spec))
+
+  ;; search-after-event : Event Bytevector -> Event     E's search alone, its first page after AFTER
+  (define (search-after-event e after)
+    (let ((spec (event-tagq e)))
+      (make-search-event (event-now e) (event-tag e) (event-key e) (event-limit e) (event-parent e) (event-aims e)
+                         (make-search-spec (search-spec-query spec) (search-spec-state spec) (search-spec-kind spec)
+                                           (search-spec-tags spec) after #f))))
+
+  ;; query-text : (Listof Term) -> String
+  ;; The terms as a q: a word as it is, a phrase in double quotes, a
+  ;; prefix with * after it, one space between.
+  (define (query-text terms)
+    (join (map (lambda (t) (case (car t)
+                             ((word) (cdr t))
+                             ((phrase) (string-append "\"" (cdr t) "\""))
+                             (else (string-append (cdr t) "*"))))
+               terms)
+          " "))
 
   ;; LinkSpec: what a link's request names beside its node (slice 5b)
   ;;   type       a PUT's or a DELETE's path type, a String sent as it is; a
@@ -2057,6 +2211,8 @@
            (let-values (((cell decision clause) (decide-link w e)))
              (perform-link w e cell (twist cell decision no-situation) clause)))
           ((step-kind? (event-kind e)) (expect-step w e))
+          ((eq? (event-kind e) 'search) (expect-search twist w e))
+          ((eq? (event-kind e) 'search-purge) (expect-search-purge twist w e))
           (else (expect-read w e))))
 
   ;;; The oracle of a tag's rename and removal (slice 7a)
@@ -2114,7 +2270,7 @@
           (if (eq? v 'invalid)
               (values (refusal 400 "invalid_request")
                       "a tag's command's object that is not exactly its members, each a tag the rule takes, from and to two tags, is 400, before the job")
-              (values v (format "a step of ~a takes the first min(500, carriers) by id, in every live state, each bumped with a change row tags, no snapshot"
+              (values v (format "a step of ~a takes the first carriers by id, at most 500 and past the first while their newest bodies come to 1 MiB, in every live state, each bumped with a change row tags, no snapshot"
                                 (event-kind e)))))))))
 
   ;; retagged-set : (Listof String) String (U String #f) -> (Listof String)
@@ -2132,9 +2288,17 @@
   ;; purged node carries none.
   (define (carriers-of w tag t) (by-id (filter (lambda (n) (member t (mnode-tags n))) (nodes-of w tag))))
 
+  ;; taken-of : (Listof MNode) -> (Listof MNode)
+  ;; The carriers, by id, that one step takes: as many as step-taken says
+  ;; of their newest bodies (slice 7b).
+  (define (taken-of carriers)
+    (take* carriers (step-taken (map (lambda (n) (utf8-bytes (msnap-body (node-top n)))) carriers))))
+
   ;; expect-step : World Event -> Expectation
   ;; A command's answer, and the step done to the world (G8, L5): the
-  ;; first min(500, carriers) of FROM's by id, in any live state, each at
+  ;; carriers of FROM's by id that taken-of takes (at most 500, and past
+  ;; the first only while their newest bodies come to 1 MiB: slice 7b's
+  ;; R2), in any live state, each at
   ;; its next revision, updated now, with the owner's next change row tags
   ;; at it, in id order; their tags retagged; no snapshot. A tag no node of
   ;; the account carries touches none: {WORD: 0, "left": 0}, never a 404.
@@ -2148,7 +2312,7 @@
           (let* ((tag (event-tag e)) (now (event-now e))
                  (from (cadr v)) (to (and (eq? (car v) 'rename) (caddr v)))
                  (carriers (carriers-of w tag from))
-                 (touched (take* carriers step-most))
+                 (touched (taken-of carriers))
                  (w1 (fold-left (lambda (w n)
                                   (let ((m (with-retag n (retagged-set (mnode-tags n) from to) now)))
                                     (world-with-change (world-with-node w m) tag (mnode-id m) (node-rev m) "tags" now)))
@@ -2159,6 +2323,178 @@
                               (sorted (list (cons (step-word (event-kind e)) (length touched))
                                             (cons "left" (- (length carriers) (length touched)))))
                               #f w2 '() #f due clause no-situation 1)))))
+
+  ;;; The oracle of a search (slice 7b)
+
+  ;; search-word? : String -> Boolean
+  (define (search-word? s) (and (member s search-words) #t))
+
+  ;; spaced : String -> (Listof String)     S cut at each space, the empty pieces dropped
+  (define (spaced s)
+    (let loop ((i (- (string-length s) 1)) (end (string-length s)) (acc '()))
+      (cond ((< i 0) (if (> end 0) (cons (substring s 0 end) acc) acc))
+            ((char=? (string-ref s i) #\space)
+             (loop (- i 1) i (if (> end (+ i 1)) (cons (substring s (+ i 1) end) acc) acc)))
+            (else (loop (- i 1) end acc)))))
+
+  ;; text-terms : String -> (Listof (U String #f))
+  ;; S as the model reads a searched text: each piece between spaces, the
+  ;; search word it is, or #f for any other, which holds no search word
+  ;; and parts two search words on either side of it. Kept by the string
+  ;; itself, as a body of a heavy crowd is read at every search.
+  (define terms-memo (make-weak-eq-hashtable))
+  (define (text-terms s)
+    (or (hashtable-ref terms-memo s #f)
+        (let ((ts (map (lambda (p) (and (search-word? p) p)) (spaced s))))
+          (hashtable-set! terms-memo s ts)
+          ts)))
+
+  ;; contact-words-of : String -> String     a Contact's words, by its stored props' text
+  (define (contact-words-of text)
+    (let ((p (assoc text contact-search-words))) (if p (cdr p) "")))
+
+  ;; search-columns : MNode -> (List Terms Terms Terms Terms)
+  ;; A live node's four searched columns as the view nodes_text has them:
+  ;; its newest title and body; its present tags (its rows, not its
+  ;; snapshot's), by code point, each one piece; and a Contact's words by
+  ;; its newest props ('() for another kind). A tag that is no search word
+  ;; and gives no token at all ("-", an emoji) sorts before or after every
+  ;; ASCII word, so it never stands between two search words.
+  (define (search-columns n)
+    (let ((s (node-top n)))
+      (list (text-terms (msnap-title s)) (text-terms (msnap-body s))
+            (map (lambda (t) (and (search-word? t) t)) (mnode-tags n))
+            (if (string=? (mnode-kind n) "contact") (text-terms (contact-words-of (mprops-text (msnap-props s)))) '()))))
+
+  ;; SearchRule = (Listof Symbol)
+  ;; The rule a search is decided by: '() as planned; a twist's names a
+  ;; column left out (no-title, no-body, no-tags, no-props), or every
+  ;; older snapshot's title and body searched too (any-snapshot).
+  ;; searched : SearchRule MNode -> (Listof Terms)     the columns RULE searches
+  (define (searched rule n)
+    (append (map cdr (filter (lambda (c) (not (memq (sym "no-" (car c)) rule)))
+                             (map cons '(title body tags props) (search-columns n))))
+            (if (memq 'any-snapshot rule)
+                (apply append (map (lambda (s) (list (text-terms (msnap-title s)) (text-terms (msnap-body s))))
+                                   (cdr (mnode-snaps n))))
+                '())))
+
+  (define (string-prefix? p s)
+    (and (<= (string-length p) (string-length s)) (string=? p (substring s 0 (string-length p)))))
+  (define (run-at? ws col)
+    (or (null? ws) (and (pair? col) (equal? (car ws) (car col)) (run-at? (cdr ws) (cdr col)))))
+  (define (run-in? ws col) (and (pair? col) (or (run-at? ws col) (run-in? ws (cdr col)))))
+
+  ;; term-found? : Term (Listof Terms) -> Boolean
+  ;; The plan's query, by the model: a word is a piece of some column; a
+  ;; phrase, its words side by side in one column; a prefix, the start of
+  ;; a search word in some column. A word that is no search word is in no
+  ;; text (absent-words).
+  (define (term-found? t cols)
+    (case (car t)
+      ((word) (exists (lambda (col) (and (member (cdr t) col) #t)) cols))
+      ((phrase) (let ((ws (spaced (cdr t)))) (exists (lambda (col) (run-in? ws col)) cols)))
+      (else (exists (lambda (col) (exists (lambda (x) (and x (string-prefix? (cdr t) x))) col)) cols))))
+
+  ;; search-found? : SearchRule MNode (Listof Term) -> Boolean     every term found (Q2)
+  (define (search-found? rule n terms)
+    (let ((cols (searched rule n))) (for-all (lambda (t) (term-found? t cols)) terms)))
+
+  ;; search-hits : SearchRule World Tag Symbol (U String #f) (U 'any #f Bytevector) (Listof String)
+  ;;               (Listof Term) (U Bytevector #f) -> (Listof MNode)
+  ;; What a search finds, newest made first (Q4: the index's own order,
+  ;; nodes.num, which is the order the world made them in): TAG's live
+  ;; nodes in STATE, their own (R5, not their folder's), of KIND (#f any),
+  ;; under PARENT as a list's (T9), carrying every one of TAGS, that every
+  ;; term finds. AFTER, an id: only the nodes made before that node of
+  ;; TAG's, a purged one too (B11); none when it is no node of TAG's.
+  (define (search-hits rule w tag state kind parent tags terms after)
+    (let* ((mine (reverse (filter (lambda (n) (eq? (mnode-tag n) tag)) (world-nodes w))))
+           (from (if after
+                     (let ((at (memp (lambda (n) (bytevector=? (mnode-id n) after)) mine))) (if at (cdr at) '()))
+                     mine)))
+      (filter (lambda (n) (and (live? n) (eq? (mnode-state n) state)
+                               (or (not kind) (string=? kind (mnode-kind n)))
+                               (under? n parent)
+                               (for-all (lambda (t) (member t (mnode-tags n))) tags)
+                               (search-found? rule n terms)))
+              from)))
+
+  ;; excerpt-read-most, excerpt-chars-most : Natural     R1 and H3: 64 KiB of body read, 240 characters shown
+  (define excerpt-read-most 65536)
+  (define excerpt-chars-most 240)
+
+  ;; excerpt-class : MNode -> Symbol
+  ;; What a search's item holds as its excerpt, by the model: null for a
+  ;; newest body over 64 KiB (R1), else text, whose words the model does
+  ;; not predict (excerpt-seen).
+  (define (excerpt-class n) (if (> (utf8-bytes (msnap-body (node-top n))) excerpt-read-most) 'null 'text))
+
+  ;; excerpt-seen : Any -> Any     an answer's excerpt as the model compares it
+  (define (excerpt-seen v)
+    (cond ((eq? v 'null) 'null)
+          ((and (string? v) (<= (string-length v) excerpt-chars-most)) 'text)
+          ((string? v) (list 'characters (string-length v)))
+          (else (list 'not-a-string v))))
+
+  ;; search-item-json : MNode -> Alist     the list's item, and its excerpt (R1)
+  (define (search-item-json n) (sorted (cons (cons "excerpt" (excerpt-class n)) (node-json n #f))))
+
+  ;; search-terms-of : SearchQuery -> (U (Listof Term) 'invalid)
+  ;; The terms the generator built, or the 400 of a q the plan refuses (by
+  ;; refused-queries, written by hand), a q missing or given twice.
+  (define (search-terms-of sq) (if (and (pair? sq) (eq? (car sq) 'terms)) (cadr sq) 'invalid))
+
+  ;; search-kind-of : (U String 'twice #f) -> (U String #f 'invalid)     ?kind=: none, one of the five exactly, else 400
+  (define (search-kind-of k) (cond ((not k) #f) ((and (string? k) (member k kinds)) k) (else 'invalid)))
+
+  ;; expect-search : Twist World Event -> Expectation
+  ;; GET /v1/search (R1, the review's interface), the first that applies:
+  ;; a q missing, twice or refused, a ?kind= that is no kind or twice, and
+  ;; ?state=, ?parent= and ?tag= as the list refuses them, are 400 before
+  ;; the job; a ?parent= that is no live node of the account's is 404; else
+  ;; every node search-hits finds after the first page's after, each as the
+  ;; list shows it with its excerpt, paged by limit and the last item's id.
+  ;; The twist sees no cell, the decision (search) and no situation, and
+  ;; may add a SearchRule's symbols to it.
+  (define (expect-search twist w e)
+    (let* ((spec (event-tagq e)) (tag (event-tag e))
+           (terms (search-terms-of (search-spec-query spec)))
+           (s (list-state (search-spec-state spec)))
+           (k (search-kind-of (search-spec-kind spec)))
+           (p (ref-meaning (event-parent e)))
+           (tags (filter-tags-of (search-spec-tags spec)))
+           (rule (cdr (twist #f '(search) no-situation))))
+      (cond
+       ((exists (lambda (v) (eq? v 'invalid)) (list terms s k p tags))
+        (refused w '() 400 "invalid_request"
+                 "a q missing, twice or refused (R8, H2), a ?kind= that is no kind, and ?state=, ?parent= and ?tag= as the list refuses them, are 400, before the job"
+                 no-situation))
+       ((and (bytevector? p) (not (own-node w tag p)))
+        (refused w '() 404 "not_found" "a search's ?parent= that is no live node of the account's is 404, in the job"
+                 no-situation))
+       (else
+        (read-answer w #f (map search-item-json (search-hits rule w tag s k p tags terms (search-spec-after spec))) #f
+                     "a search finds the account's nodes in the state asked, by their own state, whose newest title, body, tags or words hold every term, newest made first")))))
+
+  ;; expect-search-purge : Twist World Event -> Expectation
+  ;; S6: a search's first page of LIMIT, then the purge of its last item's
+  ;; node (the spec's purge, as expect has it), then the pages after that
+  ;; node's id: the first page as it was, then what the search finds below
+  ;; the purged node, which no longer is among them: neither skipped nor
+  ;; repeated. One write job, the purge's; the world after it.
+  (define (expect-search-purge twist w e)
+    (let* ((pe (search-spec-purge (event-tagq e)))
+           (x1 (expect-search twist w e))
+           (xp (expect twist w pe)))
+      (if (not (and (eqv? (expectation-status x1) 200) (eqv? (expectation-status xp) 204)))
+          (cannot w '() "S6: the first page is no 200 or the purge no 204 by the model's own rules: the generator chose wrong")
+          (let* ((w1 (expectation-world xp))
+                 (x2 (expect-search twist w1 (search-after-event e (event-id pe)))))
+            (make-expectation 200 #f #f #f #f (append (take* (expectation-items x1) (event-limit e)) (expectation-items x2))
+                              w1 (expectation-cells xp) #f (expectation-touched xp)
+                              "a search paged, its last item's node purged between pages, pages on below it: no skip, no repeat (S6, B11)"
+                              no-situation 1)))))
 
   ;;; The oracle of a link's PUT and DELETE (slice 5b)
 
@@ -2679,6 +3015,18 @@
                    (command-body-label (command-spec-body spec))
                    (if (command-spec-json? spec) "" ", text/plain")
                    (if (pair? (event-headers e)) (string-append ", " (headers-text (event-headers e))) ""))))
+        ((search search-purge)
+         (let* ((spec (event-tagq e)) (sq (search-spec-query spec)) (pe (search-spec-purge spec)))
+           (format "~a GET /v1/search ~a state=~a kind=~a parent=~a tags [~a] limit=~a after=~a~a" at
+                   (cond ((eq? sq 'missing) "no q") ((eq? sq 'twice) "q twice")
+                         ((eq? (car sq) 'terms) (format "q=~s~a" (query-text (cadr sq)) (if (eq? (caddr sq) 'plus) " (spaces as +)" "")))
+                         (else (format "q=~s (~a)" (cadr sq) (caddr sq))))
+                   (search-spec-state spec) (search-spec-kind spec) (ref-label w (event-parent e))
+                   (join (map query-tag-label (search-spec-tags spec)) " ") (event-limit e)
+                   (let ((a (search-spec-after spec))) (if a (node-label w a) "none"))
+                   (if pe (format ", then DELETE ~a, ~a, then the pages after it" (node-label w (event-id pe))
+                                  (headers-text (event-headers pe)))
+                       ""))))
         ((list-revisions) (format "~a GET revisions of ~a limit=~a" at target (event-limit e)))
         ((get-snapshot) (format "~a GET ~a snapshot ~a" at target (event-snap e)))
         ((link unlink)
@@ -2742,11 +3090,31 @@
   (define (random-content rng kind parent props) (random-tagged-content rng kind parent props 'absent))
 
   ;; random-tagged-content : Rng (U String #f) ParentRef (U Entry #f) TagsSent -> Content
+  ;; A title and a body each of the pools, or a time in three each of one
+  ;; to three and one to six search words (slice 7b), so searches find.
   (define (random-tagged-content rng kind parent props tags)
-    (let* ((title (rng-pick! rng title-pool))
-           (body (rng-pick! rng body-pool))
+    (let* ((title (if (= 0 (rng-below! rng 3)) (search-text! rng 1 3) (rng-pick! rng title-pool)))
+           (body (if (= 0 (rng-below! rng 3)) (search-text! rng 1 6) (rng-pick! rng body-pool)))
            (type (rng-pick! rng type-pool)))
       (make-tagged-content kind title body type props parent tags)))
+
+  ;; search-text! : Rng Natural Natural -> String     LO to HI search words, each drawn alone, a space between
+  (define (search-text! rng lo hi)
+    (let loop ((k (+ lo (rng-below! rng (+ 1 (- hi lo))))) (acc '()))
+      (if (= k 0) (join acc " ") (loop (- k 1) (cons (rng-pick! rng search-words) acc)))))
+
+  ;; search-text-of! : Rng Natural -> String
+  ;; Search words, each drawn alone, a space between, until the text is at
+  ;; least BYTES long: a heavy crowd's body.
+  (define (search-text-of! rng bytes)
+    (call-with-string-output-port
+     (lambda (p)
+       (let loop ((n 0))
+         (when (< n bytes)
+           (let ((word (rng-pick! rng search-words)))
+             (when (> n 0) (put-char p #\space))
+             (put-string p word)
+             (loop (+ n (if (> n 0) 1 0) (string-length word)))))))))
 
   ;; Forest: the world's tree as the generator walks it, built once a request.
   ;;   depth   Bytevector -> Natural          how many ancestors
@@ -3455,6 +3823,19 @@
   ;; too-large-anywhere : (Listof Entry)     every entry a kind finds valid but over the cap
   (define too-large-anywhere (corpus-of (lambda (e) (exists (lambda (k) (eq? (entry-verdict e k) 'too-large)) kinds))))
 
+  ;; search-contacts : (Listof Entry)     the three Contacts whose words hold search words (slice 7b)
+  (define search-contacts
+    (corpus-of (lambda (e) (memq (entry-name e) '(contact-search-name contact-search-org contact-search-label)))))
+
+  ;; own-kind-pool : String -> (Listof Entry)
+  ;; The entries a KIND takes, as a create or a replace draws one: a
+  ;; Contact's with the three of search-contacts twice more, so Contacts
+  ;; are often found by their words (slice 7b).
+  (define (own-kind-pool kind)
+    (if (string=? kind "contact")
+        (append (cdr (assoc kind taken-by)) search-contacts search-contacts)
+        (cdr (assoc kind taken-by))))
+
   ;; r17-pair : (Listof Entry)     R17's two orderings of one Contact
   (define r17-pair (corpus-of (lambda (e) (memq (entry-name e) '(contact-order-a contact-order-b)))))
 
@@ -3471,7 +3852,7 @@
             ((and (string=? kind "task") (< r 52)) (values (rng-pick! rng status-claims) 'props-status-claim))
             ((and (string=? kind "contact") (< r 32)) (values (rng-pick! rng r17-pair) 'props-r17))
             ((and (pair? large) (< r 40)) (values (rng-pick! rng large) 'props-too-large))
-            ((< r 86) (values (rng-pick! rng (cdr (assoc kind taken-by))) 'props-own-kind))
+            ((< r 86) (values (rng-pick! rng (own-kind-pool kind)) 'props-own-kind))
             ((< r 94) (values (rng-pick! rng (cdr (assoc kind refused-by))) 'props-other-kind))
             (else (values (rng-pick! rng nobody-takes) 'props-no-kind)))))
 
@@ -3532,7 +3913,7 @@
             ((< r 25) (values (rng-pick! rng too-large-anywhere) 'props-too-large))
             ((and n (string=? kind "task") (< r 50)) (sent-back-props rng (msnap-props (node-top n))))
             ((and (string=? kind "contact") (< r 33)) (values (rng-pick! rng r17-pair) 'props-r17))
-            ((< r (if named 66 56)) (values (rng-pick! rng (cdr (assoc kind taken-by))) 'props-own-kind))
+            ((< r (if named 66 56)) (values (rng-pick! rng (own-kind-pool kind)) 'props-own-kind))
             ((< r 90) (values (rng-pick! rng (cdr (assoc kind refused-by))) 'props-other-kind))
             (else (values (rng-pick! rng nobody-takes) 'props-no-kind)))))
 
@@ -3632,8 +4013,11 @@
                                               '((36 . link) (12 . unlink) (18 . list-links))
                                               (if (pair? link-chores) '((6 . link-chore)) '())
                                               '((34 . task))
-                                              '((16 . tag-filter) (7 . list-tags) (9 . rename-tag) (5 . remove-tag))))))
+                                              '((16 . tag-filter) (7 . list-tags) (9 . rename-tag) (5 . remove-tag))
+                                              '((16 . search) (5 . search-purge))))))
         (case kind
+          ((search) (search-event rng w f now tag key wait))
+          ((search-purge) (or (search-purge-event rng w now tag key wait) (search-event rng w f now tag key wait)))
           ((tag-filter) (filter-list-event rng w f now tag key wait))
           ((list-tags) (tags-list-event rng w now tag key wait))
           ((rename-tag remove-tag) (command-event rng w now tag key wait kind))
@@ -4015,12 +4399,212 @@
                               (if (eq? kind 'rename-tag) (list (sym kind "-to-" to-aim)) '()))
                       (make-command-spec body json?))))
 
+  ;;; The generator's searches (slice 7b)
+
+  ;; refused-queries : (Listof SearchQuery)
+  ;; Each q the plan refuses, written by hand, each the 400: none; twice;
+  ;; empty; a prefix of one letter (R6); two prefixes (H2); eleven terms
+  ;; (R8); 257 characters (R8); a U+0000 (B1).
+  (define refused-queries
+    (list 'missing 'twice
+          '(refused "" empty) '(refused "z*" prefix-of-one) '(refused "ze* um*" two-prefixes)
+          (list 'refused (join (append search-words absent-words '("\"zebra violet\"")) " ") 'eleven-terms)
+          (list 'refused (make-string 257 #\z) 'over-256)
+          (list 'refused "ze\x0;bra" 'nul)))
+
+  ;; word-columns : MNode -> (Listof Terms)     a live node's searched columns that hold a search word
+  (define (word-columns n) (filter (lambda (c) (exists (lambda (x) x) c)) (search-columns n)))
+
+  ;; holds-words? : Terms -> Boolean
+  (define (holds-words? col) (exists (lambda (x) x) col))
+
+  ;; search-source-node! : Rng World Tag Symbol -> (U MNode #f)
+  ;; The node a search is drawn from, so it finds: three times in four
+  ;; one of TAG's nodes that holds a search word, in STATE when one there
+  ;; does (active for a state refused); a third of those times one whose
+  ;; tags or words hold one, as they are rarer, and a third of the rest
+  ;; one whose older snapshots hold one. Else none.
+  (define (search-source-node! rng w tag state)
+    (let* ((st (if (memq state live-states) state 'active))
+           (holders (filter (lambda (n) (pair? (word-columns n))) (nodes-of w tag)))
+           (here (filter (lambda (n) (eq? (mnode-state n) st)) holders))
+           (pool (if (pair? here) here holders))
+           (rare (filter (lambda (n) (let ((cs (search-columns n))) (or (holds-words? (caddr cs)) (holds-words? (cadddr cs)))))
+                         pool))
+           (renamed (filter (lambda (n) (exists (lambda (s) (or (holds-words? (text-terms (msnap-title s))) (holds-words? (text-terms (msnap-body s)))))
+                                                (cdr (mnode-snaps n))))
+                            pool)))
+      (cond ((or (null? pool) (= 0 (rng-below! rng 4))) #f)
+            ((and (pair? rare) (= 0 (rng-below! rng 3))) (rng-pick! rng rare))
+            ((and (pair? renamed) (= 0 (rng-below! rng 3))) (rng-pick! rng renamed))
+            (else (rng-pick! rng pool)))))
+
+  ;; source-column! : Rng (U MNode #f) -> Terms
+  ;; One of N's columns that holds a search word: a time in three, when
+  ;; it has one, an older snapshot's title or body (which search does not
+  ;; read); else a Contact's words half the time when they hold one; else
+  ;; its tags or words half the time when they hold one; else any. '() for
+  ;; no node.
+  (define (source-column! rng n)
+    (if (not n)
+        '()
+        (let* ((cs (search-columns n))
+               (rare (filter holds-words? (list (caddr cs) (cadddr cs))))
+               (older (filter holds-words? (apply append (map (lambda (s) (list (text-terms (msnap-title s)) (text-terms (msnap-body s))))
+                                                              (cdr (mnode-snaps n)))))))
+          (cond ((and (pair? older) (= 0 (rng-below! rng 3))) (rng-pick! rng older))
+                ((and (holds-words? (cadddr cs)) (= 0 (rng-below! rng 2))) (cadddr cs))
+                ((and (pair? rare) (= 0 (rng-below! rng 2))) (rng-pick! rng rare))
+                (else (rng-pick! rng (filter holds-words? cs)))))))
+
+  ;; search-term! : Rng Terms Boolean -> Term
+  ;; One term, mostly from COL: a word; a phrase of two words, side by side
+  ;; in COL two times in three when it has such, else any two; a prefix of
+  ;; 2 letters to the whole word, or the absent one, unless PREFIX? (one
+  ;; is there already: H2); a word no text holds.
+  (define (search-term! rng col prefix?)
+    (let* ((words (filter (lambda (x) x) col))
+           (pairs (let loop ((c col) (acc '()))
+                    (if (or (null? c) (null? (cdr c)))
+                        acc
+                        (loop (cdr c) (if (and (car c) (cadr c)) (cons (string-append (car c) " " (cadr c)) acc) acc)))))
+           (word! (lambda () (if (and (pair? words) (< (rng-below! rng 4) 3)) (rng-pick! rng words) (rng-pick! rng search-words))))
+           (r (rng-below! rng 100)))
+      (cond ((< r 55) (cons 'word (word!)))
+            ((< r 72) (cons 'phrase (if (and (pair? pairs) (< (rng-below! rng 3) 2))
+                                        (rng-pick! rng pairs)
+                                        (let* ((a (word!)) (b (rng-pick! rng search-words))) (string-append a " " b)))))
+            ((< r 90) (cond (prefix? (cons 'word (word!)))
+                            ((= 0 (rng-below! rng 8)) (cons 'prefix absent-prefix))
+                            (else (let* ((x (word!)) (k (+ 2 (rng-below! rng (- (string-length x) 1)))))
+                                    (cons 'prefix (substring x 0 k))))))
+            (else (cons 'word (rng-pick! rng absent-words))))))
+
+  ;; choose-search-query! : Rng (U MNode #f) -> (values SearchQuery Symbol)
+  ;; A q: one time in sixteen one the plan refuses; else one to three
+  ;; terms (search-term!) from one of SOURCE's columns (source-column!),
+  ;; spaces as + a time in five.
+  (define (choose-search-query! rng source)
+    (if (= 0 (rng-below! rng 16))
+        (let ((sq (rng-pick! rng refused-queries)))
+          (values sq (sym "search-q-" (if (symbol? sq) sq (caddr sq)))))
+        (let* ((col (source-column! rng source))
+               (n (rng-weighted! rng '((60 . 1) (30 . 2) (10 . 3))))
+               (terms (let loop ((k 0) (acc '()) (prefix? #f))
+                        (if (= k n)
+                            (reverse acc)
+                            (let ((t (search-term! rng col prefix?)))
+                              (loop (+ k 1) (cons t acc) (or prefix? (eq? (car t) 'prefix))))))))
+          (values (list 'terms terms (if (= 0 (rng-below! rng 5)) 'plus 'strict)) 'search-q-terms))))
+
+  ;; search-filter-tags! : Rng World Tag (U MNode #f) -> (Listof QueryTag)
+  ;; None most often; else one to three tags: the first one of SOURCE's
+  ;; two times in three when it has tags, each other of one of TAG's
+  ;; tagged nodes drawn alone, so two tags often overlap only in part (S7).
+  (define (search-filter-tags! rng w tag source)
+    (let ((n (rng-weighted! rng '((60 . 0) (16 . 1) (16 . 2) (8 . 3)))))
+      (if (= n 0)
+          '()
+          (let* ((tagged (filter (lambda (m) (pair? (mnode-tags m))) (nodes-of w tag)))
+                 (pool (tag-set (append (account-tags w tag) (map tag-entry-stored common-tags))))
+                 (first (and source (pair? (mnode-tags source)) (< (rng-below! rng 3) 2) (rng-pick! rng (mnode-tags source))))
+                 (stored (let loop ((k (if first 1 0)) (acc (if first (list first) '())))
+                           (if (= k n)
+                               (reverse acc)
+                               (loop (+ k 1) (cons (if (pair? tagged)
+                                                       (rng-pick! rng (mnode-tags (rng-pick! rng tagged)))
+                                                       (rng-pick! rng pool))
+                                                   acc))))))
+            (map (lambda (t) (query-tag-of! rng t)) stored)))))
+
+  ;; search-after! : Rng World Tag -> (values (U Bytevector #f) Symbol)
+  ;; The first page's after, one time in eight: a purged node of TAG's
+  ;; (B11: it pages on), any node of its, the other account's (none
+  ;; found), a fresh id (none found).
+  (define (search-after! rng w tag)
+    (if (< 0 (rng-below! rng 8))
+        (values #f 'search-from-the-start)
+        (let* ((mine (filter (lambda (n) (eq? (mnode-tag n) tag)) (world-nodes w)))
+               (gone (purged-of w tag))
+               (theirs (nodes-of w (other-tag tag)))
+               (r (rng-below! rng 100)))
+          (cond ((and (pair? gone) (< r 30)) (values (mnode-id (rng-pick! rng gone)) 'search-after-purged))
+                ((and (pair? mine) (< r 75)) (values (mnode-id (rng-pick! rng mine)) 'search-after-own))
+                ((and (pair? theirs) (< r 88)) (values (mnode-id (rng-pick! rng theirs)) 'search-after-theirs))
+                (else (values (fresh-node-id rng w) 'search-after-none))))))
+
+  ;; search-event : Rng World Forest Natural Tag Bytevector Symbol -> Event
+  ;; GET /v1/search: ?state= none, a live state or one refused; a source
+  ;; node in that state (search-source-node!), and a q from it
+  ;; (choose-search-query!); ?kind= none, the source's a time in five, any,
+  ;; or refused; ?parent= the source's a time in ten, else a seventh of
+  ;; the time as a list's; ?tag= (search-filter-tags!); a page size by
+  ;; list-limits; sometimes a first page's after.
+  (define (search-event rng w f now tag key wait)
+    (let*-values (((limit) (rng-pick! rng (list-limits w tag)))
+                  ((state) (rng-weighted! rng '((44 . none) (18 . "active") (16 . "archived") (18 . "trashed")
+                                                (1 . "ARCHIVED") (1 . "purged") (1 . twice))))
+                  ((source) (search-source-node! rng w tag (list-state (if (eq? state 'none) #f state))))
+                  ((sq q-aim) (choose-search-query! rng source))
+                  ((kind) (let ((r (rng-below! rng 100)))
+                            (cond ((and source (< r 20)) (mnode-kind source))
+                                  ((< r 26) (rng-pick! rng kinds))
+                                  ((< r 29) (rng-pick! rng '("Note" "folder" twice)))
+                                  (else 'none))))
+                  ((parent p-aim) (cond ((and source (< (rng-below! rng 10) 1))
+                                         (values (if (mnode-parent source) (list 'id (mnode-parent source) #f) 'null) 'source))
+                                        ((< (rng-below! rng 7) 1) (choose-list-parent rng w f tag))
+                                        (else (values 'absent 'flat))))
+                  ((tags) (search-filter-tags! rng w tag source))
+                  ((after a-aim) (search-after! rng w tag)))
+      (make-search-event now tag key limit parent
+                         (list q-aim (sym "search-parent-" p-aim) a-aim (if source 'search-from-a-node 'search-from-no-node) wait)
+                         (make-search-spec sq (if (eq? state 'none) #f state) (if (eq? kind 'none) #f kind) tags after #f))))
+
+  ;; search-purge-event : Rng World Natural Tag Bytevector Symbol -> (U Event #f)
+  ;; S6: one of TAG's trashed nodes with no child that holds a search word,
+  ;; X, and that word: three times in four, when there is one, a pair whose
+  ;; search finds a node made before X, so there are pages after the
+  ;; purge. A search for the word in the trashed state whose first page
+  ;; ends at X; X purged at its revision; then the pages after X. #f when
+  ;; TAG has no such node.
+  (define (search-purge-event rng w now tag key wait)
+    (let* ((cands (filter (lambda (n) (and (eq? (mnode-state n) 'trashed) (null? (children-of w (mnode-id n)))
+                                           (pair? (word-columns n))))
+                          (nodes-of w tag)))
+           (hits-of (lambda (word) (search-hits '() w tag 'trashed #f 'any '() (list (cons 'word word)) #f)))
+           (pairs (apply append
+                         (map (lambda (x) (map (lambda (word) (cons x word))
+                                               (tag-set (filter (lambda (t) t) (apply append (search-columns x))))))
+                              cands)))
+           (with-rest (filter (lambda (p) (not (same-node? (car (reverse (hits-of (cdr p)))) (car p)))) pairs)))
+      (and (pair? pairs)
+           (let* ((p (if (and (pair? with-rest) (< (rng-below! rng 4) 3)) (rng-pick! rng with-rest) (rng-pick! rng pairs)))
+                  (x (car p))
+                  (terms (list (cons 'word (cdr p))))
+                  (hits (hits-of (cdr p)))
+                  (k (let loop ((hs hits) (i 1)) (if (same-node? (car hs) x) i (loop (cdr hs) (+ i 1)))))
+                  (pe (make-event 'purge now tag key (mnode-id x) (node-rev x) (list (cons "If-Match" (etag-of (node-rev x))))
+                                  #f #f #f #f #f '() 'absent)))
+             (make-search-event now tag key k 'absent
+                                (list 'search-purge-between (if (= k (length hits)) 'search-purge-last 'search-purge-rest) wait)
+                                (make-search-spec (list 'terms terms 'strict) "trashed" #f '() #f pe))))))
+
   ;;; A crowd sequence: over 500 carriers of a tag (slice 7a)
 
   ;; crowd-seed? : Natural -> Boolean
   ;; One in fifty: a seed ending in 04 or 54, so never deep (no multiple
   ;; of fifteen ends in 4), a family nor linked.
   (define (crowd-seed? seed) (= 4 (mod seed 50)))
+
+  ;; heavy-crowd-seed? : Natural -> Boolean
+  ;; A crowd seed ending in 54 (slice 7b, S8): its Notes have bodies of
+  ;; search words, about 2,300 bytes each and two of 70,000 (over the
+  ;; excerpt's 64 KiB), so a step stops at its 1 MiB budget with fewer
+  ;; than 500 touched and left above 0. As the tables, bodies and all, are
+  ;; read after every request, its script is followed by 4 to 9 requests,
+  ;; not 14 to 27.
+  (define (heavy-crowd-seed? seed) (= 54 (mod seed 100)))
 
   ;; crowd-world : Rng Natural Natural Tag -> World
   ;; A crowd seed's start, written straight into its file as a client
@@ -4031,7 +4615,8 @@
   ;; account's three Notes carrying crowd and throng. So a step of crowd
   ;; takes 500 and leaves more, in every state, merges into throng where
   ;; it is, and leaves the other account's alone; and a count stops at
-  ;; 1,000.
+  ;; 1,000. A heavy crowd's Notes (heavy-crowd-seed?) have bodies of search
+  ;; words; every other crowd's are empty.
   (define (crowd-world rng t0 seed tag)
     (let* ((n (+ (if (= 4 (mod seed 100)) 1001 501) (rng-below! rng 60)))
            (seen (make-id-table))
@@ -4057,8 +4642,9 @@
                                               (if (= 0 (mod i 7)) '("work") '())))))
                    (state (if (> i n) 'active (case (mod i 10) ((3) 'archived) ((7) 'trashed) (else 'active))))
                    (rev (if (eq? state 'active) 1 2))
+                   (body (if (heavy-crowd-seed? seed) (search-text-of! rng (if (memv i '(2 5)) 70000 2300)) ""))
                    (node (make-mnode id owner label "note" created state rev (if (= rev 1) created (+ created 1))
-                                     (list (make-msnap 1 label "" "text/plain" (plain-props "{}") created owner tags))
+                                     (list (make-msnap 1 label body "text/plain" (plain-props "{}") created owner tags))
                                      #f tags))
                    (old (cdr (assq owner changes)))
                    (rows (append (if (= rev 2)
@@ -4070,20 +4656,26 @@
                     (map (lambda (p) (if (eq? (car p) owner) (cons owner (append rows old)) p)) changes)))))))
 
   ;; crowd-steps : Natural
-  (define crowd-steps 15)
+  (define crowd-steps 17)
 
   ;; crowd-event : Rng World Natural Tag Natural -> (U Event #f)
   ;; Step K of the script a crowd seed's TAG runs first, each by TAG:
   ;;    1 the tags list, two a page: crowd's count stopped at 1,000 when it has more
   ;;    2 the archived nodes that carry crowd, 100 a page
-  ;;    3 rename Crowd to throng: 500 renamed, a merge where throng is, the rest left
+  ;;    3 rename Crowd to throng: 500 renamed (fewer in a heavy crowd, by
+  ;;      the budget), a merge where throng is, the rest left
   ;;    4 a Note made with Crowd: left rises by one
   ;;    5 a restore of a renamed node's first snapshot: crowd comes back
   ;;    6 to 8 rename CROWD to THRONG, crowd to throng, and again: until left is 0, then 0 and 0
   ;;    9 the tags list
-  ;;   10 the nodes that carry throng and work, any state, 100 a page
-  ;;   11 to 14 remove Throng, throng, THRONG, throng: 500 a step, then 0 and 0
-  ;;   15 the tags list
+  ;;   10 the active nodes that carry throng and work, 100 a page
+  ;;   11 a search for zebra under the same filters (S7: in a heavy crowd
+  ;;      every Note's body holds it, so it finds what 10 listed, newest
+  ;;      made first)
+  ;;   12 to 15 remove Throng, throng, THRONG, throng: 500 a step, then 0 and 0
+  ;;   16 the tags list
+  ;;   17 a search for zebra, 100 a page: in a heavy crowd every active
+  ;;      Note, two of them with no excerpt (over 64 KiB)
   ;; #f when a node it names is not there.
   (define (crowd-event rng w now0 tag k)
     (let*-values (((key) (rng-pick! rng (key-ids-of tag)))
@@ -4116,14 +4708,19 @@
                                        (list (cons "If-Match" (etag-of (node-rev back)))) #f 1 #f #f #f aims 'absent))))
           ((6) (rename 'crowd-upper 'throng-upper))
           ((7 8) (rename 'crowd 'throng))
-          ((9 15) (tags-list #f))
-          ((10) (make-filter-event now tag key 100 #f 'absent aims
-                                   (make-filter-spec (list (list 'entry (tag-named 'throng) 'strict)
-                                                           (list 'entry (tag-named 'work-capital) 'plus))
-                                                     #f)))
-          ((11) (remove 'throng-capital))
-          ((12 14) (remove 'throng))
-          (else (remove 'throng-upper))))))
+          ((9 16) (tags-list #f))
+          ((10) (make-filter-event now tag key 100 #f 'absent aims (make-filter-spec throng-and-work #f)))
+          ((11) (make-search-event now tag key 100 'absent aims
+                                   (make-search-spec '(terms ((word . "zebra")) strict) #f #f throng-and-work #f #f)))
+          ((12) (remove 'throng-capital))
+          ((13 15) (remove 'throng))
+          ((14) (remove 'throng-upper))
+          (else (make-search-event now tag key 100 'absent aims
+                                   (make-search-spec '(terms ((word . "zebra")) strict) #f #f '() #f #f)))))))
+
+  ;; throng-and-work : (Listof QueryTag)     a crowd's two tags as a filter sends them: throng, and Work with + for nothing
+  (define throng-and-work
+    (list (list 'entry (tag-named 'throng) 'strict) (list 'entry (tag-named 'work-capital) 'plus)))
 
   ;;; A deep sequence: the chain, then the script
 
@@ -4360,8 +4957,11 @@
   ;;; The shell: one request through the stack
 
   ;; Obs: what the client read. status code etag location json items
-  ;; problems (a walk's own) requests
-  (define-record-type obs (fields status code etag location json items problems requests))
+  ;; problems (a walk's own) requests inner (slice 7b: a search-purge's
+  ;; purge, its own Obs; #f for every other request)
+  (define-record-type (obs make-obs* obs?) (fields status code etag location json items problems requests inner))
+  (define (make-obs status code etag location json items problems requests)
+    (make-obs* status code etag location json items problems requests #f))
 
   (define (problem-code a)
     (let ((j (answer-json a)))
@@ -4578,6 +5178,8 @@
                              (append (list auth (cons "Content-Type" (if (command-spec-json? spec) "application/json" "text/plain")))
                                      (event-headers e))
                              (command-body-text (command-spec-body spec))))))
+        ((search) (search-walk h auth e (search-spec-after (event-tagq e))))
+        ((search-purge) (search-purge-walk h auth e))
         ((link unlink)
          (single (exchange h (if (eq? (event-kind e) 'link) 'PUT 'DELETE) (link-path e) (cons auth (event-headers e)))))
         ((list-links)
@@ -4590,6 +5192,65 @@
                   (and a (string-append (car a) ":" (id-text (cdr a)))))))
         (else (walk h auth (string-append (node-path e) "/revisions") '() (event-limit e)
                     (lambda (item) (field item "revision")))))))
+
+  ;; search-fields : Event -> (Listof String)
+  ;; A search's query fields but limit and after: q as the SearchQuery
+  ;; says (percent-encoded, a + as %2B, so a * and a " arrive as sent),
+  ;; then ?state=, ?kind=, ?tag= and ?parent=.
+  (define (search-fields e)
+    (let* ((spec (event-tagq e)) (sq (search-spec-query spec)))
+      (append (cond ((eq? sq 'missing) '())
+                    ((eq? sq 'twice) '("q=zebra" "q=zebra"))
+                    ((eq? (car sq) 'terms) (list (string-append "q=" (query-escape (query-text (cadr sq)) (caddr sq)))))
+                    (else (list (string-append "q=" (query-escape (cadr sq) 'strict)))))
+              (state-query (search-spec-state spec))
+              (field-query "kind" (search-spec-kind spec) "note")
+              (map tag-query-field (search-spec-tags spec))
+              (parent-query (event-parent e)))))
+
+  ;; excerpt-classed : Any -> Any     a search's item with its excerpt as excerpt-seen has it
+  (define (excerpt-classed item)
+    (if (list? item)
+        (map (lambda (p) (if (and (pair? p) (equal? (car p) "excerpt")) (cons "excerpt" (excerpt-seen (cdr p))) p)) item)
+        item))
+
+  ;; search-walk : Handler Header Event (U Bytevector #f) -> Obs
+  ;; GET /v1/search walked to its end, the first page after FIRST, each
+  ;; item's excerpt classed.
+  (define (search-walk h auth e first)
+    (let ((o (walk** h (list auth) "/v1/search" (search-fields e) (event-limit e) (lambda (i) (field i "id"))
+                     (and first (id-text first)) cursor-text)))
+      (make-obs* (obs-status o) (obs-code o) (obs-etag o) (obs-location o) (obs-json o)
+                 (and (obs-items o) (map excerpt-classed (obs-items o))) (obs-problems o) (obs-requests o) #f)))
+
+  ;; search-purge-walk : Handler Header Event -> Obs
+  ;; S6: the search's first page of LIMIT alone; then the spec's purge, as
+  ;; any DELETE is sent; then the search walked from after the purged id.
+  ;; The items are the first page's and the rest's; the purge's own Obs is
+  ;; the inner one, for the laws. A first page that is no 200 is the answer.
+  (define (search-purge-walk h auth e)
+    (let* ((pe (search-spec-purge (event-tagq e)))
+           (k (event-limit e))
+           (a (exchange h 'GET (string-append "/v1/search?" (join (append (search-fields e) (list (string-append "limit=" (number->string k))))
+                                                                  "&"))
+                        (list auth))))
+      (if (not (= (answer-status a) 200))
+          (single a)
+          (let* ((j (answer-json a))
+                 (page (vector->list (field j "items")))
+                 (next (field j "next"))
+                 (p (single (exchange h 'DELETE (node-path pe) (cons auth (event-headers pe)))))
+                 (rest (search-walk h auth e (event-id pe))))
+            (make-obs* (obs-status rest) (obs-code rest) #f #f (obs-json rest)
+                       (append (map excerpt-classed page) (or (obs-items rest) '()))
+                       (append (if (> (length page) k) (list (format "S6: the first page has ~a items, over its limit ~a" (length page) k)) '())
+                               (if (or (eq? next 'null) (and (= (length page) k) (equal? next (field (car (reverse page)) "id"))))
+                                   '()
+                                   (list (format "S6: the first page's next ~s is not the last item of a full page" next)))
+                               (if (eqv? (obs-status p) 204) '()
+                                   (list (format "S6: the purge between the pages answered ~a ~s" (obs-status p) (obs-code p))))
+                               (obs-problems rest))
+                       (+ 1 (obs-requests p) (obs-requests rest)) p)))))
 
   ;; link-path : Event -> String     /v1/nodes/{id}/links/{type}/{target}, as the request names them
   (define (link-path e)
@@ -4697,6 +5358,58 @@
            '())
        (if (or (link-kind? kind) (eq? kind 'list-links)) (link-law-breaks w e o) '())
        (tag-answer-breaks e o))))
+
+  ;; law-event : Event Obs -> Event
+  ;; The request the table laws hold: a search-purge's purge, when it was
+  ;; sent (O holds its Obs); else E itself.
+  (define (law-event e o) (if (obs-inner o) (search-spec-purge (event-tagq e)) e))
+
+  ;; search-law-breaks : World Event Obs -> (Listof String)
+  ;; A search's 200 held to laws that need no rule of search's own, as a
+  ;; list's are (H6, G14, G8, H18', and S7: a filter means what the
+  ;; list's means): every item a live node of the account's, each once,
+  ;; newest made first, in the state asked, of the kind asked, under the
+  ;; parent asked, carrying every tag asked, its excerpt text or null.
+  (define (search-law-breaks w e o)
+    (if (and (memq (event-kind e) '(search search-purge)) (eqv? (obs-status o) 200))
+        (let* ((spec (event-tagq e))
+               (items (or (obs-items o) '()))
+               (get (lambda (item name) (guard (c (#t 'none)) (field item name))))
+               (made (let ((t (make-hashtable string-hash string=?)))
+                       (let loop ((ns (world-nodes w)) (i 0))
+                         (when (pair? ns)
+                           (when (and (eq? (mnode-tag (car ns)) (event-tag e)) (live? (car ns)))
+                             (hashtable-set! t (id-text (mnode-id (car ns))) i))
+                           (loop (cdr ns) (+ i 1))))
+                       t))
+               (places (map (lambda (i) (let ((id (get i "id"))) (and (string? id) (hashtable-ref made id #f)))) items))
+               (state (list-state (search-spec-state spec)))
+               (kind (search-kind-of (search-spec-kind spec)))
+               (tags (filter-tags-of (search-spec-tags spec)))
+               (p (ref-meaning (event-parent e)))
+               (want-parent (cond ((eq? p 'any) 'any) ((not p) 'null) ((bytevector? p) (id-text p)) (else 'any))))
+          (append
+           (if (for-all (lambda (x) x) places) '()
+               (list (format "H6, G14: a search shows ~a items that are no live node of the account's" (length (filter not places)))))
+           (if (let loop ((ps places))
+                 (or (null? ps) (null? (cdr ps)) (and (car ps) (cadr ps) (> (car ps) (cadr ps)) (loop (cdr ps)))))
+               '()
+               (list "H18', Q4: a search does not show each node once, newest made first"))
+           (if (or (not (symbol? state)) (for-all (lambda (i) (equal? (get i "state") (symbol->string state))) items)) '()
+               (list (format "G8, R5: a search for ~a shows the states ~s" state (map (lambda (i) (get i "state")) items))))
+           (if (or (not (string? kind)) (for-all (lambda (i) (equal? (get i "kind") kind)) items)) '()
+               (list (format "S7: a search of the kind ~s shows the kinds ~s" kind (map (lambda (i) (get i "kind")) items))))
+           (if (or (eq? want-parent 'any) (for-all (lambda (i) (equal? (get i "parent") want-parent)) items)) '()
+               (list (format "S7, T9: a search under ~s shows the parents ~s" want-parent (map (lambda (i) (get i "parent")) items))))
+           (if (or (not (list? tags))
+                   (for-all (lambda (i) (let ((ts (get i "tags"))) (and (vector? ts) (for-all (lambda (t) (member t (vector->list ts))) tags))))
+                            items))
+               '()
+               (list (format "S7, G6: a search for the tags ~s shows an item that lacks one" tags)))
+           (if (for-all (lambda (i) (memq (get i "excerpt") '(text null))) items) '()
+               (list (format "R1, H3: a search's excerpts are ~s, not each a string of at most 240 characters or null"
+                             (map (lambda (i) (get i "excerpt")) items))))))
+        '()))
 
   ;; answer-tags-breaks : String Any -> (Listof String)
   ;; L2 on an answer's node or snapshot, WHAT naming it: it has tags, an
@@ -5355,8 +6068,10 @@
   ;; step-breaks : Event Obs Db Db -> (Listof String)
   ;; An accepted step of a tag's rename or removal (G8), between the
   ;; tables before and after, as the plan restates L5: the carriers of
-  ;; FROM, the asker's rows of it before, by id; the first min(500, them)
-  ;; are touched, whatever their state (L13); every node row changed is a
+  ;; FROM, the asker's rows of it before, by id; the first that
+  ;; step-taken takes of them by their newest bodies in the snapshots
+  ;; before (slice 7b's R2) are touched, whatever their state (L13);
+  ;; every node row changed is a
   ;; touched one and every touched one changed, each at its next revision,
   ;; updated the time, nothing else (H1, and H2': its title, content type
   ;; and props still its newest snapshot's); no row made or lost; no
@@ -5380,7 +6095,10 @@
                  (carriers (list-sort bytevector<?
                                       (map t-node (filter (lambda (t) (and (bytevector=? (t-owner t) asker) (string=? (t-tag t) from)))
                                                           (db-tag-rows db0)))))
-                 (touched (take* carriers step-most))
+                 (newest (let ((t (make-id-table)))
+                           (for-each (lambda (s) (hashtable-set! t (s-node s) (s-body s))) (cadr db0))
+                           t))
+                 (touched (take* carriers (step-taken (map (lambda (id) (utf8-bytes (hashtable-ref newest id ""))) carriers))))
                  (touched? (make-id-table))
                  (m0 (length (filter (lambda (c) (bytevector=? (c-owner c) asker)) (caddr db0))))
                  (added (let-values (((added kept?) (changes-added db0 db1))) added))
@@ -5727,7 +6445,11 @@
 
   ;;; The tables held to the model's world
 
-  (define (model-node-rows w)
+  ;; model-node-rows : World -> (Listof Row)     every node's row, by id, as the query orders them
+  (define (model-node-rows w) (node-rows-of (by-id (world-nodes w))))
+
+  ;; node-rows-of : (Listof MNode) -> (Listof Row)     each node's row, in the order given
+  (define (node-rows-of ns)
     (map (lambda (n)
            (let ((owner (account-id-of (mnode-tag n)))
                  (content (if (live? n)
@@ -5737,7 +6459,7 @@
                      content
                      (list (node-rev n) (mnode-created n) (mnode-updated n) (symbol->string (mnode-state n))
                            (mnode-parent n)))))
-         (by-id (world-nodes w))))
+         ns))
 
   (define (model-snap-rows w)
     (apply append
@@ -6069,10 +6791,21 @@
                  (w3 (if n3 (world-with-change (world-with-node w2 n3) tag id 3 (symbol->string change) (+ c0 20)) w2)))
             (loop w3 (+ i 1) k)))))
 
+  ;; index-rebuild-sql, index-check-sql : String
+  ;; The search index's own two commands (slice 7b), written here, not the
+  ;; store's procedures: FTS5's rebuild from its view, and its integrity
+  ;; check with rank 1, which reads the content too (the review's B2). Each
+  ;; is an INSERT, so each runs in a write job.
+  (define index-rebuild-sql "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')")
+  (define index-check-sql "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")
+
   ;; seed-rows! : Store World -> Void
   ;; W's rows written straight into the tables, as no route writes them:
-  ;; each node's (it has no parent), each snapshot's with its tags' text,
-  ;; each change row, each tag's row.
+  ;; each node's (it has no parent), in the order W made them, so nodes.num
+  ;; runs as the world's order (a search's, newest made first), each snapshot's with its tags' text,
+  ;; each change row, each tag's row; then the search index rebuilt from
+  ;; them, in the same transaction, since nothing learned them and a row
+  ;; never learned breaks the index at its first forget (B3, traps.md).
   (define (seed-rows! store w)
     (run-write store
                (lambda (tx)
@@ -6082,7 +6815,7 @@
                                                             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                                           (n-id r) (n-owner r) (n-author r) (n-kind r) (n-title r) (n-type r) (n-props r)
                                           (n-rev r) (n-created r) (n-updated r) (n-state r)))
-                           (model-node-rows w))
+                           (node-rows-of (world-nodes w)))
                  (for-each (lambda (s)
                              (tx-execute! tx (string-append "INSERT INTO revisions (node, revision, author, title, content_type,"
                                                             " props, created, body, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -6095,7 +6828,8 @@
                  (for-each (lambda (c)
                              (tx-execute! tx "INSERT INTO changes (owner, seq, node, revision, op, created) VALUES (?, ?, ?, ?, ?, ?)"
                                           (c-owner c) (c-seq c) (c-node c) (c-rev c) (c-op c) (c-created c)))
-                           (model-change-rows w)))))
+                           (model-change-rows w))
+                 (tx-execute! tx index-rebuild-sql))))
 
   ;;; What slice 6's rules looked at
 
@@ -6245,6 +6979,7 @@
   ;;   list-tags-200, list-tags-400, list-tags-pages-or-counted (pages followed, or its first tag
   ;;   counted by the filter), list-tags-count-capped, list-tags-empty
   ;;   step-<rename|remove>-<none|some|cap>, step-left-above-0, step-merge, step-touched-<archived|trashed>,
+  ;;   step-budget-stopped (slice 7b: a step its 1 MiB budget stopped short of 500 and of its carriers),
   ;;   step-theirs-only, step-<rename|remove>-<400|413|415|invalid-json>
   ;;   entry-tag-<name>   a corpus entry stored by a PUT
   (define (tag-aims w e x o)
@@ -6324,10 +7059,11 @@
               (let-values (((v clause) (command-verdict e)))
                 (let* ((from (cadr v)) (to (and (eq? (car v) 'rename) (caddr v)))
                        (carriers (carriers-of w tag from))
-                       (touched (take* carriers step-most)))
+                       (touched (taken-of carriers)))
                   (append
                    (list (sym "step-" r "-" (cond ((null? carriers) "none") ((> (length carriers) step-most) "cap") (else "some"))))
-                   (if (> (length carriers) step-most) '(step-left-above-0) '())
+                   (if (> (length carriers) (length touched)) '(step-left-above-0) '())
+                   (if (< (length touched) (min step-most (length carriers))) '(step-budget-stopped) '())
                    (if (and to (exists (lambda (n) (member to (mnode-tags n))) touched)) '(step-merge) '())
                    (if (exists (lambda (n) (eq? (mnode-state n) 'archived)) touched) '(step-touched-archived) '())
                    (if (exists (lambda (n) (eq? (mnode-state n) 'trashed)) touched) '(step-touched-trashed) '())
@@ -6338,10 +7074,87 @@
              (else '()))))
         (else '()))))
 
+  ;;; What slice 7b's rules looked at
+
+  ;; search-aims : World Event Expectation Obs -> (Listof Symbol)
+  ;; What a search's rules looked at, by the model's own reading:
+  ;;   search-200, search-400, search-404-parent; search-found, search-none-found
+  ;;   search-term-<word|phrase|prefix>, search-term-absent, search-terms-<n>
+  ;;   search-pages-followed; search-state-<asked>, search-with-kind, search-tags-<1|2>,
+  ;;   search-with-parent
+  ;;   search-needs-<title|body|tags|props>   a node found that no other column would find
+  ;;   search-tags-partial-overlap   S7: a node the terms find that carries some of two or more tags, not all
+  ;;   search-phrase-not-adjacent    a node with both words of a phrase, not side by side
+  ;;   search-older-snapshot-only    a node only an older snapshot's title or body would find
+  ;;   search-found-under-trashed    R5: an active or archived node found under a trashed folder
+  ;;   search-excerpt-null           a node found whose newest body is over 64 KiB
+  ;;   search-purge-rest-found       S6: a node found after the purged one
+  (define (search-aims w e x o)
+    (if (not (memq (event-kind e) '(search search-purge)))
+        '()
+        (case (expectation-status x)
+          ((400) '(search-400))
+          ((404) '(search-404-parent))
+          ((200)
+           (let* ((spec (event-tagq e)) (tag (event-tag e))
+                  (terms (search-terms-of (search-spec-query spec)))
+                  (s (list-state (search-spec-state spec)))
+                  (k (search-kind-of (search-spec-kind spec)))
+                  (p (ref-meaning (event-parent e)))
+                  (tags (filter-tags-of (search-spec-tags spec)))
+                  (after (search-spec-after spec))
+                  (hits (search-hits '() w tag s k p tags terms after))
+                  (pool (search-hits '() w tag s k p tags '() after))
+                  (untagged (search-hits '() w tag s k p '() terms after))
+                  (has-word (lambda (n x) (exists (lambda (col) (member x col)) (search-columns n)))))
+             (append
+              (list 'search-200 (if (null? (expectation-items x)) 'search-none-found 'search-found)
+                    (sym "search-terms-" (number->string (length terms))))
+              (map (lambda (t) (sym "search-term-" (car t))) terms)
+              (if (exists (lambda (t) (and (eq? (car t) 'word) (member (cdr t) absent-words))) terms) '(search-term-absent) '())
+              (if (> (obs-requests o) 1) '(search-pages-followed) '())
+              (if (search-spec-state spec) (list (sym "search-state-" s)) '())
+              (if (search-spec-kind spec) '(search-with-kind) '())
+              (if (pair? tags) (list (sym "search-tags-" (number->string (min 2 (length tags))))) '())
+              (if (eq? (event-parent e) 'absent) '() '(search-with-parent))
+              (map (lambda (a) (sym "search-needs-" a))
+                   (filter (lambda (a) (exists (lambda (n) (not (search-found? (list (sym "no-" a)) n terms))) hits))
+                           '(title body tags props)))
+              (if (and (>= (length tags) 2)
+                       (exists (lambda (n) (and (exists (lambda (t) (member t (mnode-tags n))) tags)
+                                                (not (for-all (lambda (t) (member t (mnode-tags n))) tags))))
+                               untagged))
+                  '(search-tags-partial-overlap)
+                  '())
+              (if (exists (lambda (n) (exists (lambda (t) (and (eq? (car t) 'phrase)
+                                                                (for-all (lambda (x) (has-word n x)) (spaced (cdr t)))
+                                                                (not (term-found? t (search-columns n)))))
+                                               terms))
+                          pool)
+                  '(search-phrase-not-adjacent)
+                  '())
+              (if (exists (lambda (n) (and (not (search-found? '() n terms)) (search-found? '(any-snapshot) n terms))) pool)
+                  '(search-older-snapshot-only)
+                  '())
+              (if (exists (lambda (n) (let ((up (parent-node w n))) (and up (eq? (mnode-state up) 'trashed) (not (eq? s 'trashed)))))
+                          hits)
+                  '(search-found-under-trashed)
+                  '())
+              (if (exists (lambda (n) (eq? (excerpt-class n) 'null)) hits) '(search-excerpt-null) '())
+              (if (and (eq? (event-kind e) 'search-purge)
+                       (> (length (expectation-items x)) (event-limit e)))
+                  '(search-purge-rest-found)
+                  '()))))
+          (else '()))))
+
   ;; filter-map-raw : (Listof QueryTag) -> (Listof Symbol)     tag-filter-<name> for each raw value
   (define (filter-map-raw qs)
     (map (lambda (q) (sym "tag-filter-" (caddr q))) (filter (lambda (q) (and (pair? q) (eq? (car q) 'raw))) qs)))
 
+  ;; reset! : Store -> Void
+  ;; STORE emptied, the two accounts and their four keys put back, and the
+  ;; search index rebuilt from its now empty view: deleting the rows behind
+  ;; an external-content index leaves their words in it (slice 7b).
   (define (reset! store)
     (run-write store
                (lambda (tx)
@@ -6359,11 +7172,22 @@
                  (for-each (lambda (k)
                              (insert-key! tx (mkey-id k) (account-id-of (mkey-tag k)) (mkey-label k)
                                           (secret-hash (mkey-secret k)) (mkey-created k)))
-                           start-keys))))
+                           start-keys)
+                 (tx-execute! tx index-rebuild-sql))))
 
   (define (attempt thunk)
     (guard (c (#t (list 'raised (describe c))))
       (list 'ok (thunk))))
+
+  ;; index-breaks : Store -> (Listof String)
+  ;; S1: the search index is exactly its view, no node missing and none
+  ;; stale, by FTS5's own integrity check with rank 1, in a write job of
+  ;; its own (it is an INSERT, and changes nothing). Run after each request
+  ;; that made a write job, and after the seeding; a read changes no word.
+  (define (index-breaks store)
+    (guard (c (#t (list (string-append "S1: the search index fails FTS5's integrity check (rank 1): " (describe c)))))
+      (run-write store (lambda (tx) (tx-execute! tx index-check-sql)))
+      '()))
 
   ;; guarded : String (-> (Listof String)) -> (Listof String)
   (define (guarded what thunk)
@@ -6395,15 +7219,17 @@
 
   ;; run-sequence : Store Twist Natural Boolean -> Verdict
   ;; The sequence SEED makes, on STORE, emptied first: a fresh app on it
-  ;; (wrap-server around make-app, its wall clock set by the sequence), 88
-  ;; to 127 generated requests, after the family on a family seed; or, on a
+  ;; (wrap-server around make-app, its wall clock set by the sequence), 103
+  ;; to 148 generated requests, after the family on a family seed; or, on a
   ;; deep seed, the chain, the script and 14 to 27. TWIST is as-planned, or
   ;; a changed rule. TRACE? prints each request and its answer as it goes.
   (define (run-sequence store twist seed trace?)
     (let* ((rng (make-rng seed))
            (style (cond ((deep-seed? seed) 'deep) ((family-seed? seed) 'family) ((linked-seed? seed) 'linked)
                         ((crowd-seed? seed) 'crowd) (else 'plain)))
-           (n (if (memq style '(deep crowd)) (+ 14 (rng-below! rng 14)) (+ 97 (rng-below! rng 44))))
+           (n (cond ((heavy-crowd-seed? seed) (+ 4 (rng-below! rng 6)))
+                    ((memq style '(deep crowd)) (+ 14 (rng-below! rng 14)))
+                    (else (+ 103 (rng-below! rng 46)))))
            (t0 (+ 1795515226123 (rng-below! rng 100000)))
            (deep-tag (rng-pick! rng '(a b)))
            (total (+ n (case style
@@ -6497,13 +7323,16 @@
                                           (list (format "R15: the request made ~a write jobs; the model has ~a (none for a refusal before the job, the props' among them)"
                                                         made (expectation-jobs x))))
                                       (guarded "comparing the answer" (lambda () (answer-breaks x o)))
-                                      (guarded "the answer's laws" (lambda () (law-breaks w e o)))
+                                      (guarded "the answer's laws"
+                                               (lambda () (append (law-breaks w e o) (search-law-breaks w e o)
+                                                                  (if (obs-inner o) (law-breaks w (law-event e o) (obs-inner o)) '()))))
                                       (guarded "the refusals' bodies" (lambda () (body-breaks o)))
                                       (if (eq? (car db) 'raised)
                                           (list (string-append "reading the database raised: " (cadr db)))
-                                          (append (guarded "the laws" (lambda () (db-law-breaks e o db0 (cadr db))))
+                                          (append (guarded "the laws" (lambda () (db-law-breaks (law-event e o) (or (obs-inner o) o) db0 (cadr db))))
                                                   (guarded "the model's tables"
-                                                           (lambda () (model-breaks w1 (cadr db)))))))))
+                                                           (lambda () (model-breaks w1 (cadr db))))))
+                                      (if (> made 0) (index-breaks store) '()))))
                         (set! requests (+ requests (obs-requests o)))
                         (for-each (lambda (c) (count! cells c)) (expectation-cells x))
                         (for-each (lambda (a) (count! aims a)) (event-aims e))
@@ -6511,6 +7340,7 @@
                         (for-each (lambda (a) (count! aims a)) (link-aims w e x o))
                         (for-each (lambda (a) (count! aims a)) (props-aims w e x))
                         (for-each (lambda (a) (count! aims a)) (tag-aims w e x o))
+                        (for-each (lambda (a) (count! aims a)) (search-aims w e x o))
                         (let ((p (purged-aim w e))) (when p (count! aims p)))
                         (when (expectation-touched x) (count! aims 'last-used-set))
                         (when (and (write-kind? (event-kind e))
@@ -6538,9 +7368,9 @@
         (cond
          ((eq? (car seeding) 'raised) (verdict 0 (string-append "seeding the file raised: " (cadr seeding))))
          ((eq? (car db) 'raised) (verdict 0 (string-append "reading the database raised: " (cadr db))))
-         ((pair? (append (model-breaks w0 (cadr db)) (always-breaks (cadr db))))
+         ((pair? (append (model-breaks w0 (cadr db)) (always-breaks (cadr db)) (index-breaks store)))
           (verdict 0 (join (cons (format "seed ~a: the emptied (or seeded) file is not the model's start:" seed)
-                                 (append (model-breaks w0 (cadr db)) (always-breaks (cadr db))))
+                                 (append (model-breaks w0 (cadr db)) (always-breaks (cadr db)) (index-breaks store)))
                            "\n  - ")))
          (else
           (let loop ((w w0) (db0 (cadr db)) (now t0) (i 1))
@@ -6756,5 +7586,89 @@
                                                  (string-append "tag=" (car c)) (caddr c)))
                            query-raw-cases))
                (filtered "tag corpus: the field tag with no =" "tag" 'invalid)))))))
+
+
+  ;;; The search words, checked once against the server (slice 7b)
+
+  ;; search-corpus-breaks : Store -> (Listof String)
+  ;; The model's one assumption about search, held on the real handlers,
+  ;; on STORE emptied first: no text the run writes holds a search word
+  ;; but where the run puts one, nor a token that begins as a search word
+  ;; or absent-prefix begins, nor an absent word. Account a makes a Note of
+  ;; each title and each body of the pools, Notes carrying every tag the
+  ;; corpus stores but the search words (50 a Note), a Contact of each
+  ;; props entry a Contact takes but the three with search words, and a
+  ;; Note titled as a crowd's are; then a Contact of each of those three
+  ;; (search-contacts); then the control, a Note titled with every search
+  ;; word. Each search word, and each of its two-letter prefixes, must
+  ;; find the control and the Contacts whose words hold it (R7, H1: by
+  ;; contact-search-words, written by hand), newest made first; each absent
+  ;; word, and absent-prefix, nothing. Each failure names the query.
+  (define (search-corpus-breaks store)
+    (reset! store)
+    (let* ((now-cell (vector 1795515500000))
+           (clock (step-clock 0 1))
+           (h (wrap-server (make-app (store-reader store) (store-writer store) (lambda () (vector-ref now-cell 0))
+                                     (byte-sequence) clock)
+                           (lambda (line) #f) 10000 clock))
+           (auth (bearer (key-secret-of (make-bytevector 16 1))))
+           (counter (vector 0)))
+      ;; put! : String String String String (U Entry #f) TagsSent -> (values Bytevector (Listof String))
+      ;; A create of WHAT: its id, and its failure
+      (define (put! what kind title body props tags)
+        (vector-set! counter 0 (+ 1 (vector-ref counter 0)))
+        (vector-set! now-cell 0 (+ 1 (vector-ref now-cell 0)))
+        (let* ((id (node-id-of (+ 5000 (vector-ref counter 0))))
+               (a (exchange h 'PUT (string-append "/v1/nodes/" (id-text id))
+                            (list auth (cons "Content-Type" "application/json") (cons "If-None-Match" "*"))
+                            (content->text (make-tagged-content kind title body "text/plain" props 'absent tags)))))
+          (values id (if (= (answer-status a) 201) '()
+                         (list (format "search corpus: the create of ~a answered ~a ~a" what (answer-status a) (problem-code a)))))))
+      ;; found : String String (Listof Bytevector) -> (Listof String)     a search for Q must find exactly WANT
+      (define (found what q want)
+        (let* ((a (exchange h 'GET (string-append "/v1/search?limit=100&q=" (query-escape q 'strict)) (list auth)))
+               (j (answer-json a))
+               (items (and (= (answer-status a) 200) (list? j) (assoc "items" j) (vector? (cdr (assoc "items" j)))
+                           (map (lambda (i) (and (list? i) (assoc "id" i) (cdr (assoc "id" i)))) (vector->list (cdr (assoc "items" j)))))))
+          (if (equal? items (map id-text want)) '()
+              (list (format "search corpus: ~a ~s finds ~s; the model has ~s" what q (or items (list (answer-status a) (problem-code a)))
+                            (map id-text want))))))
+      (let* ((pool-size (max (length title-pool) (length body-pool)))
+             (texts (apply append
+                           (map (lambda (i)
+                                  (let-values (((id b) (put! (format "the pools' title ~a and body ~a" (mod i (length title-pool)) (mod i (length body-pool)))
+                                                             "note" (list-ref title-pool (mod i (length title-pool)))
+                                                             (list-ref body-pool (mod i (length body-pool))) #f 'absent)))
+                                    b))
+                                (from-to 0 (- pool-size 1)))))
+             (stored (tag-set (filter (lambda (t) (not (search-word? t))) (map tag-entry-stored good-tags))))
+             (tagged (let loop ((ts stored) (k 1) (acc '()))
+                       (if (null? ts)
+                           acc
+                           (let-values (((id b) (put! (format "the tags' Note ~a" k) "note" "corpus" "" #f
+                                                      (list 'entries (map fixed-point-of (take* ts tag-most))))))
+                             (loop (if (> (length ts) tag-most) (list-tail ts tag-most) '()) (+ k 1) (append acc b))))))
+             (contacts (apply append
+                              (map (lambda (e)
+                                     (let-values (((id b) (put! (format "a Contact of ~a" (entry-name e)) "contact" "corpus" "" e 'absent))) b))
+                                   (filter (lambda (e) (and (not (create-refused? e "contact"))
+                                                            (not (assoc (entry-verdict e "contact") contact-search-words))))
+                                           props-corpus))))
+             (crowd (let-values (((id b) (put! "a crowd's titles" "note" "c1 c560 c1063 joined" "" #f 'absent))) b)))
+        (let*-values (((holders) (let loop ((es search-contacts) (acc '()))     ; newest first, made in order
+                                   (if (null? es)
+                                       acc
+                                       (let-values (((id b) (put! (format "a Contact of ~a" (entry-name (car es))) "contact" "corpus" ""
+                                                                  (car es) 'absent)))
+                                         (loop (cdr es) (cons (list id (spaced (contact-words-of (entry-verdict (car es) "contact"))) b)
+                                                              acc))))))
+                      ((control b) (put! "the control" "note" (join search-words " ") "" #f 'absent))
+                      ((want) (lambda (w) (cons control (map car (filter (lambda (h) (member w (cadr h))) holders))))))
+          (append texts tagged contacts crowd (apply append (map caddr holders)) b
+                  (apply append (map (lambda (w) (found "the search word" w (want w))) search-words))
+                  (apply append (map (lambda (w) (found "the prefix" (string-append (substring w 0 2) "*") (want w)))
+                                     search-words))
+                  (apply append (map (lambda (w) (found "the absent word" w '())) absent-words))
+                  (found "the absent prefix" (string-append absent-prefix "*") '()))))))
 
 )

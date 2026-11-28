@@ -69,7 +69,7 @@
         (only (techo requests) query-all query-one)
         (only (techo nodes) parse-node-id body-cap request-cap node-states retag-states)
         (only (techo node-store) insert-node! write-node! set-node-state! purge-node! insert-link!
-              retag-store-states)
+              retag-store-states index-intact?)
         (only (techo migrations) migrations)
         (only (techo app) wrap-server)
         (techo node-routes))
@@ -557,6 +557,7 @@
     ((list-tags) (list 'GET "/v1/tags" '() #f))
     ((rename-tag) (list 'POST "/v1/tags/rename" (list json-type) "{\"from\":\"a\",\"to\":\"b\"}"))
     ((remove-tag) (list 'POST "/v1/tags/remove" (list json-type) "{\"tag\":\"a\"}"))
+    ((search) (list 'GET "/v1/search?q=seed" '() #f))
     (else (assertion-violation 'route-request "no such route" which))))
 
 ;; The links' three routes (slice 5b).
@@ -569,8 +570,12 @@
 ;; The tags' four (slice 7a): the filter, the list and the two commands.
 (define tag-routes '(list-tagged list-tags rename-tag remove-tag))
 
+;; Search's one (slice 7b).
+(define search-routes '(search))
+
 (define route-names (append '(list-nodes get-node create replace list-revisions get-revision restore)
-                            events '(move move-children) link-routes task-routes tag-routes))
+                            events '(move move-children) link-routes task-routes tag-routes
+                            search-routes))
 
 ;; send : Rig Symbol (Listof Header) -> Answer     the route, with KEY-HEADERS first
 (define (send g which key-headers)
@@ -6682,8 +6687,8 @@
                  (length (filter (lambda (l) (contains? l (string-append "account=" (id->string acct-a)))) lines))
                  (contains? text "zqtag"))))))))
 
-(test-equal "raise: stored tags holding a null (put there past any write) are a 500 for the snapshot's GET, and for a restore, whose row takes no null, which writes nothing; a step whose count check fails (a row left on a purged node, past any write) is a 500 and writes nothing; no raise names a tag"
-  (list '((500 "internal") (500 "internal") (500 "internal")) #t #f #t)
+(test-equal "raise: stored tags holding a null (put there past any write) are a 500 for the snapshot's GET, and for a restore, whose row takes no null, which writes nothing; a step whose count check fails (a row left on a purged node, past any write) is a 500 and writes nothing; no raise names a tag; the search index is still whole"
+  (list '((500 "internal") (500 "internal") (500 "internal")) #t #f #t #t)
   (attempt
    (lambda ()
      (with-rig "tags-raise.db"
@@ -6704,7 +6709,453 @@
                                    (c (rename! g 1 "zqtag-7" "zqtag-8")))
                               (list a b c))))))
              (list (map status+code as) (contains? text "handler-failed") (contains? text "zqtag")
-                   (equal? before (tables g))))))))))
+                   (equal? before (tables g))
+                   ;; the rows written straight in left the search index
+                   ;; whole: the stray tag is on a purged node, which the
+                   ;; index's view has no row for (traps.md, "A row written
+                   ;; past an external-content index")
+                   (run-write (rig-store g) index-intact?)))))))))
+
+;;; Slice 7b: search, GET /v1/search (R1, R5, R8, B11, H2 to H4; S2, S3, S9)
+;;;
+;;; The query's own rules are (techo search)'s, held by test-search.sps;
+;;; the index's and the excerpt's are the store's, held by
+;;; test-node-store.sps. Here: that the route judges q, kind and the
+;;; list's parameters before any job; that it searches the key's account
+;;; alone; and that it answers the list's items, each with its excerpt,
+;;; newest made first, paged as the list is.
+
+;; search-get : Rig Natural String -> Answer     WHO's GET of /v1/search?QUERY
+(define (search-get g who query) (get! g who (string-append "/v1/search?" query)))
+
+;; pct : String -> String
+;; S's UTF-8 bytes, each but an ASCII letter, a digit, -, ., _ and ~ as
+;; %XX, so the route reads back S, whatever S holds.
+(define (pct s)
+  (apply string-append
+         (map (lambda (b)
+                (if (or (<= 48 b 57) (<= 65 b 90) (<= 97 b 122) (memv b '(45 46 95 126)))
+                    (string (integer->char b))
+                    (string-append "%" (if (< b 16) "0" "") (string-upcase (number->string b 16)))))
+              (bytevector->u8-list (string->utf8 s)))))
+
+;; qs : String -> String     q=S, percent-encoded
+(define (qs s) (string-append "q=" (pct s)))
+
+;; hex-of : Bytevector -> String     lower case, as the index holds an owner
+(define (hex-of bv)
+  (apply string-append
+         (map (lambda (b) (string-append (if (< b 16) "0" "") (string-downcase (number->string b 16))))
+              (bytevector->u8-list bv))))
+
+;; seed-text! : Rig Bytevector Natural String String String (U Natural #f) (Listof String) -> Void
+;; Node N for OWNER, of KIND, with TITLE and BODY, under P (#f: the top
+;; level), with TAGS (stored forms), at revision 1, made at 5000, through
+;; the store, which learns it.
+(define (seed-text! g owner n kind title body p tags)
+  (run-write (rig-store g)
+             (lambda (tx) (insert-node! tx (nid n) owner kind title body "text/plain" "{}"
+                                        (and p (nid p)) tags 5000))))
+
+;; spage : Rig String -> (List Natural Any Any Any)
+;; A's search QUERY: how many items, next, the last item's id and the first's.
+(define (spage g query)
+  (let* ((a (search-get g 1 query))
+         (is (items a)))
+    (list (length is) (member-of (answer-json a) "next")
+          (if (null? is) #f (member-of (car (reverse is)) "id"))
+          (if (null? is) #f (member-of (car is) "id")))))
+
+;; next-n : Answer -> (U Natural 'null)     the node number of a page's next
+(define (next-n a)
+  (let ((n (member-of (answer-json a) "next")))
+    (if (string? n) (string->number (substring n 24 36) 16) n)))
+
+;; search-refused : (Listof String)
+;; Queries refused before any job: q missing, empty, repeated, with a NUL,
+;; past a cap or with no term; a kind that is none, or two; and the list's
+;; own refusals of state, parent, limit, after and tag.
+(define search-refused
+  (list "" "state=active" "q" "q=" "q=a&q=b" "q=a&q=a" "q=a%00b" "q=%00"
+        (string-append "q=" (make-string 257 #\a))
+        "q=a+b+c+d+e+f+g+h+i+j+k" "q=ab*+cd*" "q=a*" "q=%22%22" "q=+" "q=%09" "q=*"
+        "q=a&kind=notes" "q=a&kind=Note" "q=a&kind=" "q=a&kind" "q=a&kind=note&kind=task"
+        "q=a&kind=note&kind=note"
+        "q=a&state=purged" "q=a&state=Active" "q=a&state=" "q=a&state=active&state=active"
+        "q=a&parent=x" "q=a&parent=NULL" "q=a&parent=" (string-append "q=a&parent=" v4-text)
+        "q=a&parent=null&parent=null"
+        "q=a&limit=0" "q=a&limit=x" "q=a&limit=" "q=a&limit=5&limit=5"
+        "q=a&after=x" "q=a&after=" (string-append "q=a&after=" v4-text)
+        (string-append "q=a&after=" (nid-text 1) "&after=" (nid-text 1))
+        "q=a&tag=" "q=a&tag" "q=a&tag=a%09b"
+        (string-append "q=a&" (tags-query (map (lambda (i) (string-append "t" (number->string i)))
+                                               (iota-of 11))))))
+
+(for-each
+ (lambda (query)
+   (test-equal (string-append "search: ?" (if (> (string-length query) 60)
+                                              (string-append (substring query 0 60) "...")
+                                              query)
+                              " is a 400 invalid_request, no job (S9)")
+     '(400 "invalid_request" 0)
+     (attempt
+      (lambda ()
+        (with-rig "search-bad.db"
+          (lambda (g)
+            (let* ((a (search-get g 1 query))
+                   (jobs ((rig-jobs g))))
+              (append (status+code a) (list jobs)))))))))
+ search-refused)
+
+(test-equal "search: q at its caps is taken, each 200 in a read job of its own: 256 characters, 10 terms, a prefix of 2 letters, one of 2 digits after a hyphen (R8, H2)"
+  '((200 1) (200 2) (200 3) (200 4))
+  (attempt
+   (lambda ()
+     (with-rig "search-caps.db"
+       (lambda (g)
+         (in-order (lambda (query) (let ((a (search-get g 1 query))) (list (answer-status a) ((rig-reads g)))))
+                   (list (string-append "q=" (make-string 256 #\a)) "q=a+b+c+d+e+f+g+h+i+j" "q=ab*"
+                         "q=x-12*")))))))
+
+(test-equal "order: search's 400 comes after the key's shape and before the job: no key 401 and no job; with an unknown key a NUL in q and a bad kind are each the 400 and no job; with a good query an unknown key is 401 in its job, and a parent that is no node 404 in its job"
+  '((401 "unauthorized" 0) (400 "invalid_request" 0) (400 "invalid_request" 0)
+    (401 "unauthorized" 1) (404 "not_found" 2))
+  (attempt
+   (lambda ()
+     (with-rig "search-order.db"
+       (lambda (g)
+         (let* ((step (lambda (a) (append (status+code a) (list ((rig-jobs g))))))
+                (a (step ((rig-call g) 'GET "/v1/search?q=a%00" '())))
+                (b (step (search-get g 9 "q=a%00")))
+                (c (step (search-get g 9 "q=a&kind=nope")))
+                (d (step (search-get g 9 "q=a")))
+                (e (step (search-get g 1 (string-append "q=a&parent=" (nid-text 99))))))
+           (list a b c d e)))))))
+
+(test-equal "search: an item is the list's item and then its excerpt, the body's words around the match; no body, no num; next null (R1)"
+  (list 200 (list (append (item-json 1 "task" "t1" "text/markdown" 1 now0 now0)
+                          (list (cons "excerpt" "a body that holds zqitem and no more"))))
+        'null #f #f #t)
+  (attempt
+   (lambda ()
+     (with-rig "search-item.db"
+       (lambda (g)
+         (create! g 1 1 "task" "t1" "a body that holds zqitem and no more" "text/markdown")
+         (let* ((a (search-get g 1 "q=zqitem"))
+                (l (get! g 1 "/v1/nodes")))
+           (list (answer-status a) (items a) (member-of (answer-json a) "next")
+                 (contains? (answer-body a) "\"body\"") (contains? (answer-body a) "num")
+                 (equal? (items l)
+                         (map (lambda (j) (filter (lambda (m) (not (equal? (car m) "excerpt"))) j))
+                              (items a))))))))))
+
+(test-equal "search: the excerpt is cut to 240 characters from a newest body of 65,536 bytes, and null for one of 65,537 (H3); \"\" for an empty body; a match in the title alone shows the body's opening words"
+  (list '(4 3 2 1)
+        (list "the opening words of a body" "" 'null (string-append "zqexcerpt " (make-string 230 #\x))))
+  (attempt
+   (lambda ()
+     (with-rig "search-excerpt.db"
+       (lambda (g)
+         (seed-text! g acct-a 1 "note" "t" (string-append "zqexcerpt " (make-string 65526 #\x)) #f '())
+         (seed-text! g acct-a 2 "note" "t" (string-append "zqexcerpt " (make-string 65527 #\x)) #f '())
+         (seed-text! g acct-a 3 "note" "zqexcerpt" "" #f '())
+         (seed-text! g acct-a 4 "note" "zqexcerpt" "the opening words of a body" #f '())
+         (let ((a (search-get g 1 "q=zqexcerpt")))
+           (list (item-ns a) (map (lambda (j) (member-of j "excerpt")) (items a)))))))))
+
+(test-equal "search: a node is found by its title, its newest body, its tags and a Contact's words, never by an older body; q is not folded (H4): full-width letters miss the tag"
+  '((1) (2) (3) (4) (5) () ())
+  (attempt
+   (lambda ()
+     (with-rig "search-what.db"
+       (lambda (g)
+         (seed-text! g acct-a 1 "note" "zqtitleword" "b" #f '())
+         (seed-text! g acct-a 2 "note" "t" "zqbodyword" #f '())
+         (seed-text! g acct-a 3 "note" "t" "b" #f '("zqtagword"))
+         (run-write (rig-store g)
+                    (lambda (tx)
+                      (insert-node! tx (nid 4) acct-a "contact" "Card" "" "text/plain"
+                                    "{\"name\":{\"components\":[{\"kind\":\"given\",\"value\":\"Zqcontactword\"}]}}"
+                                    #f '() 5000)))
+         (create! g 1 5 "note" "t" "zqoldbody" "text/plain")
+         (replace! g 1 5 1 #f "t" "zqnewbody" "text/plain")
+         (in-order (lambda (query) (item-ns (search-get g 1 query)))
+                   (list "q=zqtitleword" "q=zqbodyword" "q=zqtagword" "q=zqcontactword" "q=zqnewbody"
+                         "q=zqoldbody" (qs "\xFF5A;\xFF51;\xFF54;\xFF41;\xFF47;\xFF57;\xFF4F;\xFF52;\xFF44;"))))))))
+
+;; search-family! : Rig -> Void
+;; A's 1 Note (a), 2 Task (a b), 3 Note archived, 4 Note trashed, 5
+;; Project and 6 Note under it, 7 Note (a) purged; B's 20 Note (a). Each
+;; holds zqfind in its body, and one more word: its number's.
+(define (search-family! g)
+  (seed-text! g acct-a 1 "note" "t" "zqfind one" #f '("a"))
+  (seed-text! g acct-a 2 "task" "t" "zqfind two" #f '("a" "b"))
+  (seed-text! g acct-a 3 "note" "t" "zqfind three" #f '())
+  (archived-at! g acct-a 3 1)
+  (seed-text! g acct-a 4 "note" "t" "zqfind four" #f '())
+  (trashed-at! g acct-a 4 1)
+  (seed-text! g acct-a 5 "project" "t" "zqfind five" #f '())
+  (seed-text! g acct-a 6 "note" "t" "zqfind six" 5 '())
+  (seed-text! g acct-a 7 "note" "t" "zqfind seven" #f '("a"))
+  (purged-at! g acct-a 7 1)
+  (seed-text! g acct-b 20 "note" "t" "zqfind twenty" #f '("a")))
+
+(test-equal "filter: search takes the list's filters and a kind: active unless asked, archived and trashed when asked, never purged; one kind; every tag named, folded; a node's children, or the top level; together; every word required, a phrase in order, a prefix; B sees its own alone"
+  '((6 5 2 1) (6 5 2 1) (3) (4) (2) (5) () (2 1) (2) () (6) (5 2 1) (1) (3) (1) (6) () (6 5 2 1) (20) (20) ())
+  (attempt
+   (lambda ()
+     (with-rig "search-filter.db"
+       (lambda (g)
+         (search-family! g)
+         (append
+          (in-order (lambda (query) (item-ns (search-get g 1 query)))
+                    (list "q=zqfind" "q=zqfind&state=active" "q=zqfind&state=archived" "q=zqfind&state=trashed"
+                          "q=zqfind&kind=task" "q=zqfind&kind=project" "q=zqfind&kind=contact"
+                          "q=zqfind&tag=a" "q=zqfind&tag=A&tag=b" "q=zqfind&tag=zz"
+                          (string-append "q=zqfind&parent=" (nid-text 5)) "q=zqfind&parent=null"
+                          "q=zqfind&parent=null&kind=note&tag=a"
+                          "q=zqfind+three&state=archived" "q=zqfind+one" (qs "\"zqfind six\"") (qs "\"six zqfind\"")
+                          "q=zqfi*"))
+          (in-order (lambda (query) (item-ns (search-get g 3 query)))
+                    (list "q=zqfind" "q=zqfind&tag=a" "q=seven"))))))))
+
+(test-equal "search: ?parent= a missing id, B's node and A's purged node are each 404 not_found in one read job, as the list's are"
+  '((404 "not_found" 1) (404 "not_found" 2) (404 "not_found" 3))
+  (attempt
+   (lambda ()
+     (with-rig "search-parent.db"
+       (lambda (g)
+         (search-family! g)
+         (in-order (lambda (n)
+                     (let* ((a (search-get g 1 (string-append "q=zqfind&parent=" (nid-text n))))
+                            (reads ((rig-reads g))))
+                       (append (status+code a) (list reads))))
+                   '(99 20 7)))))))
+
+(test-equal "search: a node is found by its own state, not its folder's (R5): a Note in a trashed Project is found as active, the Project only with ?state=trashed; ?parent= the trashed Project finds the Note"
+  '((11) (10) (11))
+  (attempt
+   (lambda ()
+     (with-rig "search-r5.db"
+       (lambda (g)
+         (seed-text! g acct-a 10 "project" "zqfolder" "b" #f '())
+         (seed-text! g acct-a 11 "note" "t" "zqfolder" 10 '())
+         (trashed-at! g acct-a 10 1)
+         (in-order (lambda (query) (item-ns (search-get g 1 query)))
+                   (list "q=zqfolder" "q=zqfolder&state=trashed"
+                         (string-append "q=zqfolder&parent=" (nid-text 10)))))))))
+
+(test-equal "search: the default page is 50 and 100 and over are 100, newest made first; next is the last id shown, null at the end; B's never shown"
+  (list (list 50 (nid-text 65) (nid-text 65) (nid-text 114))
+        (list 100 (nid-text 15) (nid-text 15) (nid-text 114))
+        (list 5 'null (nid-text 10) (nid-text 14)))
+  (attempt
+   (lambda ()
+     (with-rig "search-list.db"
+       (lambda (g)
+         (many-nodes! g)
+         (in-order (lambda (query) (spage g query))
+                   (list "q=body" "q=body&limit=101"
+                         (string-append "q=body&limit=100&after=" (nid-text 15)))))))))
+
+(test-equal "search: pages of 7 cover A's 105 nodes once each, newest made first, and none of B's (S6)"
+  (list 105 #t 15)
+  (attempt
+   (lambda ()
+     (with-rig "search-walk.db"
+       (lambda (g)
+         (many-nodes! g)
+         (let loop ((after #f) (seen '()) (pages 0))
+           (let* ((a (search-get g 1 (string-append "q=body&limit=7"
+                                                    (if after (string-append "&after=" after) ""))))
+                  (ids (map (lambda (j) (member-of j "id")) (items a)))
+                  (seen (append seen ids))
+                  (next (member-of (answer-json a) "next")))
+             (if (or (not (string? next)) (> pages 30))
+                 (list (length seen)
+                       (equal? seen (let build ((n 114) (acc '()))
+                                      (if (< n 10) (reverse acc) (build (- n 1) (cons (nid-text n) acc)))))
+                       (+ pages 1))
+                 (loop next seen (+ pages 1))))))))))
+
+(test-equal "search: a page whose last node is purged before the next is asked for pages on from its place; an after in capitals is the same id; an after that is no node of the account, missing or B's, is an empty page (B11)"
+  '(((12 11 10 9 8) 8) ((7 6 5 4 3) 3) ((7 6 5 4 3) 3) ((2 1) null) (200 () null) (200 () null))
+  (attempt
+   (lambda ()
+     (with-rig "search-after.db"
+       (lambda (g)
+         (let loop ((n 1))
+           (when (<= n 12) (seed-text! g acct-a n "note" "t" "zqpage" #f '()) (loop (+ n 1))))
+         (seed-text! g acct-b 20 "note" "t" "zqpage" #f '())
+         (let* ((p1 (search-get g 1 "q=zqpage&limit=5"))
+                (r1 (list (item-ns p1) (next-n p1))))
+           (purged-at! g acct-a 8 1)
+           (let* ((p2 (search-get g 1 (string-append "q=zqpage&limit=5&after=" (nid-text 8))))
+                  (p2c (search-get g 1 (string-append "q=zqpage&limit=5&after=" (string-upcase (nid-text 8)))))
+                  (p3 (search-get g 1 (string-append "q=zqpage&limit=5&after=" (nid-text 3))))
+                  (p4 (search-get g 1 (string-append "q=zqpage&after=" (nid-text 99))))
+                  (p5 (search-get g 1 (string-append "q=zqpage&after=" (nid-text 20)))))
+             (list r1 (list (item-ns p2) (next-n p2)) (list (item-ns p2c) (next-n p2c))
+                   (list (item-ns p3) (next-n p3))
+                   (list (answer-status p4) (item-ns p4) (next-n p4))
+                   (list (answer-status p5) (item-ns p5) (next-n p5))))))))))
+
+(test-equal "search: an account whose id is not one byte repeated finds its own node: the match names its owner's bytes in order (C's id is 00 01 ... 0f)"
+  '((30) ())
+  (attempt
+   (lambda ()
+     (with-rig "search-owner.db"
+       (lambda (g)
+         (let ((acct-c (u8-list->bytevector (iota-of 16))))
+           (run-write (rig-store g)
+                      (lambda (tx)
+                        (insert-account! tx acct-c "carol" "carol@example.com" "argon2id-hash-of-carol" 3000)
+                        (insert-key! tx (kid 5) acct-c "carol's" (key-hash (secret-of 5)) 3100)))
+           (seed-text! g acct-c 30 "note" "t" "zqcarol" #f '())
+           (in-order (lambda (who) (item-ns (search-get g who "q=zqcarol"))) '(5 1))))))))
+
+;; s2-tokens : (Listof String)     FTS5's syntax and words, each tried in q (S2)
+(define s2-tokens '("owner" ":" "\"" "*" "AND" "OR" "NOT" "NEAR" "(" ")" "{" "}" "^" "+" "-"))
+
+;; s2-faults : Rig (Listof String) -> (Listof (List Natural String Any Any))
+;; Each query in QUERIES, asked by A (key 1) and by B (key 3), whose
+;; answer is neither 200 nor 400, or whose items are not the asker's own
+;; (A's 1, B's 20): the key, the query, the status and the items.
+(define (s2-faults g queries)
+  (apply append
+         (in-order
+          (lambda (query)
+            (apply append
+                   (in-order
+                    (lambda (who)
+                      (let* ((a (search-get g who (qs query)))
+                             (st (answer-status a))
+                             (ns (if (= st 200) (item-ns a) '())))
+                        (if (and (memv st '(200 400))
+                                 (for-all (lambda (n) (= n (if (= who 1) 1 20))) ns))
+                            '()
+                            (list (list who query st ns)))))
+                    '(1 3))))
+          queries)))
+
+(test-equal "search: B never finds A's node, though both hold every word (S2): by the shared word; by A's owner hex typed as a word, alone, quoted, after owner: or beside the word; and with q holding owner, :, a quote, *, AND, OR, NOT, NEAR, brackets, braces, ^, + or -, alone, before, after and inside the word, each 200 or 400, never 500, each account finding only its own"
+  (list '(1) '(20) '(() () () () ()) '())
+  (attempt
+   (lambda ()
+     (with-rig "search-s2.db"
+       (lambda (g)
+         (seed-text! g acct-a 1 "note" "zqshared" "zqshared" #f '("zqshared"))
+         (seed-text! g acct-b 20 "note" "zqshared" "zqshared" #f '("zqshared"))
+         (let ((a-hex (hex-of acct-a)))
+           (list (item-ns (search-get g 1 "q=zqshared"))
+                 (item-ns (search-get g 3 "q=zqshared"))
+                 (in-order (lambda (query) (item-ns (search-get g 3 (qs query))))
+                           (list a-hex (string-append "\"" a-hex "\"") (string-append "owner:" a-hex)
+                                 (string-append "owner : \"" a-hex "\"") (string-append "zqshared " a-hex)))
+                 (s2-faults g (apply append
+                                     (map (lambda (t)
+                                            (list t (string-append "zqshared " t) (string-append t " zqshared")
+                                                  (string-append "zqshared" t) (string-append t "zqshared")
+                                                  (string-append "zqshared " t " " a-hex)))
+                                          s2-tokens))))))))))
+
+;; fuzz-atoms : (Listof String)
+;; What a generated q is made of (S3, as the review lists it): FTS5's
+;; syntax and the query's own, white space of three kinds, a NUL, a
+;; combining mark, U+FFFD, astral characters, words in the index and not,
+;; and A's owner hex.
+(define fuzz-atoms
+  (list "\x0;" "\"" "*" "(" ")" ":" "{" "}" "^" "+" "-" "NEAR" "AND" "OR" "NOT" "owner"
+        "\t" "\x3000;" " " "\x301;" "\xFFFD;" "\x1F600;" "\x10FFFD;" "a" "zq" "zqshared"
+        "\x65E5;\x672C;" "c++" "''" "," "." (hex-of acct-a)))
+
+;; lcg : Natural -> Natural     the next of a fixed linear congruence
+(define (lcg x) (mod (+ (* x 1103515245) 12345) 2147483648))
+
+;; fuzz-queries : Natural Natural -> (Listof String)
+;; COUNT strings of 1 to 12 atoms each, drawn by lcg from SEED.
+(define (fuzz-queries seed count)
+  (let loop ((x seed) (k 0) (acc '()))
+    (if (= k count)
+        (reverse acc)
+        (let* ((x (lcg x)) (n (+ 1 (mod (div x 65536) 12))))
+          (let build ((x x) (i 0) (parts '()))
+            (if (= i n)
+                (loop x (+ k 1) (cons (apply string-append parts) acc))
+                (let ((x (lcg x)))
+                  (build x (+ i 1)
+                         (cons (list-ref fuzz-atoms (mod (div x 65536) (length fuzz-atoms))) parts)))))))))
+
+;; has-nul? : String -> Boolean
+(define (has-nul? s) (exists (lambda (c) (char=? c #\x0)) (string->list s)))
+
+(test-equal "search: 300 generated queries over FTS5's syntax, NUL, white space, marks and astral characters are each 200 or 400, never 500; one with a NUL is always 400; each account finds only its own; some are found, some refused (S3)"
+  '(() #t #t #t)
+  (attempt
+   (lambda ()
+     (with-rig "search-s3.db"
+       (lambda (g)
+         (seed-text! g acct-a 1 "note" "zqshared" "zqshared c" #f '("zqshared"))
+         (seed-text! g acct-b 20 "note" "zqshared" "zqshared c" #f '("zqshared"))
+         (let* ((queries (fuzz-queries 7 300))
+                (answers (in-order (lambda (query) (search-get g 1 (qs query))) queries))
+                (faults (filter (lambda (x) x)
+                                (map (lambda (query a)
+                                       (let* ((st (answer-status a))
+                                              (ns (if (= st 200) (item-ns a) '())))
+                                         (and (or (not (memv st '(200 400)))
+                                                  (and (has-nul? query) (not (= st 400)))
+                                                  (not (for-all (lambda (n) (= n 1)) ns)))
+                                              (list query st ns))))
+                                     queries answers))))
+           (list faults
+                 (exists (lambda (a) (= (answer-status a) 400)) answers)
+                 (exists (lambda (a) (and (= (answer-status a) 200) (pair? (items a)))) answers)
+                 (exists has-nul? queries))))))))
+
+(test-equal "log: a search's lines name the path /v1/search alone and hold no word of q and no query string, for a 200, a 400, a 404 and a 401; the 200 and the 404 name the account"
+  (list '(200 400 404 401) 4 #f #f 4 2)
+  (attempt
+   (lambda ()
+     (with-rig "search-log.db"
+       (lambda (g)
+         (seed-text! g acct-a 1 "note" "t" "zqlogword" #f '())
+         (let* ((as (in-order (lambda (send) (send))
+                              (list (lambda () (search-get g 1 "q=zqlogword"))
+                                    (lambda () (search-get g 1 "q=zqlogword&kind=zqlogkind"))
+                                    (lambda () (search-get g 1 (string-append "q=zqlogword&parent=" (nid-text 99))))
+                                    (lambda () (search-get g 9 "q=zqlogword")))))
+                (lines ((rig-lines g)))
+                (text (apply string-append lines)))
+           (list (map answer-status as) (length lines)
+                 (contains? text "zqlog") (contains? text "?")
+                 (length (filter (lambda (l) (contains? l "path=/v1/search ")) lines))
+                 (length (filter (lambda (l) (contains? l (string-append "account=" (id->string acct-a))))
+                                 lines)))))))))
+
+(test-equal "raise: a search whose statement fails (the index dropped past any write) is a 500, and the raise logged holds no word of q"
+  '((500 "internal") #t #f)
+  (attempt
+   (lambda ()
+     (with-rig "search-raise.db"
+       (lambda (g)
+         (with-raw g (lambda (db) (execute! db "DROP TABLE nodes_fts")))
+         (let-values (((a text) (capture-output (lambda () (search-get g 1 "q=zqraiseword")))))
+           (list (status+code a) (contains? text "handler-failed") (contains? text "zqraise"))))))))
+
+(test-equal "search: POST, PUT and DELETE are 405, allow GET, HEAD; no job"
+  '((405 "method_not_allowed" "GET, HEAD") (405 "method_not_allowed" "GET, HEAD")
+    (405 "method_not_allowed" "GET, HEAD") 0)
+  (attempt
+   (lambda ()
+     (with-rig "search-405.db"
+       (lambda (g)
+         (let* ((as (in-order (lambda (m) (let ((a ((rig-call g) m "/v1/search?q=a" (list (key-h 1)))))
+                                            (list (answer-status a) (member-of (answer-json a) "code")
+                                                  (answer-header a "allow"))))
+                              '(POST PUT DELETE)))
+                (jobs ((rig-jobs g))))
+           (append as (list jobs))))))))
 
 (test-end "node-routes")
 

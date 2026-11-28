@@ -25,6 +25,7 @@
      "  version   print the version\n"
      "  user add --username NAME --email EMAIL   make an account\n"
      "  user password --email EMAIL   set an account's password, revoke its keys\n"
+     "  search rebuild   build the search index again from the nodes\n"
      "\n"
      "user commands read the password from standard input, never the command line.\n"))
 
@@ -44,6 +45,25 @@
        => (lambda (row)
             (parse-options (car row) (cadr row) (caddr row) (cdr args) '())))
       (else (list 'usage (string-append "unknown user command: " (car args))))))
+
+  ;; search-commands : (Listof (Pairof String Symbol))
+  ;; The word after `search` and the command it makes. Each takes no
+  ;; option and no argument (slice 7b's Q3).
+  (define search-commands
+    '(("rebuild" . search-rebuild)))
+
+  ;; parse-search : (Listof String) -> (U Symbol (List 'usage String))
+  ;; ARGS are the arguments after `search`.
+  (define (parse-search args)
+    (cond
+      ((null? args) (list 'usage "no search command given"))
+      ((assoc (car args) search-commands)
+       => (lambda (row)
+            (if (null? (cdr args))
+                (cdr row)
+                (list 'usage (string-append "unexpected argument after search " (car args) ": "
+                                            (cadr args))))))
+      (else (list 'usage (string-append "unknown search command: " (car args))))))
 
   ;; parse-options : String Symbol (Listof String) (Listof String)
   ;;                 (Listof (Pairof String String)) -> (U Command (List 'usage String))
@@ -72,14 +92,17 @@
 
   ;; parse-command : (Listof String) -> Command
   ;; ARGS are the arguments after the program's name.
-  ;; Command is (U 'serve 'migrate 'version (List 'user-add String String)
-  ;;                (List 'user-password String) (List 'usage String))
+  ;; Command is (U 'serve 'migrate 'version 'search-rebuild
+  ;;                (List 'user-add String String) (List 'user-password String)
+  ;;                (List 'usage String))
   ;; The words after `user` are options in any order, each needed once; their
-  ;; values are passed through unjudged. There is no password option.
+  ;; values are passed through unjudged. There is no password option. The
+  ;; word after `search` takes nothing after it.
   (define (parse-command args)
     (cond
       ((null? args) (list 'usage "no command given"))
       ((string=? (car args) "user") (parse-user (cdr args)))
+      ((string=? (car args) "search") (parse-search (cdr args)))
       ((member (car args) '("--help" "help")) (list 'usage ""))
       ((assoc (car args) commands)
        => (lambda (row)

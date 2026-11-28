@@ -480,6 +480,25 @@ can drop later.
   its row back before it raises; `search-page` takes owner, match, state,
   kind, parent, tags, after, n; `retag-pick` sorts at most the cap's rows.
 
+- **Task 3** (Opus): the route, the command, the guide. Readings taken: an
+  `after` that is no node of the account is an empty page (the list pages
+  past one, since it orders by id; search orders by `num`); `kind` is exact
+  lower case; the command says "1 node" for one; `excerpt` is an item's last
+  member. The list's parsing moved into `node-filters` and `parent-found!`,
+  shared with search. `(techo search-rebuild)` imports the store, for
+  `rebuild-index!` alone: `test-app.sps` now names both importers. The
+  request log holds no query string, so no `q`.
+
+- **Task 4** (Opus): the model. The index is rebuilt after the seeds, by
+  the statement itself. S1 runs after each request that made a write job:
+  about 5 s a run, not the 40 s the review feared. Search is modelled over
+  a fixed vocabulary of eight words, no two alike in their first two
+  letters, so the model holds no tokenizer; a corpus check holds that. The
+  seeds write nodes in the order the world made them, so `num` is the
+  model's newest-made-first. Heavy crowds (seeds ending in 54) pass the
+  1 MiB budget. The suite takes 85 s, up from 57. Not in the model: S2, S3,
+  S5, S9 and S10, which the store's and the routes' suites hold.
+
 ### Records to amend
 
 Done 2026-11-28 (task 0): the constraints, the schema, and an amendment

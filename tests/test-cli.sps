@@ -242,6 +242,28 @@
   #t
   (attempt (lambda () (contains? usage-text "standard input"))))
 
+;;; techo search rebuild (slice 7b)
+
+(test-equal "search rebuild parses to search-rebuild"
+  'search-rebuild
+  (parse '("search" "rebuild")))
+(test-equal "search: alone"
+  '(usage "no search command given")
+  (parse '("search")))
+(test-equal "search: an unknown word, and a word in another case"
+  '((usage "unknown search command: index") (usage "unknown search command: Rebuild"))
+  (list (parse '("search" "index")) (parse '("search" "Rebuild"))))
+(test-equal "search rebuild takes no option and no argument (Q3)"
+  '((usage "unexpected argument after search rebuild: --force")
+    (usage "unexpected argument after search rebuild: now"))
+  (list (parse '("search" "rebuild" "--force")) (parse '("search" "rebuild" "now"))))
+
+(test-equal "usage-text: the search rebuild line is one short line, and lists the command once"
+  #t
+  (attempt (lambda ()
+             (let ((l (line-for "search rebuild")))
+               (and l (contains? l "index") (< (string-length l) 80))))))
+
 (test-end "cli")
 
 (exit (suite-exit-status runner))

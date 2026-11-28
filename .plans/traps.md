@@ -562,6 +562,16 @@ it.
 - **Rule:** after seeding tables by hand, rebuild the index before anything
   forgets.
 
+## Chez may evaluate a call's arguments in any order
+
+- **Seen:** `(append (list (bump!)) (list (read-n)))` read the counter
+  before the bump: `(3 2)`. The same in a `let`'s bindings in a suite.
+  R6RS leaves the order open (`build/verify-7b/order.sps`). A test that
+  counts jobs in the same call as the request it counts saw 0 for 1, and
+  would pass a wrong handler.
+- **Rule:** when one expression must run before another, bind it first with
+  `let*`.
+
 ## One below U+E000 is a surrogate
 
 - **Seen:** a test of a range's edges took the code point one below U+E000,
