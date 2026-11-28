@@ -150,3 +150,17 @@ Plan: [slice 7a](../2026-11-27-slice-7a-tags.md)
 4. **Tags are not inherited.** A client works that out from the tree.
 5. **A tag is a name, not a record.** Tags with ids of their own are kept
    ready, as a slice, if renaming by steps proves too slow.
+
+## Amendment, 2026-11-28: search and the owner rule
+
+Status: accepted (owner, 2026-11-28, as slice 7b's R5, R7 and H1)
+Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
+
+1. **Two more statements name no owner:** the rebuild of the search index
+   and its integrity check. No client reaches either.
+2. **A search names the owner twice:** inside the match, and on `nodes`.
+3. **Search shows a node by its own state.** A node in a trashed folder is
+   found as active if it is active.
+4. **A Contact is found by every string in its props,** but those of the
+   members `kind`, `grammaticalGender`, `organizationId` and `countryCode`,
+   which hold the format's own words. Other kinds' props are not searched.

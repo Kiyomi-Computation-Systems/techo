@@ -19,12 +19,13 @@ whole milliseconds since 1970, UTC; JSON as text with a `json_valid` check; a
 | 5 | a node's parent | Adds `nodes.parent` and the index `nodes_parent`. Every node there is has none. |
 | 6 | links | Creates `links` and the index `links_target`. |
 | 7 | tags | Creates `node_tags` and the index `node_tags_node`. Adds `revisions.tags`. Every snapshot there is has `[]`. |
+| 8 | search (slice 7b, not built) | Adds `nodes.words` and fills it for Contacts. Creates the view `nodes_text` and the FTS5 table `nodes_fts`, and builds the index. |
 
 ## The tables to come
 
 | Table | Slice | State |
 |---|---|---|
-| `nodes_fts` | 7b | sketched, from the spike; the tokenizer decided (`unicode61`) |
+| `nodes_fts` | 7b | decided and pinned (below); not built |
 | attachments | not in v1 | shape fixed (ADR-0010) |
 
 ### accounts (shipped in migration 2; ADR-0006)
@@ -84,7 +85,8 @@ CREATE TABLE nodes (
   state        TEXT    NOT NULL DEFAULT 'active'      -- migration 4, by ADD COLUMN
                CHECK (state IN ('active','archived','trashed','purged')),
   parent       BLOB    REFERENCES nodes(id)           -- migration 5, by ADD COLUMN
-               CHECK (parent IS NULL OR length(parent) = 16)
+               CHECK (parent IS NULL OR length(parent) = 16),
+  words        TEXT    NOT NULL DEFAULT ''            -- migration 8, by ADD COLUMN
 ) STRICT;
 CREATE INDEX nodes_owner ON nodes(owner, id);
 CREATE INDEX nodes_parent ON nodes(owner, parent, id);   -- migration 5
@@ -100,10 +102,14 @@ CREATE INDEX nodes_parent ON nodes(owner, parent, id);   -- migration 5
 - **`state` and `parent` sit behind `props`.** Slice 6 decides whether props may
   grow large (traps.md).
 
+- **Decided (slice 7b):** `words` is a Contact's searchable text: every string
+  in its props but the members `kind`, `grammaticalGender`, `organizationId`
+  and `countryCode`. Any other kind's is `''`. SQL computes it, by the
+  migration's expression. It sits behind `props`, as `state` and `parent` do.
 - **Decided:** no body here. A node's body is its newest snapshot's. A change of
   state bumps `revision` and writes no snapshot, so the two numbers can differ.
 - **Decided:** a purged node keeps its row, emptied: title `''`, props `'{}'`,
-  content type `application/octet-stream`, no snapshots. Its id and `num` are
+  `words` `''`, content type `application/octet-stream`, no snapshots. Its id and `num` are
   never used again. No query that answers a client reads it.
 - **Decided:** `state` has a `CHECK`, as `kind` has. A fifth state would mean
   rebuilding the table.
@@ -231,14 +237,38 @@ CREATE INDEX node_tags_node ON node_tags(owner, node);
 - **Measured, the same file:** one step of a rename, 500 nodes, holds the
   writer 18 to 48 ms with its commit. During a rename of 185,000 nodes
   another account's write takes a median 19 ms, 35 ms at worst (2.4 ms alone).
+  That was with `synchronous = NORMAL`. On the server's settings a step is 43
+  to 68 ms, and 155 to 158 ms once slice 7b's index is kept.
 
-### nodes_fts (slice 7b)
+### nodes_text and nodes_fts (slice 7b, migration 8; not built)
 
-- **Sketched from the spike, changed by slice 4:** an external-content FTS5 table
-  over a view of each node's title and its newest snapshot's body, pointing at
-  `nodes.num`, kept in step by one trigger on `revisions`
-  (`build/probe-4/fts.sps`; not measured at size). A migration that creates a trigger is a single
-  statement, so it fits ADR-0012's rule.
-- **Known cost:** a ranked search for a word in nearly every note took 13 ms at medium
-  size and 141 ms at large.
-- **Open:** whether tags are searched there too.
+```sql
+CREATE VIEW nodes_text AS
+  SELECT n.num AS num, lower(hex(n.owner)) AS owner, n.title AS title,
+         r.body AS body,
+         coalesce((SELECT group_concat(t.tag, ' ' ORDER BY t.tag)
+                   FROM node_tags t
+                   WHERE t.owner = n.owner AND t.node = n.id), '') AS tags,
+         n.words AS props
+  FROM nodes n
+  JOIN revisions r ON r.node = n.id
+   AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id);
+CREATE VIRTUAL TABLE nodes_fts USING fts5(
+  owner, title, body, tags, props,
+  content='nodes_text', content_rowid='num', tokenize='unicode61');
+```
+
+- **Decided:** an external-content index, so no text is kept twice. A purged
+  node has no snapshot, so no row in the view.
+- **Decided:** no trigger. The store runs `forget` and `learn` around each
+  change of a title, body, tags or words.
+- **Decided:** tags are searched (Q1). So a rename step indexes each node
+  again: its budget is 500 nodes or 1 MiB of bodies.
+- **Decided:** the owner is a column, in hex, and every match names it.
+- **Decided:** no prefix index (it doubles the index) and no `secure-delete`
+  (traps.md).
+- **No table function in the view:** `json_tree` there breaks `rebuild`
+  (traps.md). Hence `nodes.words`.
+- **Measured, 200,000 notes:** the index is 265 MiB beside 389 MiB of text; a
+  rebuild 17 to 22 s; a common word under 1 ms; a filter only 10 nodes pass
+  48 to 111 ms. At 50,000: one 2-letter prefix 0.7 s.

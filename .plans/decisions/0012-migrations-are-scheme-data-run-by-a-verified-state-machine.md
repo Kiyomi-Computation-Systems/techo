@@ -94,3 +94,20 @@ Status: accepted (owner, 2026-11-23, answering the slice 2b plan's D6)
   `user_version` first, inside its transaction, and does not run if it has moved.
 - **`forbidden-statement?` is exported** from `(techo migrations)`. The doorway's
   handle refuses the same first words a migration may not use.
+
+## Amendment, 2026-11-28: a view, a virtual table and a rebuild
+
+Status: accepted (owner, 2026-11-28, with slice 7b's plan)
+Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
+
+1. **A migration may create a view and a virtual table.** Neither is
+   `STRICT`; the table conventions bind tables only.
+2. **A migration may rebuild the search index,** by FTS5's own
+   `INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')`: a single statement.
+3. **`techo search rebuild` may run beside a server,** unlike `migrate`: it
+   changes no schema. Writes wait, then answer 503.
+
+**Consequences**
+
+- Migration 8 takes about 20 s for 200,000 notes, and its `-wal` grows with
+  the index until the commit.

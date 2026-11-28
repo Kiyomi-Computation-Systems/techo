@@ -70,12 +70,15 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 7a: tags.** [Built](2026-11-27-slice-7a-tags.md) on `slice-7a-tags`:
-the owner decided S1 and G1 to G8 on 2026-11-27, and F1 to F6 on 2026-11-28
-after the build's review. PR #23; run on the Mac (below). Not merged.
+**Slice 7b: search.** [Planned](2026-11-27-slice-7b-search.md) 2026-11-28, on
+`slice-7b-search`: Q1 to Q7, R1 to R8 and H1 to H6 decided, two probes run,
+the plan reviewed, the records amended (task 0). Not built. Then **slice 7c:** interrupting a read at its deadline
+(ADR-0013, item 14; R4). Then slice 8, which starts from
+[issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
 
-**Slice 7b: search.** [Decided](2026-11-27-slice-7b-search.md), Q1 to Q7, with
-its measurements. Not planned further.
+**Slice 7a is merged** (#23, `4228626`, 2026-11-28): tags, their stored form,
+the filter, the list, rename and removal in steps, migration 7
+([the plan](2026-11-27-slice-7a-tags.md)).
 
 **Slice 6 is merged** (#22, `f6021e1`): props by kind, the When, three task
 commands, four codes, no migration
@@ -114,6 +117,11 @@ error for an expired cursor. Its acceptance cases are in the issue.
 **chez-sodium is pinned at its v0.1.0** (981ba2e, moved 2026-11-25): no export
 changed since d53e83c. Its docs say to bound a password before verify: Techo's
 bound, 1024 bytes, is under its 64 KiB cap, so nothing changes.
+
+**CI stays on SQLite 3.45.1** (owner, 2026-11-28), older than the container's
+3.53 and the Mac's 3.54: it found slice 7a's sorted filter, which the newer
+two hid. Run the store suite on a 3.45.1 before a slice's first push
+(`build/ci-sqlite/`, traps.md).
 
 **Watch for:** the Akku index gaining chez-http-server 0.12.0 and a chez-websocket
 that admits it. That ends the server's submodule (ADR-0011, amended 2026-11-23).
@@ -201,8 +209,8 @@ Task `DONE`.
 | 5a | The tree and move | merged, #19 | |
 | 5b | Links | merged, #20 | |
 | 6 | Kinds and props; task transitions | merged, #22 | |
-| 7a | Tags | built, on `slice-7a-tags` | |
-| 7b | Search | decided, not planned | 7a |
+| 7a | Tags | merged, #23 | |
+| 7b | Search | planned, on `slice-7b-search` | 7a |
 | 8 | The change feed | not planned | |
 | 9 | Docker image and backup | not planned | |
 
@@ -240,7 +248,7 @@ From [outline.md](outline.md) §14, each for the slice named:
 
 ## Close-outs
 
-### Slice 7a: tags (PR #23, 2026-11-28)
+### Slice 7a: tags (merged 2026-11-28, #23)
 
 - **Built:** two pure libraries, `(techo chars)` and `(techo tags)`; migration
   7, `node_tags` and `revisions.tags`; four routes (`?tag=` on the list,

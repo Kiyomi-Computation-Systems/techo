@@ -495,6 +495,69 @@ it.
   names each table's index with `INDEXED BY`. Its plan is then the same on
   every SQLite, and its plan test holds one plan, not a choice.
 
+## A table function in an FTS5 content view breaks `rebuild`
+
+- **Seen:** an external-content FTS5 table over a view whose column is a
+  subquery on `json_tree`. A search and `snippet` work. `rebuild` fails with
+  "no such table: main.json_tree", and `integrity-check` with "SQL logic
+  error", on SQLite 3.53.1 and 3.45.1 (slice 7b's probe; reproduced with
+  `build/probe-7b/jt.sps`). A subquery with `group_concat` on a real table
+  is sound.
+- **Rule:** a content view reads tables only. What needs a table function
+  is worked out before, and kept in a column.
+
+## FTS5's `secure-delete` breaks an index on SQLite 3.45.1
+
+- **Seen:** with `secure-delete` set to 1, deleting 500 rows from an
+  external-content index and inserting them again took 2.5 s (80 ms
+  without), and on 3.45.1 the index then failed `integrity-check` with
+  "database disk image is malformed"; on 3.53.1 it passed (slice 7b's probe;
+  reproduced twice with `build/probe-7b/design.sps`).
+- **Rule:** leave it off. A deleted row's words leave the index's file at a
+  merge or a rebuild, not at the delete.
+
+## A short prefix reads every word that begins with it
+
+- **Seen:** `"ba"*` took 908 ms on 50,000 notes whose words mostly begin
+  alike; three letters took 76 ms; with `prefix='2 3'` both took under 5 ms
+  and the index doubled (slice 7b's probe, `build/probe-7b/q.sps`).
+- **Rule:** bound a prefix's length before it reaches the index.
+
+## FTS5's `integrity-check` checks the content only with `rank`
+
+- **Seen:** on an external-content index whose content had changed behind
+  it, `INSERT INTO f(f) VALUES('integrity-check')` passed. `INSERT INTO f(f,
+  rank) VALUES('integrity-check', 1)` raised, on 3.53.1 ("checksum
+  mismatch") and 3.45.1 ("malformed") (slice 7b's plan review; reproduced
+  with `build/verify-7b/v.sps`).
+- **Also:** a row put in the content and never indexed, then deleted from
+  the index and inserted, leaves the index failing that check for good.
+- **Rule:** the check is the one with `rank` 1. A row written straight into
+  the tables needs a `rebuild` before anything forgets it.
+
+## A NUL ends an FTS5 match
+
+- **Seen:** a match text holding U+0000 raises "unterminated string": FTS5
+  reads it as a C string. `?q=a%00b` reaches a handler as that character
+  (the same review and probe).
+- **Rule:** refuse U+0000 before the text reaches SQLite.
+
+## A prefix term said ten times costs ten times
+
+- **Seen:** `"ba"*` took 0.7 s on 50,000 notes; the same term ten times in
+  one match, 6.6 to 6.9 s (the same review and probe).
+- **Rule:** drop repeated terms before the match is built.
+
+## A row written past an external-content index breaks it at the first forget
+
+- **Seen:** a row inserted straight into the content table, never handed to
+  the index, then deleted from the index by FTS5's `'delete'` with the
+  row's text: the index fails its integrity check (with `rank`) from then
+  on, on 3.45.1 and 3.53.1
+  (slice 7b's plan review; reproduced with `build/verify-7b/v.sps`).
+- **Rule:** after seeding tables by hand, rebuild the index before anything
+  forgets.
+
 ## One below U+E000 is a surrogate
 
 - **Seen:** a test of a range's edges took the code point one below U+E000,

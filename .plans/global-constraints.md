@@ -10,6 +10,8 @@ disagree, the record wins and this file gets fixed.
   Makefile's everyday targets also run on macOS, for development, tested by hand
   (ADR-0001, amended 2026-11-24).
 - **Chez Scheme 10.4.1 or later, threaded** (ADR-0001).
+- **SQLite 3.44 or later, with FTS5** (slice 7b: `group_concat` with
+  `ORDER BY`, `octet_length`). CI runs 3.45.1.
 - **The stack is fixed:** circuit, chez-sqlite3, chez-curl, threading, SRFI-64,
   chez-sodium, unique-id; and from the index, jsonparse and chez-uri (ADR-0001,
   amended 2026-11-27). A new dependency needs a decision record (ADR-0001).
@@ -82,7 +84,8 @@ disagree, the record wins and this file gets fixed.
   node and appends no snapshot (Tags, below).
 - **A node's content is its newest snapshot's** (ADR-0004, amended).
 - **A purged node's row stays, and no query that answers a client reads it.**
-  Its id is never used again (ADR-0004, amended).
+  Its id is never used again (ADR-0004, amended). Search's cursor reads a
+  purged row's `num` and nothing else (ADR-0002, amended 2026-11-28).
 - **Stale is answered before the state, and the state before the kind,** by one
   pure function (ADR-0007, amended 2026-11-25). Then the new parent, then the
   children (ADR-0007, amended 2026-11-26).
@@ -101,12 +104,16 @@ disagree, the record wins and this file gets fixed.
   (ADR-0003). The one exception is `node-in-use?`, which reads an id alone
   (ADR-0003, amended 2026-11-25), as `key-by-hash` is the one for keys. A test
   holds it over `node-store-statements`: every statement there names the owner,
-  but that one, the inserts and `SELECT changes()`.
+  but that one, the inserts, `SELECT changes()`, and `rebuild-index` and
+  `index-check`, which no client reaches (ADR-0003, amended 2026-11-28). The
+  test refuses ` OR ` in a statement, so a filter is a `coalesce` or a `CASE`.
 - **The node store's SQL is in `node-store-statements`,** and nowhere else: a
   test reads the source for a statement written in place (slice 4's closing
-  review).
+  review). The `search rebuild` command's SQL is there too.
 - **A list never selects a body.** A test holds it on the statements' text and
   plans: the answers cannot show it (slice 4's closing review).
+- **Search reads a body only for its excerpt,** and only a newest body of at
+  most 64 KiB (Search, below).
 - **A node's kind never changes** (ADR-0003, amended).
 - **A body is kept once, in its snapshot.** A node's row holds none (ADR-0004,
   amended).
@@ -114,7 +121,8 @@ disagree, the record wins and this file gets fixed.
   2026-11-25).
 - **A node's integer key never leaves the database** (ADR-0004, amended).
 - **A large column is its table's last** (ADR-0004, amended; traps.md).
-- **No raise in a node's job carries a title, a body or props:** a job's raise is
+- **No raise in a node's job carries a title, a body, props or a search's
+  `q`:** a job's raise is
   logged whole (ADR-0013).
 - **Props are judged before the job,** on the loop's thread, in time linear in
   the request. A job compares a Task's `status` and `closed` and nothing more
@@ -154,7 +162,9 @@ disagree, the record wins and this file gets fixed.
   connection that writes limits the `-wal` to 16 MiB and has `secure_delete` on
   (ADR-0008 and ADR-0004, amended 2026-11-26). `migrate`'s
   connection alone has foreign keys off, and checks them before each commit
-  (ADR-0012).
+  (ADR-0012). Migration 8 and a search rebuild write the whole index in one
+  transaction, so the `-wal` passes the limit until the commit: 75 MiB at
+  50,000 notes.
 - **A connection is opened with `open-techo-db`,** where the settings live once
   (ADR-0012).
 - **The version is `user_version`, and the id is `application_id`.** There is no
@@ -166,10 +176,12 @@ disagree, the record wins and this file gets fixed.
   (ADR-0012).
 - **Table conventions:** `STRICT`; ids as 16-byte blobs; times as whole milliseconds
   since 1970, UTC; JSON as text with a `json_valid` check; a `CREATE INDEX` on an owner-scoped
-  table begins with the owner; foreign keys declared (ADR-0012).
+  table begins with the owner; foreign keys declared (ADR-0012). A view and a
+  virtual table are not `STRICT` (ADR-0012, amended 2026-11-28).
 - **A file that will be refused is opened only read-only** (ADR-0012).
 - **`serve` starts only on a current file in WAL.** Stop the server before migrating,
-  and before a restore (ADR-0012, ADR-0013).
+  and before a restore (ADR-0012, ADR-0013). `techo search rebuild` may run
+  beside a server: writes wait, then answer 503 (slice 7b's H5).
 
 ## Login
 
@@ -250,7 +262,9 @@ disagree, the record wins and this file gets fixed.
   is on the loop's thread.
 - **A tag is judged before any job.** A request refused for its tags makes no
   write job, and no raise carries a tag.
-- **A rename or removal of a tag** changes at most 500 nodes a call, bumps
+- **A rename or removal of a tag** changes at most 500 nodes a call, and
+  stops sooner where their newest bodies pass 1 MiB in all, never under one
+  node (ADR-0004, amended 2026-11-28). It bumps
   each, writes one change row of op `tags` for each and no snapshot, and
   takes no `If-Match`. These are the exceptions to "every write carries
   `If-Match`" and "a change of content appends a snapshot".
@@ -260,3 +274,36 @@ disagree, the record wins and this file gets fixed.
   is its table's last".
 - **Every statement on `node_tags` names the owner,** and its index begins
   with the owner. No `INSERT OR IGNORE`.
+
+## Search (slice 7b; ADR-0002, 0003, 0004, 0005, 0012 and 0013, amended 2026-11-28)
+
+- **The index is `nodes_fts`,** FTS5 over the view `nodes_text`, its rowid a
+  node's `num`: owner in hex, title, newest body, tags, a Contact's words.
+- **The store keeps the index, by `forget` before a change and `learn` after
+  it,** in the change's own transaction. No trigger. Every path through
+  `write-node!` runs both.
+- **`forget` must see the row as it was indexed.** A row written straight
+  into a table, as a test's seed is, wants a rebuild before the first request.
+- **No character of `q` is SQLite's syntax:** each term is quoted, a quote in
+  it doubled. A `q` with U+0000 is refused.
+- **The owner is inside the match,** as a column filter on the owner's hex,
+  and again on `nodes`.
+- **`q` is 1 to 256 characters, at most 10 terms, at most one prefix term,**
+  a prefix of at least 2 letters or digits. Repeated terms are dropped. A
+  refusal is a 400 before any job. One prefix lasts until slice 7c.
+- **`q` is not folded.**
+- **A Contact's words are `nodes.words`,** computed in SQL by one expression,
+  the migration's. `contact-words` is the tests' oracle only.
+- **A purge forgets the node and sets `words` to `''`.** Its words are gone
+  from search at once; their bytes may stay in the file until a rebuild run
+  with the server stopped.
+- **An excerpt is at most 24 tokens and 240 characters,** with no marks, and
+  `null` for a body over 64 KiB.
+- **Search shows a node by its own state,** not its folder's.
+- **The integrity check is `INSERT INTO nodes_fts(nodes_fts, rank)
+  VALUES('integrity-check', 1)`.** Without `rank` it checks nothing of the
+  content. It is a write.
+- **FTS5's `secure-delete` stays off,** and there is no prefix index
+  (traps.md).
+- **The tokenizer is named once, in the migration.** The one copy of its
+  rules in code is the prefix floor's count of letters and digits.
