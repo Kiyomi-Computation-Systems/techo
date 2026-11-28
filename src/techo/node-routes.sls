@@ -184,7 +184,7 @@
                 stored-props->json)
           (only (techo tasks) task-command)
           (only (techo tags) request-tags filter-tags normalise-tag parse-rename-body
-                parse-remove-body json->tags tag-step-cap)
+                parse-remove-body json->tags tag-step-cap tag-step-bytes)
           (only (techo links) parse-link-type parse-type-param parse-direction parse-link-cursor
                 link-cursor link-command)
           (only (techo node-store) node-in-use? node-head props-of node-of-owner nodes-page
@@ -644,14 +644,14 @@
   (define (rename-work names now)
     (let ((from (car names)) (to (cdr names)))
       (lambda (tx account key)
-        (rename-tag! tx (account-id account) from to tag-step-cap now))))
+        (rename-tag! tx (account-id account) from to tag-step-cap tag-step-bytes now))))
 
   ;; remove-work : String Natural -> Work
   ;; One step of taking TAG, a stored form, off at most tag-step-cap of the
   ;; account's nodes, at NOW: (removed . left).
   (define (remove-work tag now)
     (lambda (tx account key)
-      (remove-tag! tx (account-id account) tag tag-step-cap now)))
+      (remove-tag! tx (account-id account) tag tag-step-cap tag-step-bytes now)))
 
   ;; revisions-work : Bytevector (U Natural #f) Natural -> Work
   ;; The node first: a missing one is the 404, not an empty page. Answers

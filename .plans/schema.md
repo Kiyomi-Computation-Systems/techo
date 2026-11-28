@@ -19,13 +19,12 @@ whole milliseconds since 1970, UTC; JSON as text with a `json_valid` check; a
 | 5 | a node's parent | Adds `nodes.parent` and the index `nodes_parent`. Every node there is has none. |
 | 6 | links | Creates `links` and the index `links_target`. |
 | 7 | tags | Creates `node_tags` and the index `node_tags_node`. Adds `revisions.tags`. Every snapshot there is has `[]`. |
-| 8 | search (slice 7b, not built) | Adds `nodes.words` and fills it for Contacts. Creates the view `nodes_text` and the FTS5 table `nodes_fts`, and builds the index. |
+| 8 | search (slice 7b) | Adds `nodes.words` and fills it for Contacts. Creates the view `nodes_text` and the FTS5 table `nodes_fts`, and builds the index. |
 
 ## The tables to come
 
 | Table | Slice | State |
 |---|---|---|
-| `nodes_fts` | 7b | decided and pinned (below); not built |
 | attachments | not in v1 | shape fixed (ADR-0010) |
 
 ### accounts (shipped in migration 2; ADR-0006)
@@ -240,7 +239,7 @@ CREATE INDEX node_tags_node ON node_tags(owner, node);
   That was with `synchronous = NORMAL`. On the server's settings a step is 43
   to 68 ms, and 155 to 158 ms once slice 7b's index is kept.
 
-### nodes_text and nodes_fts (slice 7b, migration 8; not built)
+### nodes_text and nodes_fts (shipped in migration 8; slice 7b)
 
 ```sql
 CREATE VIEW nodes_text AS

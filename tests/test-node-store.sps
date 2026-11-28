@@ -26,7 +26,9 @@
         (techo store)
         (techo node-store)
         (only (techo nodes) node-kinds child-moves? child-kind-filter)
-        (only (jsonparse easy) json->string))
+        (only (jsonparse easy) json->string string->json)
+        (only (techo contact) contact-words)
+        (only (nodes-model) props-corpus entry-name entry-verdict))
 
 (define runner (test-runner-simple))
 (test-runner-current runner)
@@ -93,10 +95,25 @@
     (test-client-responses c)
     result))
 
+;; broken-indexes : -> (Listof (Pair String Any))
+;; note-index! : String Doorway -> Void
+;; Every store this suite opens has its search index checked as it closes,
+;; by FTS5's integrity check with rank 1 (slice 7b's S1): a file whose
+;; index is not exactly its view is noted with what the check raised, and
+;; one test at the end holds the list empty. So every test's writes, and
+;; whatever it wrote straight into the tables, keep the index whole.
+(define broken (vector '()))
+(define (broken-indexes) (reverse (vector-ref broken 0)))
+(define (note-index! name d)
+  (let ((v (in-host (lambda () (try (lambda () (db-write d index-intact?)))))))
+    (unless (equal? v '(ok #t))
+      (vector-set! broken 0 (cons (cons name v) (vector-ref broken 0))))))
+
 ;; with-store : String ((Proc Job -> A) (Proc Job -> A) -> B) -> B
 ;; A doorway on a fresh file. The body is given W and R: each runs a job
 ;; (Tx -> A) as db-write or db-read would, and gives its answer. The
-;; doorway's threads are stopped on the way out.
+;; index is checked (note-index!), then the doorway's threads are stopped
+;; on the way out.
 (define (with-store name body)
   (let* ((p (fresh name))
          (d (make-test-doorway p migrations 100)))
@@ -107,6 +124,7 @@
               (lambda (job) (in-host (lambda () (try (lambda () (db-read d job))))))
               p))
       (lambda ()
+        (guard (e (#t #f)) (note-index! name d))
         (guard (e (#t #f)) (doorway-stop-readers! d))
         (guard (e (#t #f)) (doorway-stop-writer! d))))))
 
@@ -176,6 +194,9 @@
 (define A2 (nid 2))
 (define A3 (nid 3))
 (define B1 (nid 4))
+
+;; step-bytes : Natural     a step's budget of newest bodies' bytes, as the routes pass it
+(define step-bytes 1048576)
 
 (test-begin "node-store")
 
@@ -1008,11 +1029,17 @@
 ;; amended); rows-changed, which reads no table; and the INSERTs, which
 ;; write the owner they are handed (insert-link and insert-tag too: an
 ;; INSERT of VALUES has no WHERE to name the owner in; insert-tags-json
-;; reads a JSON text, no table).
+;; reads a JSON text, no table); and the search index's own three (slice
+;; 7b), its rebuild, the count of its view's rows and its integrity check,
+;; which the `search rebuild` command and the tests run, and no client
+;; reaches (ADR-0003, amended 2026-11-28).
 (define owner-exempt
   '((node-in-use . "SELECT id FROM nodes ") (rows-changed . "SELECT changes()")
     (insert-node . "INSERT ") (insert-snapshot . "INSERT ") (insert-change . "INSERT ")
-    (insert-link . "INSERT ") (insert-tag . "INSERT ") (insert-tags-json . "INSERT ")))
+    (insert-link . "INSERT ") (insert-tag . "INSERT ") (insert-tags-json . "INSERT ")
+    (rebuild-index . "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')")
+    (index-rows . "SELECT count(*) FROM nodes_text")
+    (index-check . "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")))
 
 (test-equal "statements: each one not exempt by name names the owner in its WHERE, a snapshot's through its node (H19)"
   '()
@@ -1021,7 +1048,7 @@
      (map car (filter (lambda (s) (not (or (assq (car s) owner-exempt) (owner-scoped? (cdr s)))))
                       node-store-statements)))))
 
-(test-equal "statements: each exempt one is listed and begins as it is exempt for: node-in-use a SELECT of the id, rows-changed changes(), the rest INSERTs"
+(test-equal "statements: each exempt one is listed and begins as it is exempt for: node-in-use a SELECT of the id, rows-changed changes(), the index's rebuild, count and check their own text, the rest INSERTs"
   '()
   (attempt
    (lambda ()
@@ -2068,6 +2095,7 @@
         (body (lambda (job) (in-host (lambda () (try (lambda () (db-write d job))))))
               (lambda (job) (in-host (lambda () (try (lambda () (db-read d job))))))))
       (lambda ()
+        (guard (e (#t #f)) (note-index! p d))
         (guard (e (#t #f)) (doorway-stop-readers! d))
         (guard (e (#t #f)) (doorway-stop-writer! d))))))
 
@@ -2213,7 +2241,7 @@
        (lambda (w r p)
          (w set-up!)
          (w (lambda (tx) (note! tx A1 acct-a '("x") 10)))
-         (let* ((step (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "y" 500 20)))))
+         (let* ((step (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "y" 500 step-bytes 20)))))
                 (rows (ok-of (r (lambda (tx) (tags-of tx acct-a A1)))))
                 (newest (ok-of (r (lambda (tx) (newest-tags tx A1)))))
                 (snaps (ok-of (r (lambda (tx) (count-of tx "revisions")))))
@@ -2388,7 +2416,7 @@
          (w step-set-up!)
          (let* ((hs (ok-of (r heads)))
                 (snaps (ok-of (r (lambda (tx) (count-of tx "revisions")))))
-                (res (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 10 1000))))))
+                (res (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 10 step-bytes 1000))))))
            (ok-of
             (r (lambda (tx)
                  (list res
@@ -2409,7 +2437,7 @@
      (with-store "step-merge.db"
        (lambda (w r p)
          (w step-set-up!)
-         (let ((res (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "y" 500 1000))))))
+         (let ((res (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "y" 500 step-bytes 1000))))))
            (ok-of
             (r (lambda (tx)
                  (list res
@@ -2432,10 +2460,10 @@
          (w step-set-up!)
          (let* ((hs (ok-of (r heads)))
                 (b-before (ok-of (r (lambda (tx) (owner-rows tx acct-b)))))
-                (s1 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 1000)))))
-                (s2 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 1001)))))
-                (s3 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 1002)))))
-                (s4 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 1003))))))
+                (s1 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 step-bytes 1000)))))
+                (s2 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 step-bytes 1001)))))
+                (s3 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 step-bytes 1002)))))
+                (s4 (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 3 step-bytes 1003))))))
            (ok-of
             (r (lambda (tx)
                  (list (list s1 s2 s3 s4)
@@ -2453,8 +2481,8 @@
        (lambda (w r p)
          (w step-set-up!)
          (let* ((b-before (ok-of (r (lambda (tx) (owner-rows tx acct-b)))))
-                (s1 (ok-of (w (lambda (tx) (remove-tag! tx acct-a "x" 4 1000)))))
-                (s2 (ok-of (w (lambda (tx) (remove-tag! tx acct-a "x" 4 1001))))))
+                (s1 (ok-of (w (lambda (tx) (remove-tag! tx acct-a "x" 4 step-bytes 1000)))))
+                (s2 (ok-of (w (lambda (tx) (remove-tag! tx acct-a "x" 4 step-bytes 1001))))))
            (ok-of
             (r (lambda (tx)
                  (list (list s1 s2)
@@ -2472,9 +2500,9 @@
        (lambda (w r p)
          (w step-set-up!)
          (let* ((before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx))))))
-                (a (ok-of (w (lambda (tx) (rename-tag! tx acct-a "bonly" "z" 500 1000)))))
-                (b (ok-of (w (lambda (tx) (remove-tag! tx acct-a "bonly" 500 1000)))))
-                (c (ok-of (w (lambda (tx) (remove-tag! tx acct-a "nothing" 500 1000))))))
+                (a (ok-of (w (lambda (tx) (rename-tag! tx acct-a "bonly" "z" 500 step-bytes 1000)))))
+                (b (ok-of (w (lambda (tx) (remove-tag! tx acct-a "bonly" 500 step-bytes 1000)))))
+                (c (ok-of (w (lambda (tx) (remove-tag! tx acct-a "nothing" 500 step-bytes 1000))))))
            (list a b c (equal? before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx)))))))))))))
 
 (test-equal "a step: a purged node is never picked, as purge-node! took its rows: it keeps its row and gets no change row; a row left on a purged node by hand makes the step raise with the two counts alone, naming no tag, and the job rolls back"
@@ -2486,7 +2514,7 @@
         (lambda (w r p)
           (w step-set-up!)
           (w (lambda (tx) (purge-node! tx (nid 5) acct-a 2 50)))
-          (let ((res (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 10 1000))))))
+          (let ((res (ok-of (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 10 step-bytes 1000))))))
             (ok-of (r (lambda (tx)
                         (list res
                               (filter (lambda (h) (= (car h) 5)) (heads tx))
@@ -2494,12 +2522,12 @@
       (with-store "step-purged-by-hand.db"
         (lambda (w r p)
           (w step-set-up!)
-          (w (lambda (tx) (rename-tag! tx acct-a "x" "secret-tag-p" 500 40)))
+          (w (lambda (tx) (rename-tag! tx acct-a "x" "secret-tag-p" 500 step-bytes 40)))
           (w (lambda (tx)
                (purge-node! tx (nid 5) acct-a 3 50)
                (tx-execute! tx "INSERT INTO node_tags(owner, tag, node) VALUES (?, 'secret-tag-p', ?)" acct-a (nid 5))))
           (let* ((before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx))))))
-                 (c (car (rolled-back w (lambda (tx) (remove-tag! tx acct-a "secret-tag-p" 500 1000)) (lambda (tx) #f)))))
+                 (c (car (rolled-back w (lambda (tx) (remove-tag! tx acct-a "secret-tag-p" 500 step-bytes 1000)) (lambda (tx) #f)))))
             (list (list (list (car c) (cadr c) (contains? (caddr c) "secret-tag-p"))
                         (equal? before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx)))))))))))))))
 
@@ -2512,11 +2540,11 @@
          (w step-set-up!)
          (w (lambda (tx)
               (write-node! tx (nid 15) acct-a 1 "t" "b" "a/a" "{}" 'keep "update" 900)
-              (rename-tag! tx acct-a "x" "z" 500 1000)
+              (rename-tag! tx acct-a "x" "z" 500 step-bytes 1000)
               (write-node! tx (nid 15) acct-a 2 "t" "b" "a/a" "{}" 'keep "update" 1100)))
          (let ((one (ok-of (r (lambda (tx) (map car (changes-after tx acct-a 10)))))))
            (w (lambda (tx) (write-node! tx (nid 15) acct-a 3 "t" "b" "a/a" "{}" 'keep "update" 1200)))
-           (w (lambda (tx) (rename-tag! tx acct-a "z" "x" 500 1300)))
+           (w (lambda (tx) (rename-tag! tx acct-a "z" "x" 500 step-bytes 1300)))
            (w (lambda (tx) (write-node! tx (nid 15) acct-a 4 "t" "b" "a/a" "{}" 'keep "update" 1400)))
            (list one (ok-of (r (lambda (tx) (map car (changes-after tx acct-a 19))))))))))))
 
@@ -2528,7 +2556,7 @@
        (lambda (w r p)
          (w step-set-up!)
          (let ((before (ok-of (r (lambda (tx) (raw tx "SELECT node, revision, tags FROM revisions ORDER BY node, revision"))))))
-           (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 500 1000)))
+           (w (lambda (tx) (rename-tag! tx acct-a "x" "z" 500 step-bytes 1000)))
            (ok-of (r (lambda (tx)
                        (list (list (newest-tags tx (nid 1)) (newest-tags tx (nid 9)))
                              (list (rows-of tx (nid 1)) (rows-of tx (nid 9)))
@@ -2542,10 +2570,10 @@
        (lambda (w r p)
          (w step-set-up!)
          (let* ((before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx))))))
-                (same (let ((c (car (rolled-back w (lambda (tx) (rename-tag! tx acct-a "secret-tag-s" "secret-tag-s" 500 1000))
+                (same (let ((c (car (rolled-back w (lambda (tx) (rename-tag! tx acct-a "secret-tag-s" "secret-tag-s" 500 step-bytes 1000))
                                                  (lambda (tx) #f)))))
                         (list (car c) (cadr c) (contains? (caddr c) "secret-tag-s"))))
-                (zero (raised-with (car (rolled-back w (lambda (tx) (remove-tag! tx acct-a "x" 0 1000)) (lambda (tx) #f))))))
+                (zero (raised-with (car (rolled-back w (lambda (tx) (remove-tag! tx acct-a "x" 0 step-bytes 1000)) (lambda (tx) #f))))))
            (list same zero (equal? before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx)))))))))))))
 
 (test-equal "retag-store-states: every live state, and the step's UPDATE names exactly those"
@@ -3024,7 +3052,14 @@
                        ("SEARCH node_tags USING PRIMARY KEY (owner=? AND tag>?)")
                        ("SEARCH node_tags USING PRIMARY KEY (owner=? AND tag=?)"))
           (list acct-a "" acct-a 51 acct-a 1000) #f)
-    (list 'retag-pick '(("SEARCH node_tags USING PRIMARY KEY (owner=? AND tag=?)")) (list acct-a "x" 499) #t)
+    ;; the step's pick: at most CAP carriers by the key, each node by its
+    ;; id, its newest body's length by the snapshots' key; the last one the
+    ;; budget takes is found by sorting those CAP rows, no table
+    (list 'retag-pick (list '("SEARCH node_tags USING PRIMARY KEY (owner=? AND tag=?)") (by-id-any "n")
+                            '("SEARCH r USING INDEX sqlite_autoindex_revisions_1 (node=? AND revision=?)")
+                            '("SEARCH revisions USING INDEX sqlite_autoindex_revisions_1 (node=?)"))
+          (list acct-a "x" 500 acct-a step-bytes) #f)
+    (list 'retag-seq '(("SEARCH changes USING PRIMARY KEY (owner=?)")) (list acct-a) #t)
     (list 'retag-add (list '("SEARCH t USING PRIMARY KEY (owner=? AND tag=? AND node<?)") (probe-any "u"))
           (list acct-a "y" acct-a "x" z acct-a "y") #t)
     (list 'retag-bump (list (by-id-any "nodes") '("SEARCH node_tags USING PRIMARY KEY (owner=? AND tag=? AND node<?)"))
@@ -3038,7 +3073,7 @@
 (test-equal "statements: a step's six, and the reads by node, have exactly the decided text: every one names the owner"
   (list "SELECT tag FROM node_tags WHERE owner = ? AND node = ? ORDER BY tag"
         "DELETE FROM node_tags WHERE owner = ? AND node = ?"
-        "SELECT node FROM node_tags WHERE owner = ? AND tag = ? ORDER BY node LIMIT 1 OFFSET ?"
+        "SELECT node, k FROM (SELECT c.node AS node, row_number() OVER w AS k, sum(coalesce((SELECT octet_length(r.body) FROM revisions r WHERE r.node = n.id AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)), 0)) OVER w AS bytes FROM (SELECT node FROM node_tags WHERE owner = ? AND tag = ? ORDER BY node LIMIT ?) c CROSS JOIN nodes n WHERE n.owner = ? AND n.id = c.node WINDOW w AS (ORDER BY c.node ROWS UNBOUNDED PRECEDING)) WHERE CASE WHEN k = 1 THEN 1 ELSE bytes <= ? END ORDER BY node DESC LIMIT 1"
         "INSERT INTO node_tags(owner, tag, node) SELECT ?, ?, t.node FROM node_tags t WHERE t.owner = ? AND t.tag = ? AND t.node <= ? AND NOT EXISTS (SELECT 1 FROM node_tags u WHERE u.owner = ? AND u.tag = ? AND u.node = t.node)"
         "UPDATE nodes SET revision = revision + 1, updated = ? WHERE owner = ? AND state IN ('active','archived','trashed') AND id IN (SELECT node FROM node_tags WHERE owner = ? AND tag = ? AND node <= ?)"
         "INSERT INTO changes(owner, seq, node, revision, op, created) SELECT ?, (SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?) + row_number() OVER (ORDER BY t.node), t.node, n.revision, 'tags', ? FROM node_tags t CROSS JOIN nodes n WHERE t.owner = ? AND t.tag = ? AND t.node <= ? AND n.id = t.node AND n.owner = ?"
@@ -3103,7 +3138,677 @@
       (lambda ()
         (let ((s (statement-of name)))
           (list (string? s) (and (string? s) (contains? s "body"))))))))
- tag-statement-names)
+ ;; the step's pick reads its carriers' newest bodies' lengths (slice 7b's
+ ;; R2): held below, by its text and its plan
+ (filter (lambda (n) (not (eq? n 'retag-pick))) tag-statement-names))
+
+;;; Search (slice 7b): the index every write keeps, search-page, the step's
+;;; budget, the index's own two procedures, and migration 8 on an old file.
+;;;
+;;; The match text is written out here as (techo search)'s match-text
+;;; writes it (that suite holds its text): the owner's hex, then each word
+;;; quoted. The index is checked with FTS5's integrity check with rank 1,
+;;; in a write job (B2); note-index! does it for every store this suite
+;;; opens.
+
+;; hex : Bytevector -> String     lower case, as the view writes the owner
+(define (hex bv)
+  (let ((digits "0123456789abcdef"))
+    (apply string-append
+           (map (lambda (b) (string (string-ref digits (div b 16)) (string-ref digits (mod b 16))))
+                (bytevector->u8-list bv)))))
+
+;; mt : Bytevector (Listof String) -> String
+;; The match text of WORDS in OWNER's nodes, each word quoted (none here
+;; holds a quote).
+(define (mt owner words)
+  (string-append "owner : \"" (hex owner) "\" AND {title body tags props} : ("
+                 (let loop ((ws words) (acc ""))
+                   (if (null? ws)
+                       acc
+                       (loop (cdr ws) (string-append acc (if (string=? acc "") "" " ") "\"" (car ws) "\""))))
+                 ")"))
+
+;; hits-in : Tx Bytevector (Listof String) String -> (Listof Natural)
+;; The first id byte of each of OWNER's nodes in STATE that WORDS find, as
+;; search-page orders them: newest made first.
+(define (hits-in tx owner words state)
+  (map (lambda (p) (bytevector-u8-ref (node-id (car p)) 0))
+       (search-page tx owner (mt owner words) state #f 'any '() #f 100)))
+
+;; hits : Tx Bytevector (Listof String) -> (Listof Natural)     hits-in, active
+(define (hits tx owner words) (hits-in tx owner words "active"))
+
+;; words-of : Tx Bytevector -> String     the node's stored words column
+(define (words-of tx id) (caar (raw tx "SELECT words FROM nodes WHERE id = ?" id)))
+
+(define contact-ada "{\"name\":{\"components\":[{\"kind\":\"given\",\"value\":\"Ada\"}]}}")
+(define contact-grace "{\"name\":{\"components\":[{\"kind\":\"given\",\"value\":\"Grace\"}],\"isOrdered\":true}}")
+
+;; S1: every kind of write, each in its own job, then the check. A4
+;; carries the rename's target from the start, so a step that learned by
+;; the new tag would learn a node it never forgot (B7).
+(define A4 (nid 5))
+(define s1-labels
+  '("create a note" "create a Contact" "create a Task" "create a note with the step's target tag"
+    "replace, new tags" "replace, the tags kept" "replace a Contact's props" "restore"
+    "a Task's command" "a change of state" "a move" "a link" "an unlink"
+    "a rename of a tag onto one another node has" "a removal of a tag" "trash" "purge"
+    "another account's create"))
+
+(test-equal "search: the index is exactly its view after every kind of write, each in its own job: a create of each kind, a replace with new tags and with them kept, a Contact's props replaced, a restore, a Task's command, a change of state, a move, a link and an unlink, a rename onto a tag a non-carrier has and a removal, a trash, a purge, another account's create (S1, B6, B7)"
+  (map (lambda (label) (list label 'ok #t)) s1-labels)
+  (attempt
+   (lambda ()
+     (with-store "fts-intact.db"
+       (lambda (w r p)
+         (w set-up!)
+         ;; in order, each job, then the check: map's order is unspecified
+         (let run ((labels s1-labels)
+                   (jobs (list
+               (lambda (tx) (insert-node! tx A1 acct-a "note" "first title" "alpha body" "a/a" "{}" #f '("t1") 10))
+               (lambda (tx) (insert-node! tx A2 acct-a "contact" "Card" "" "a/a" contact-ada #f '() 10))
+               (lambda (tx) (insert-node! tx A3 acct-a "task" "Do it" "task body" "a/a" "{}" #f '("t1") 10))
+               (lambda (tx) (insert-node! tx A4 acct-a "note" "fourth" "delta body" "a/a" "{}" #f '("t9") 10))
+               (lambda (tx) (write-node! tx A1 acct-a 1 "second title" "beta body" "a/a" "{}" '("t2" "t3") "update" 20))
+               (lambda (tx) (write-node! tx A1 acct-a 2 "third title" "gamma body" "a/a" "{}" 'keep "update" 30))
+               (lambda (tx) (write-node! tx A2 acct-a 1 "Card" "" "a/a" contact-grace 'keep "update" 40))
+               (lambda (tx) (let ((s (snapshot-of tx acct-a A1 1)))
+                              (write-node! tx A1 acct-a 3 (snapshot-title s) (snapshot-body s) (snapshot-content-type s)
+                                           (snapshot-props s) (snapshot-tags s) "restore" 50)))
+               (lambda (tx) (write-node! tx A3 acct-a 1 "Do it" "task body" "a/a" "{\"status\":\"DONE\",\"closed\":60}" 'keep "done" 60))
+               (lambda (tx) (set-node-state! tx A1 acct-a 4 "archived" "archive" 70))
+               (lambda (tx) (move-node! tx A1 acct-a 5 A3 80))
+               (lambda (tx) (insert-link! tx acct-a A1 "related" A2 6 90))
+               (lambda (tx) (delete-link! tx acct-a A1 "related" A2 6 100))
+               (lambda (tx) (rename-tag! tx acct-a "t1" "t9" 500 step-bytes 110))
+               (lambda (tx) (remove-tag! tx acct-a "t9" 500 step-bytes 120))
+               (lambda (tx) (set-node-state! tx A2 acct-a 2 "trashed" "trash" 130))
+               (lambda (tx) (purge-node! tx A2 acct-a 3 140))
+               (lambda (tx) (insert-node! tx B1 acct-b "note" "first title" "alpha body" "a/a" "{}" #f '("t1") 150))))
+                   (acc '()))
+           (if (null? labels)
+               (reverse acc)
+               (let* ((done (car (w (car jobs))))
+                      (whole (ok-of (w index-intact?))))
+                 (run (cdr labels) (cdr jobs) (cons (list (car labels) done whole) acc))))))))))
+
+(test-equal "search: a node is found by its newest title, body and tags, never by an older snapshot's; a Contact by its words, its new ones after a replace and its old ones after a restore; JSContact's own words find nothing; a purge loses every word at once (S1, S4, H1)"
+  (list '((1) (1) (1))
+        '(() (1) (1) ())
+        '((2) ())
+        '((2) ())
+        '((2) ())
+        '(() () ()))
+  (attempt
+   (lambda ()
+     (with-store "fts-found.db"
+       (lambda (w r p)
+         (w set-up!)
+         (let ((seen (lambda (wordss) (ok-of (r (lambda (tx) (map (lambda (ws) (hits tx acct-a ws)) wordss)))))))
+           (w (lambda (tx) (insert-node! tx A1 acct-a "note" "first title" "alpha body" "a/a" "{}" #f '("t1") 10)))
+           (let ((made (seen '(("alpha") ("first") ("t1")))))
+             (w (lambda (tx) (write-node! tx A1 acct-a 1 "second title" "beta body" "a/a" "{}" '("t2") "update" 20)))
+             (let ((replaced (seen '(("alpha") ("beta") ("t2") ("t1")))))
+               (w (lambda (tx) (insert-node! tx A2 acct-a "contact" "Card" "" "a/a" contact-ada #f '() 30)))
+               (let ((contact (seen '(("ada") ("given")))))
+                 (w (lambda (tx) (write-node! tx A2 acct-a 1 "Card" "" "a/a" contact-grace 'keep "update" 40)))
+                 (let ((new-words (seen '(("grace") ("ada")))))
+                   (w (lambda (tx) (let ((s (snapshot-of tx acct-a A2 1)))
+                                     (write-node! tx A2 acct-a 2 (snapshot-title s) (snapshot-body s) (snapshot-content-type s)
+                                                  (snapshot-props s) (snapshot-tags s) "restore" 50))))
+                   (let ((restored (seen '(("ada") ("grace")))))
+                     (w (lambda (tx)
+                          (set-node-state! tx A2 acct-a 3 "trashed" "trash" 60)
+                          (purge-node! tx A2 acct-a 4 70)))
+                     (list made replaced contact new-words restored
+                           (ok-of (r (lambda (tx) (map (lambda (st) (hits-in tx acct-a '("ada") st))
+                                                       '("active" "trashed" "purged")))))))))))))))))
+
+(test-equal "words: the store computes them in SQL: a Contact's on a create, a replace and a restore; '' for every other kind, strings in its props or not; a purge empties them (B4, B5)"
+  (list "Ada" "Grace" "Ada" "" "" "" 0)
+  (attempt
+   (lambda ()
+     (with-store "fts-words.db"
+       (lambda (w r p)
+         (w set-up!)
+         (let* ((at (lambda () (ok-of (r (lambda (tx) (words-of tx A2))))))
+                (made (begin (w (lambda (tx) (insert-node! tx A2 acct-a "contact" "Card" "" "a/a" contact-ada #f '() 10))) (at)))
+                (replaced (begin (w (lambda (tx) (write-node! tx A2 acct-a 1 "Card" "" "a/a" contact-grace 'keep "update" 20))) (at)))
+                (restored (begin (w (lambda (tx) (let ((s (snapshot-of tx acct-a A2 1)))
+                                                   (write-node! tx A2 acct-a 2 (snapshot-title s) (snapshot-body s)
+                                                                (snapshot-content-type s) (snapshot-props s) (snapshot-tags s)
+                                                                "restore" 30))))
+                                 (at)))
+                (others (begin
+                          (w (lambda (tx)
+                               (insert-node! tx A1 acct-a "note" "n" "b" "a/a" "{\"at\":\"2026-12-01\"}" #f '() 40)
+                               (insert-node! tx A3 acct-a "task" "t" "b" "a/a" "{\"deadline\":\"2026-12-01\"}" #f '() 40)
+                               (write-node! tx A3 acct-a 1 "t" "b" "a/a" "{\"deadline\":\"2026-12-02\"}" 'keep "update" 50)))
+                          (ok-of (r (lambda (tx) (list (words-of tx A1) (words-of tx A3))))))))
+           (w (lambda (tx)
+                (set-node-state! tx A2 acct-a 3 "trashed" "trash" 60)
+                (purge-node! tx A2 acct-a 4 70)))
+           (append (list made replaced restored) others
+                   (list (ok-of (r (lambda (tx) (words-of tx A2))))
+                         (ok-of (r (lambda (tx) (caar (raw tx "SELECT count(*) FROM nodes WHERE words <> '' AND kind <> 'contact'")))))))))))))
+
+(test-equal "words: insert-node and write-node hold migration 8's own expression of a Contact's words over the props they write, and purge-node sets them to ''"
+  '(#t #t #t #t)
+  (attempt
+   (lambda ()
+     (let* ((fill (list-ref (caddr (list-ref migrations 7)) 1))
+            (from (let loop ((i 0)) (if (starts? (substring fill i (string-length fill)) "coalesce(") i (loop (+ i 1)))))
+            (to (let loop ((i from)) (if (starts? (substring fill i (string-length fill)) " WHERE kind") i (loop (+ i 1)))))
+            (expr (substring fill from to))
+            (over-param (let loop ((i 0))
+                          (if (starts? (substring expr i (string-length expr)) "json_tree(nodes.props)")
+                              (string-append (substring expr 0 i) "json_tree(?)"
+                                             (substring expr (+ i (string-length "json_tree(nodes.props)")) (string-length expr)))
+                              (loop (+ i 1))))))
+       (list (starts? expr "coalesce((SELECT group_concat(value, ' ') FROM json_tree(nodes.props)")
+             (contains? (statement-of 'insert-node) over-param)
+             (contains? (statement-of 'write-node) over-param)
+             (contains? (statement-of 'purge-node) "words = ''"))))))
+
+(test-equal "search: the owner is in the match and again on nodes: B's hex with A as the owner answers nothing, though both share every word; each account's own match answers its own (S2)"
+  (list '() '(2 1) '(4))
+  (attempt
+   (lambda ()
+     (with-store "fts-owner.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx)
+              (insert-node! tx A1 acct-a "note" "shared" "shared words" "a/a" "{}" #f '("shared") 10)
+              (insert-node! tx A2 acct-a "note" "shared" "shared words" "a/a" "{}" #f '("shared") 10)
+              (insert-node! tx B1 acct-b "note" "shared" "shared words" "a/a" "{}" #f '("shared") 10)))
+         (ok-of (r (lambda (tx)
+                     (list (map (lambda (p) (bytevector-u8-ref (node-id (car p)) 0))
+                                (search-page tx acct-a (mt acct-b '("shared")) "active" #f 'any '() #f 10))
+                           (hits tx acct-a '("shared"))
+                           (hits tx acct-b '("shared")))))))))))
+
+;; search-ids : R Bytevector (U Bytevector #f) Natural -> (Listof Natural)
+(define (search-ids r owner after n)
+  (ok-of (r (lambda (tx)
+              (map (lambda (p) (bytevector-u8-ref (node-id (car p)) 0))
+                   (search-page tx owner (mt owner '("w")) "active" #f 'any '() after n))))))
+
+(test-equal "search: newest made first; paging by AFTER neither skips nor repeats though the last item's node is purged between pages; a cursor that is another account's node, or no node, is an empty page (S6, B11)"
+  (list '(5 4) '(3 2) '(1) '() '() '())
+  (attempt
+   (lambda ()
+     (with-store "fts-pages.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx)
+              (for-each (lambda (k) (insert-node! tx (nid k) acct-a "note" "w" "w" "a/a" "{}" #f '() (* 10 k)))
+                        '(1 2 3 4 5))
+              (insert-node! tx (nid 6) acct-b "note" "w" "w" "a/a" "{}" #f '() 60)))
+         (let ((first (search-ids r acct-a #f 2)))
+           (w (lambda (tx)
+                (set-node-state! tx (nid 4) acct-a 1 "trashed" "trash" 70)
+                (purge-node! tx (nid 4) acct-a 2 80)))
+           (let* ((second (search-ids r acct-a (nid 4) 2))
+                  (third (search-ids r acct-a (nid 2) 2)))
+             (list first second third
+                   (search-ids r acct-a (nid 1) 2)
+                   (search-ids r acct-a (nid 6) 2)
+                   (search-ids r acct-a (nid 99) 2)))))))))
+
+;; s7-kind : Natural -> String     the filter fixture's kinds: 21 and 22 are projects
+(define (s7-kind n) (if (memv n '(21 22)) "project" "note"))
+
+(test-equal "search: a filter means what the list's means: over the filter fixture, a word every node holds, in each state, under each parent, of each kind, with no tag and with each set of tags (two or more, overlapping in part), finds exactly the list's nodes, as sets (S7)"
+  (list '() #t)
+  (attempt
+   (lambda ()
+     (with-store "fts-filters.db"
+       (lambda (w r p)
+         (w filter-set-up!)
+         (ok-of
+          (r (lambda (tx)
+               (let ((wrong '()) (seen 0))
+                 (for-each
+                  (lambda (state)
+                    (for-each
+                     (lambda (parent)
+                       (for-each
+                        (lambda (kind)
+                          (for-each
+                           (lambda (tags)
+                             (let ((got (list-sort < (map (lambda (p) (bytevector-u8-ref (node-id (car p)) 0))
+                                                          (search-page tx acct-a (mt acct-a '("b")) state kind
+                                                                       (if (number? parent) (nid parent) parent)
+                                                                       tags #f 100))))
+                                   (want (filter (lambda (n) (or (not kind) (string=? kind (s7-kind n))))
+                                                 (oracle state parent tags 0))))
+                               (set! seen (+ seen (length got)))
+                               (unless (equal? got want)
+                                 (set! wrong (cons (list state parent kind tags got want) wrong)))))
+                           (cons '() filter-tag-sets)))
+                        '(#f "note" "project")))
+                     '(any #f 21 22)))
+                  '("active" "archived" "trashed"))
+                 (list wrong (> seen 100)))))))))))
+
+;; sized-body : String Natural -> String
+;; WORD, a space, then "日本 " (seven bytes of UTF-8, three characters) as
+;; often as it fits, then x's: exactly BYTES bytes, under half as many
+;; characters.
+(define (sized-body word bytes)
+  (let* ((head (string-append word " "))
+         (left (- bytes (bytevector-length (string->utf8 head)))))
+    (string-append head (repeated "\x65E5;\x672C; " (div left 7)) (make-string (mod left 7) #\x))))
+
+;; repeated : String Natural -> String     K copies of S, one after another
+(define (repeated s k)
+  (call-with-string-output-port
+   (lambda (o) (let loop ((i 0)) (when (< i k) (put-string o s) (loop (+ i 1)))))))
+
+;; falses : Natural -> (Listof #f)
+(define (falses k) (vector->list (make-vector k #f)))
+
+;; words-body : Natural -> String     "w1 w2 ... wK"
+(define (words-body k)
+  (let loop ((i k) (acc '()))
+    (if (= i 0)
+        (fold-left (lambda (a s) (if (string=? a "") s (string-append a " " s))) "" acc)
+        (loop (- i 1) (cons (string-append "w" (number->string i)) acc)))))
+
+(test-equal "search: the excerpt reads a newest body of at most 65,536 bytes: 65,536 bytes of three-byte characters give a string, 65,537 none; it holds at most 24 tokens and 240 characters; an empty body's is \"\"; a match only in the title gives the body's first words (R1, H3)"
+  (list (list 65536 65537) (list #t #t) #f "" (string-append (words-body 24) "\x2026;") 240)
+  (attempt
+   (lambda ()
+     (with-store "fts-excerpt.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx)
+              (insert-node! tx (nid 1) acct-a "note" "t" (sized-body "needle" 65536) "a/a" "{}" #f '() 10)
+              (insert-node! tx (nid 2) acct-a "note" "t" (sized-body "needle" 65537) "a/a" "{}" #f '() 20)
+              (insert-node! tx (nid 3) acct-a "note" "needle" "" "a/a" "{}" #f '() 30)
+              (insert-node! tx (nid 4) acct-a "note" "needle" (words-body 30) "a/a" "{}" #f '() 40)
+              (insert-node! tx (nid 5) acct-a "note" "t"
+                            (string-append "needle " (repeated "abcdefghijklmnopqrst " 40))
+                            "a/a" "{}" #f '() 50)))
+         (let ((ex (ok-of (r (lambda (tx)
+                               (map (lambda (p) (cons (bytevector-u8-ref (node-id (car p)) 0) (cdr p)))
+                                    (search-page tx acct-a (mt acct-a '("needle")) "active" #f 'any '() #f 10)))))))
+           (let ((of (lambda (k) (cdr (assv k ex)))))
+             (list (ok-of (r (lambda (tx) (map car (raw tx "SELECT octet_length(body) FROM revisions ORDER BY node LIMIT 2")))))
+                   (list (and (string? (of 1)) (starts? (of 1) "needle") #t)
+                         (<= (string-length (of 1)) 240))
+                   (of 2) (of 3) (of 4) (string-length (of 5))))))))))
+
+;;; The step's budget (R2, S8): bodies of e-acutes, two bytes each, so a
+;;; count of characters is half a count of bytes.
+
+;; acutes : Natural -> String     BYTES bytes of UTF-8: e-acutes and spaces, an x when odd
+(define (acutes bytes)
+  (string-append (repeated (string #\xe9 #\xe9 #\xe9 #\space) (div bytes 7)) (make-string (mod bytes 7) #\x)))
+
+;; big-set-up! : (Listof Natural) -> Tx -> Void
+;; A's nodes 1, 2, ... carrying "big", each with a newest body of the bytes given.
+(define (big-set-up! sizes)
+  (lambda (tx)
+    (set-up! tx)
+    (let loop ((k 1) (ss sizes))
+      (unless (null? ss)
+        (insert-node! tx (nid k) acct-a "note" "t" (acutes (car ss)) "a/a" "{}" #f '("big") 10)
+        (loop (+ k 1) (cdr ss))))))
+
+;; steps-of : W R (Listof Natural) -> (List (Listof (Pair Natural Natural)) Any (Listof Natural) (Listof Natural))
+;; Renames big to huge, a step at a time, at the routes' cap and budget,
+;; until none is left: each step's answer, then the index's check and the
+;; nodes found by each tag.
+(define (steps-of w r)
+  (let loop ((acc '()) (k 0))
+    (let ((s (ok-of (w (lambda (tx) (rename-tag! tx acct-a "big" "huge" 500 step-bytes (+ 1000 k)))))))
+      (if (or (not (pair? s)) (equal? s '(0 . 0)) (> k 10))
+          (list (reverse acc) (ok-of (w index-intact?))
+                (ok-of (r (lambda (tx) (list-sort < (hits tx acct-a '("big"))))))
+                (ok-of (r (lambda (tx) (list-sort < (hits tx acct-a '("huge")))))))
+          (loop (cons s acc) (+ k 1))))))
+
+(test-equal "a step's budget: newest bodies summed in id order, the first always; 524,288 and 524,288 bytes make exactly 1,048,576 and both are taken, the third waits; 524,288 and 524,289 make one over and the first goes alone; a body over the budget alone is a step of one; the index is whole after and finds each node by its new tag (R2, S8)"
+  (list (list '((2 . 1) (1 . 0)) #t '() '(1 2 3))
+        (list '((1 . 2) (2 . 0)) #t '() '(1 2 3))
+        (list '((1 . 1) (1 . 0)) #t '() '(1 2)))
+  (attempt
+   (lambda ()
+     (map (lambda (name sizes)
+            (with-store name
+              (lambda (w r p)
+                (w (big-set-up! sizes))
+                (steps-of w r))))
+          '("step-bytes-exact.db" "step-bytes-over.db" "step-bytes-one.db")
+          '((524288 524288 524288) (524288 524289 10) (1048577 10))))))
+
+(test-equal "a step's budget counts each node's newest body, not an older one, nor the snapshot at the node's revision: an older body of 1,048,576 bytes is not counted; a newest one of 1,048,567 is, after a change of state has moved the revision past it (R2, S8)"
+  (list (list '((2 . 0)) #t '() '(1 2))
+        (list '((1 . 1) (1 . 0)) #t '() '(2)))
+  (attempt
+   (lambda ()
+     (list
+      (with-store "step-bytes-newest.db"
+        (lambda (w r p)
+          (w (big-set-up! '(1048576 1048566)))
+          (w (lambda (tx) (write-node! tx (nid 1) acct-a 1 "t" (acutes 10) "a/a" "{}" 'keep "update" 20)))
+          (steps-of w r)))
+      (with-store "step-bytes-newest-state.db"
+        (lambda (w r p)
+          (w (big-set-up! '(10 10)))
+          (w (lambda (tx)
+               (write-node! tx (nid 1) acct-a 1 "t" (acutes 1048567) "a/a" "{}" 'keep "update" 20)
+               (set-node-state! tx (nid 1) acct-a 2 "archived" "archive" 30)))
+          (steps-of w r)))))))
+
+(test-equal "a step's budget: a budget that is no natural number raises naming it and writes nothing"
+  (list (list 'raised '(-1)) #t)
+  (attempt
+   (lambda ()
+     (with-store "step-bytes-bad.db"
+       (lambda (w r p)
+         (w step-set-up!)
+         (let* ((before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx))))))
+                (c (raised-with (car (rolled-back w (lambda (tx) (remove-tag! tx acct-a "x" 500 -1 1000)) (lambda (tx) #f))))))
+           (list c (equal? before (ok-of (r (lambda (tx) (list (all-rows tx) (tag-rows tx)))))))))))))
+
+;;; The index's own two
+
+(test-equal "rebuild-index!: answers the view's rows, every node with a snapshot and no purged one; a row changed behind the index fails index-intact?, which raises, as it does in a read job; a rebuild makes it whole (B2, B3)"
+  (list '(ok 3) '(ok #t) 'raised 'raised '(ok 3) '(ok #t))
+  (attempt
+   (lambda ()
+     (with-store "fts-rebuild.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx)
+              (note! tx A1 acct-a '() 10)
+              (note! tx A2 acct-a '() 10)
+              (note! tx B1 acct-b '() 10)
+              (note! tx A3 acct-a '() 10)
+              (set-node-state! tx A3 acct-a 1 "trashed" "trash" 20)
+              (purge-node! tx A3 acct-a 2 30)))
+         (let* ((count (w rebuild-index!))
+                (whole (w index-intact?))
+                (changed (w (lambda (tx) (tx-execute! tx "UPDATE nodes SET title = 'changed behind' WHERE id = ?" A1))))
+                (broken (car (w index-intact?)))
+                (in-read (car (r index-intact?))))
+           (let* ((again (w rebuild-index!))
+                  (whole-again (w index-intact?)))
+             (list count whole broken in-read again whole-again))))))))
+
+;; file-holds? : String String -> Boolean
+;; Whether the file at P, or its -wal, holds TEXT's UTF-8 bytes anywhere.
+(define (file-holds? p text)
+  (let ((needle (string->utf8 text)))
+    (exists (lambda (f)
+              (and (file-exists? f)
+                   (let* ((hay (call-with-port (open-file-input-port f) get-bytevector-all))
+                          (n (bytevector-length needle))
+                          (h (if (eof-object? hay) 0 (bytevector-length hay))))
+                     (let loop ((i 0))
+                       (cond ((> (+ i n) h) #f)
+                             ((let same ((j 0))
+                                (or (= j n)
+                                    (and (= (bytevector-u8-ref hay (+ i j)) (bytevector-u8-ref needle j))
+                                         (same (+ j 1)))))
+                              #t)
+                             (else (loop (+ i 1))))))))
+            (list p (string-append p "-wal")))))
+
+;; A purged node's words leave search at once (S4), and the file at a
+;; rebuild (S5, R3). Terms are stored by prefix, so each is looked for
+;; without its first letter; the two begin with letters no other word
+;; here does. The creates are one job and the purges another, so the
+;; index has two segments and no merge runs between.
+(test-equal "search rebuild: a purged note's word and a purged Contact's are found by no search at once; with every connection closed the file still holds their bytes, and after a rebuild, every connection closed again, it holds neither (S4, S5, R3)"
+  (list '(() () () ()) '(#t #t) '(ok 2) '(#f #f))
+  (attempt
+   (lambda ()
+     (let* ((p (path "fts-bytes.db"))
+            (searched
+             (with-store "fts-bytes.db"
+               (lambda (w r p)
+                 (w (lambda (tx)
+                      (set-up! tx)
+                      (insert-node! tx A1 acct-a "note" "t" "vexbodyword" "a/a" "{}" #f '() 10)
+                      (insert-node! tx A2 acct-a "contact" "Card" "" "a/a"
+                                    "{\"name\":{\"components\":[{\"kind\":\"given\",\"value\":\"Wexnameword\"}]}}" #f '() 10)
+                      (insert-node! tx A3 acct-a "note" "keep" "kept" "a/a" "{}" #f '() 10)
+                      (insert-node! tx B1 acct-b "note" "keep" "kept" "a/a" "{}" #f '() 10)
+                      (set-node-state! tx A1 acct-a 1 "trashed" "trash" 20)
+                      (set-node-state! tx A2 acct-a 1 "trashed" "trash" 20)))
+                 (w (lambda (tx)
+                      (purge-node! tx A1 acct-a 2 30)
+                      (purge-node! tx A2 acct-a 2 30)))
+                 (ok-of (r (lambda (tx) (apply append (map (lambda (word) (list (hits-in tx acct-a (list word) "trashed")
+                                                                                (hits-in tx acct-a (list word) "active")))
+                                                           '("vexbodyword" "wexnameword"))))))))))
+       (let* ((before (list (file-holds? p "exbodyword") (file-holds? p "exnameword")))
+              (count (with-store-on p (lambda (w r) (w rebuild-index!)))))
+         (list searched before count
+               (list (file-holds? p "exbodyword") (file-holds? p "exnameword"))))))))
+
+;;; Migration 8 on an old file (S10)
+
+(test-equal "migration 8 on a file at version 7: its nodes are found in their own states by title, newest body and tags, never an older body; a Contact by its words, but not by a skipped member's; an old purged Contact's words stay '' and it is found by none; the other account's by its own; the index is whole (S10)"
+  (list '(applied (8) #f 8)
+        (list "" "" "" "Ada Main St" "" "")
+        '((1) () (1) (1) (2) (3) (4) () () () () () (6))
+        '(ok #t))
+  (attempt
+   (lambda ()
+     (let ((p (path "search-v7.db")))
+       (clean! p)
+       (migrate! p (filter (lambda (m) (<= (car m) 7)) migrations))
+       (let ((db (open-techo-db p 'read-write)))
+         (dynamic-wind
+           (lambda () #f)
+           (lambda ()
+             (for-each (lambda (a name) (execute! db "INSERT INTO accounts(id, username, email, password_hash, created) VALUES (?, ?, ?, 'h', 1)" a name (string-append name "@example.com")))
+                       (list acct-a acct-b) '("alice" "bob"))
+             (for-each
+              (lambda (row)
+                (apply (lambda (k owner kind title props revision state)
+                         (execute! db "INSERT INTO nodes(id, owner, author, kind, title, content_type, props, revision, created, updated, state) VALUES (?, ?, ?, ?, ?, 'a/a', ?, ?, 1, 1, ?)"
+                                   (nid k) owner owner kind title props revision state))
+                       row))
+              (list (list 1 acct-a "note" "oldtitle" "{}" 2 "active")
+                    (list 2 acct-a "note" "t" "{}" 2 "archived")
+                    (list 3 acct-a "note" "t" "{}" 2 "trashed")
+                    (list 4 acct-a "contact" "Card"
+                          "{\"name\":{\"components\":[{\"kind\":\"given\",\"value\":\"Ada\"}]},\"addresses\":{\"a1\":{\"countryCode\":\"GB\",\"full\":\"Main St\"}}}"
+                          1 "active")
+                    (list 5 acct-a "contact" "" "{\"name\":{\"components\":[{\"kind\":\"given\",\"value\":\"Zed\"}]}}" 3 "purged")
+                    (list 6 acct-b "note" "t" "{}" 1 "active")))
+             (for-each
+              (lambda (row)
+                (apply (lambda (k owner revision body)
+                         (execute! db "INSERT INTO revisions(node, revision, author, title, content_type, props, created, body) VALUES (?, ?, ?, 't', 'a/a', '{}', 1, ?)"
+                                   (nid k) revision owner body))
+                       row))
+              (list (list 1 acct-a 1 "firstbody") (list 1 acct-a 2 "oldbody")
+                    (list 2 acct-a 1 "archbody") (list 3 acct-a 1 "trashbody")
+                    (list 4 acct-a 1 "") (list 6 acct-b 1 "oldbody")))
+             (execute! db "INSERT INTO node_tags(owner, tag, node) VALUES (?, 'oldtag', ?)" acct-a (nid 1)))
+           (lambda () (close-database! db))))
+       (let ((r8 (migrate! p migrations)))
+         (with-store-on p
+           (lambda (w r)
+             (list (list (car r8) (cadr r8) (caddr r8) (cadddr r8))
+                   (ok-of (r (lambda (tx) (map (lambda (k) (words-of tx (nid k))) '(1 2 3 4 5 6)))))
+                   (ok-of (r (lambda (tx)
+                               (append
+                                (map (lambda (ws) (hits tx acct-a ws)) '(("oldbody") ("firstbody") ("oldtitle") ("oldtag")))
+                                (list (hits-in tx acct-a '("archbody") "archived") (hits-in tx acct-a '("trashbody") "trashed")
+                                      (hits tx acct-a '("ada")) (hits tx acct-a '("gb")))
+                                (map (lambda (st) (hits-in tx acct-a '("zed") st)) '("active" "trashed" "purged"))
+                                (list (hits tx acct-a '("given")) (hits tx acct-b '("oldbody")))))))
+                   (w index-intact?)))))))))
+
+;;; The statements (slice 7b)
+
+(test-equal "statements: the index's statements have exactly the decided text: forget and learn read the node's row of the view by its owner and id; a step's forget reads the carriers by the old tag, its learn its own change rows; the rebuild, the count and the check"
+  (list "INSERT INTO nodes_fts(nodes_fts, rowid, owner, title, body, tags, props) SELECT 'delete', v.num, v.owner, v.title, v.body, v.tags, v.props FROM nodes n CROSS JOIN nodes_text v WHERE n.owner = ? AND n.id = ? AND v.num = n.num"
+        "INSERT INTO nodes_fts(rowid, owner, title, body, tags, props) SELECT v.num, v.owner, v.title, v.body, v.tags, v.props FROM nodes n CROSS JOIN nodes_text v WHERE n.owner = ? AND n.id = ? AND v.num = n.num"
+        "INSERT INTO nodes_fts(nodes_fts, rowid, owner, title, body, tags, props) SELECT 'delete', v.num, v.owner, v.title, v.body, v.tags, v.props FROM node_tags t CROSS JOIN nodes n CROSS JOIN nodes_text v WHERE t.owner = ? AND t.tag = ? AND t.node <= ? AND n.owner = t.owner AND n.id = t.node AND v.num = n.num"
+        "INSERT INTO nodes_fts(rowid, owner, title, body, tags, props) SELECT v.num, v.owner, v.title, v.body, v.tags, v.props FROM changes c CROSS JOIN nodes n CROSS JOIN nodes_text v WHERE c.owner = ? AND c.seq > ? AND n.owner = c.owner AND n.id = c.node AND v.num = n.num"
+        "SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?"
+        "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"
+        "SELECT count(*) FROM nodes_text"
+        "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")
+  (map statement-of '(forget-node learn-node forget-carriers learn-changed retag-seq rebuild-index index-rows index-check)))
+
+(test-equal "statements: none holds ` OR `: a filter is a coalesce or a CASE (B8)"
+  '()
+  (map car (filter (lambda (s) (contains? (cdr s) " OR ")) node-store-statements)))
+
+;; excerpt-text : String     the excerpt's CASE, as the plan's review pins it (H3)
+(define excerpt-text
+  (string-append "CASE WHEN (SELECT octet_length(r.body) FROM revisions r WHERE r.node = n.id"
+                 " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)) <= 65536"
+                 " THEN substr(snippet(nodes_fts, 2, '', '', '\x2026;', 24), 1, 240) END"))
+
+;; without : String String -> String     S with its first SUB taken out
+(define (without s sub)
+  (let ((n (string-length s)) (m (string-length sub)))
+    (let loop ((i 0))
+      (cond ((> (+ i m) n) s)
+            ((string=? (substring s i (+ i m)) sub) (string-append (substring s 0 i) (substring s (+ i m) n)))
+            (else (loop (+ i 1)))))))
+
+(test-equal "statements: search-page names body only in the excerpt's CASE, which is there once, as decided; the index drives it, newest first, with the owner on nodes, the state, kind and parent as coalesce and CASE, ten tags and the cursor by num (B8, B11, H3)"
+  '(#t #f #t #t #t #t #t #t)
+  (attempt
+   (lambda ()
+     (let ((s (statement-of 'search-page)))
+       (list (contains? s excerpt-text)
+             (contains? (without s excerpt-text) "body")
+             (contains? s " FROM nodes_fts f CROSS JOIN nodes n WHERE nodes_fts MATCH ? AND n.num = f.rowid AND n.owner = ? AND n.state = ? AND n.state <> 'purged'")
+             (contains? s " AND n.kind = coalesce(?, n.kind)")
+             (contains? s " AND CASE ? WHEN 'any' THEN 1 WHEN 'top' THEN n.parent IS NULL ELSE n.parent = ? END")
+             (= 10 (let loop ((t s) (k 0))
+                     (if (contains? t "CASE WHEN ? IS NULL THEN 1 ELSE EXISTS (SELECT 1 FROM node_tags t WHERE t.owner = n.owner AND t.tag = ? AND t.node = n.id) END")
+                         (loop (without t "CASE WHEN ? IS NULL THEN 1 ELSE EXISTS (SELECT 1 FROM node_tags t WHERE t.owner = n.owner AND t.tag = ? AND t.node = n.id) END") (+ k 1))
+                         k)))
+             (contains? s " AND f.rowid < CASE WHEN ? IS NULL THEN 9223372036854775807 ELSE (SELECT a.num FROM nodes a WHERE a.owner = ? AND a.id = ?) END")
+             (contains? s " ORDER BY f.rowid DESC LIMIT ?"))))))
+
+(define search-plan-file (attempt (lambda () (fresh "plan-search.db"))))
+
+;; search-args : (U 'any #f Bytevector) (Listof (U String #f)) (U Bytevector #f) -> (Listof Any)
+;; search-page's arguments, in its statement's order, for a plan.
+(define (search-args parent tags after)
+  (append (list "owner : \"a1\" AND {title body tags props} : (\"w\")" acct-a "active" "note"
+                (cond ((eq? parent 'any) "any") ((not parent) "top") (else "of"))
+                (if (bytevector? parent) parent sql-null))
+          (apply append (map (lambda (t) (list (or t sql-null) (or t sql-null))) tags))
+          (list (or after sql-null) acct-a (or after sql-null) 51)))
+
+(for-each
+ (lambda (c)
+   (test-equal (string-append "plan: search-page, " (car c) ", drives from the index newest first with no temp b-tree: the node by its num, each tag by one search, the cursor's node by its id, the excerpt's body by the snapshots' key; no table scanned")
+     '(#t #t #f #f)
+     (attempt
+      (lambda ()
+        (let ((plan (apply plan-of search-plan-file (statement-of 'search-page) (cdr c))))
+          (list (and (pair? plan) (starts? (car plan) "SCAN f VIRTUAL TABLE INDEX "))
+                (matches? (searches plan)
+                          (append (list '("SEARCH a USING INDEX sqlite_autoindex_nodes_1 (id=?)")
+                                        '("SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"))
+                                  (map (lambda (k) (probe-any "t")) (iota* 1 10))
+                                  (list '("SEARCH r USING INDEX sqlite_autoindex_revisions_1 (node=? AND revision=?)")
+                                        '("SEARCH revisions USING INDEX sqlite_autoindex_revisions_1 (node=?)"))))
+                (exists table-scan? plan)
+                (exists (lambda (d) (contains? d "TEMP B-TREE")) plan)))))))
+ (list (cons "no filter" (search-args 'any (falses 10) #f))
+       (cons "ten tags, a parent, a cursor" (search-args A1 (map (lambda (k) (string-append "t" (number->string k))) (iota* 1 10)) A2))
+       (cons "the top level, one tag" (search-args #f (cons "t1" (falses 9)) #f))))
+
+(for-each
+ (lambda (c)
+   (test-equal (string-append "plan: " (symbol->string (car c)) " reads by keys alone; no table scanned")
+     '(#t #f)
+     (attempt
+      (lambda ()
+        (let ((plan (apply plan-of search-plan-file (statement-of (car c)) (cddr c))))
+          (list (matches? (searches plan) (cadr c))
+                (exists table-scan? plan)))))))
+ (let ((view (list (by-id-any "n") '("SEARCH r USING INDEX sqlite_autoindex_revisions_1 (node=? AND revision=?)")
+                   '("SEARCH revisions USING INDEX sqlite_autoindex_revisions_1 (node=?)")
+                   '("SEARCH t USING INDEX node_tags_node (owner=? AND node=?)"))))
+   (list
+    (cons 'forget-node (cons (cons (by-id-any "n") (cons '("SEARCH n USING INTEGER PRIMARY KEY (rowid=?)") (cdr view)))
+                             (list acct-a A1)))
+    (cons 'learn-node (cons (cons (by-id-any "n") (cons '("SEARCH n USING INTEGER PRIMARY KEY (rowid=?)") (cdr view)))
+                            (list acct-a A1)))
+    (cons 'forget-carriers (cons (append (list '("SEARCH t USING PRIMARY KEY (owner=? AND tag=? AND node<?)") (by-id-any "n")
+                                               '("SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"))
+                                         (cdr view))
+                                 (list acct-a "x" A1)))
+    (cons 'learn-changed (cons (append (list '("SEARCH c USING PRIMARY KEY (owner=? AND seq>?)") (by-id-any "n")
+                                             '("SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"))
+                                       (cdr view))
+                               (list acct-a 0))))))
+
+(test-equal "statements: retag-pick reads a body only for its length, octet_length (bytes, not characters), of the newest snapshot"
+  '(#t #f)
+  (attempt
+   (lambda ()
+     (let ((s (statement-of 'retag-pick))
+           (len "(SELECT octet_length(r.body) FROM revisions r WHERE r.node = n.id AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
+       (list (contains? s len) (contains? (without s len) "body"))))))
+
+(test-equal "search-page: more than ten tags is an assertion violation naming the count, before any statement runs; a tag on no node answers '() at once"
+  (list (list 'raised '(11)) '())
+  (attempt
+   (lambda ()
+     (with-store "fts-tags-cap.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx) (note! tx A1 acct-a '("a") 10)))
+         (list (raised-with (car (rolled-back w (lambda (tx) (search-page tx acct-a (mt acct-a '("b")) "active" #f 'any
+                                                                          (map (lambda (k) (string-append "t" (number->string k))) (iota* 1 11))
+                                                                          #f 10))
+                                              (lambda (tx) #f))))
+               (ok-of (r (lambda (tx) (search-page tx acct-a (mt acct-a '("b")) "active" #f 'any '("a" "nowhere") #f 10))))))))))
+
+;; The oracle (R7, H1, B5): (techo contact)'s contact-words, over the reader's
+;; value of each Contact text the props corpus stores, against what the
+;; store's SQL put in the column. The corpus is the model's, written by
+;; hand; contact-words is the tests' only copy of the rule in Scheme.
+(test-equal "words: for every Contact text the props corpus stores, the store's SQL gives exactly the words contact-words gives: twenty texts, fifteen with words (R7, H1, B5)"
+  (list '() #t #t)
+  (attempt
+   (lambda ()
+     (let ((taken (filter (lambda (e) (string? (entry-verdict e "contact"))) props-corpus)))
+       (with-store "words-corpus.db"
+         (lambda (w r p)
+           (w set-up!)
+           (w (lambda (tx)
+                (let loop ((es taken) (k 1))
+                  (unless (null? es)
+                    (insert-node! tx (nid k) acct-a "contact" "c" "" "a/a" (entry-verdict (car es) "contact") #f '() 10)
+                    (loop (cdr es) (+ k 1))))))
+           (let ((stored (ok-of (r (lambda (tx)
+                                     (let loop ((k 1) (es taken) (acc '()))
+                                       (if (null? es)
+                                           (reverse acc)
+                                           (loop (+ k 1) (cdr es) (cons (words-of tx (nid k)) acc)))))))))
+             (list (let loop ((es taken) (ws stored) (bad '()))
+                     (if (null? es)
+                         (reverse bad)
+                         (let ((want (contact-words (string->json (entry-verdict (car es) "contact")))))
+                           (loop (cdr es) (cdr ws)
+                                 (if (equal? want (car ws)) bad (cons (list (entry-name (car es)) (car ws) want) bad))))))
+                   (>= (length taken) 20)
+                   (>= (length (filter (lambda (s) (not (string=? s ""))) stored)) 15)))))))))
+
+(test-equal "every store this suite opened kept its search index whole to the end"
+  '()
+  (broken-indexes))
 
 (test-end "node-store")
 

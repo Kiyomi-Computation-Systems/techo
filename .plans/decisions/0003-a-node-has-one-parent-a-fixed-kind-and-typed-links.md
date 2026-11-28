@@ -156,8 +156,9 @@ Plan: [slice 7a](../2026-11-27-slice-7a-tags.md)
 Status: accepted (owner, 2026-11-28, as slice 7b's R5, R7 and H1)
 Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 
-1. **Two more statements name no owner:** the rebuild of the search index
-   and its integrity check. No client reaches either.
+1. **Three more statements name no owner:** the rebuild of the search
+   index, the count of its view's rows, and its integrity check. No client
+   reaches any.
 2. **A search names the owner twice:** inside the match, and on `nodes`.
 3. **Search shows a node by its own state.** A node in a trashed folder is
    found as active if it is active.

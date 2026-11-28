@@ -104,8 +104,8 @@ disagree, the record wins and this file gets fixed.
   (ADR-0003). The one exception is `node-in-use?`, which reads an id alone
   (ADR-0003, amended 2026-11-25), as `key-by-hash` is the one for keys. A test
   holds it over `node-store-statements`: every statement there names the owner,
-  but that one, the inserts, `SELECT changes()`, and `rebuild-index` and
-  `index-check`, which no client reaches (ADR-0003, amended 2026-11-28). The
+  but that one, the inserts, `SELECT changes()`, and `rebuild-index`,
+  `index-rows` and `index-check`, which no client reaches (ADR-0003, amended 2026-11-28). The
   test refuses ` OR ` in a statement, so a filter is a `coalesce` or a `CASE`.
 - **The node store's SQL is in `node-store-statements`,** and nowhere else: a
   test reads the source for a statement written in place (slice 4's closing
@@ -281,7 +281,8 @@ disagree, the record wins and this file gets fixed.
   node's `num`: owner in hex, title, newest body, tags, a Contact's words.
 - **The store keeps the index, by `forget` before a change and `learn` after
   it,** in the change's own transaction. No trigger. Every path through
-  `write-node!` runs both.
+  `write-node!` runs both: a refused write learns its unchanged row back
+  before it raises, so a raise caught inside a job leaves the index whole.
 - **`forget` must see the row as it was indexed.** A row written straight
   into a table, as a test's seed is, wants a rebuild before the first request.
 - **No character of `q` is SQLite's syntax:** each term is quoted, a quote in

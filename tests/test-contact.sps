@@ -24,7 +24,7 @@
 (import (rnrs)
         (rnrs mutable-pairs)
         (srfi :64)
-        (only (chezscheme) real-time bytes-allocated bytes-deallocated current-time time-second
+        (only (chezscheme) real-time bytes-allocated bytes-deallocated current-time time-second library-exports
               time-nanosecond)
         (only (jsonparse easy) string->json json->string)
         (techo-testing)
@@ -1471,6 +1471,40 @@
                     (r (parse-contact-props x))
                     (us (best-us (lambda () (parse-contact-props x)) 5)))
                (list r (if (< us 500) 'quick us))))))
+
+;; words : String -> String     contact-words of the props written as TEXT
+(define (words text) (attempt (lambda () (contact-words (j text)))))
+
+(test-equal "contact-words: none is the empty string" "" (words "{}"))
+(test-equal "contact-words: every string value, in document order, one space between"
+  "Ada Lovelace a@b"
+  (words "{'name':{'full':'Ada Lovelace'},'emails':{'e1':{'address':'a@b'}}}"))
+(test-equal "contact-words: no member name is a word" "x" (words "{'given':'x'}"))
+(test-equal "contact-words: kind, grammaticalGender, organizationId and countryCode skipped at the top and deep"
+  "keep one two"
+  (words "{'kind':'org','a':'keep','b':{'kind':'no','grammaticalGender':'no','c':'one','x':[{'organizationId':'o1','countryCode':'GB','d':'two'}]}}"))
+(test-equal "contact-words: a string in an array is a word, even under such a name"
+  "p q r"
+  (words "{'kind':['p','q'],'z':'r'}"))
+(test-equal "contact-words: a member named kind whose value is an object still gives its inner strings"
+  "in"
+  (words "{'kind':{'v':'in'}}"))
+(test-equal "contact-words: numbers, booleans and null are no words"
+  "s" (words "{'n':1,'t':true,'f':false,'z':null,'s':'s'}"))
+(test-equal "contact-words: the order is the order written"
+  "b a c" (words "{'z':'b','a':'a','m':'c'}"))
+(test-equal "contact-words: a lone array of strings"
+  "a b" (attempt (lambda () (contact-words (vector "a" "b")))))
+(test-equal "contact-words: an empty string is a word (joined, so a double space)"
+  "a  b" (words "{'x':'a','y':'','z':'b'}"))
+(test-equal "contact-words: a lone empty string is the empty string"
+  "" (words "{'x':''}"))
+
+(test-equal "names: exactly the pinned interface"
+  '(contact-words parse-contact-props)
+  (attempt (lambda ()
+             (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
+                        (library-exports '(techo contact))))))
 
 (test-end "contact")
 

@@ -468,6 +468,18 @@ can drop later.
    the straight-in seeds, S1 after each request that wrote.
 5. **The adversarial review** of the build.
 
+### The build (2026-11-28)
+
+- **Task 1** (Sonnet): `(techo search)` and `contact-words`. Readings taken:
+  `"a b"*` is refused (its prefix is `b`); a query over the cap is refused
+  for its length before a NUL is looked for; a phrase of only spaces is a
+  term.
+- **Task 2** (Opus): migration 8 and the store. Beyond the pinned interface:
+  a third exempt statement, `index-rows` (`changes()` after FTS5's rebuild
+  is 1, so `rebuild-index!` counts the view); a refused `write-node!` learns
+  its row back before it raises; `search-page` takes owner, match, state,
+  kind, parent, tags, after, n; `retag-pick` sorts at most the cap's rows.
+
 ### Records to amend
 
 Done 2026-11-28 (task 0): the constraints, the schema, and an amendment

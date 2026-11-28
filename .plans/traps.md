@@ -555,6 +555,10 @@ it.
   row's text: the index fails its integrity check (with `rank`) from then
   on, on 3.45.1 and 3.53.1
   (slice 7b's plan review; reproduced with `build/verify-7b/v.sps`).
+- **Seen too:** when the index holds no row at all, that forget itself
+  raises "database disk image is malformed"; with other rows there it is
+  silent until the check (task 2 of slice 7b,
+  `build/task2/7b/forget-unlearned.sps`, both versions).
 - **Rule:** after seeding tables by hand, rebuild the index before anything
   forgets.
 

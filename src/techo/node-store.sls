@@ -10,10 +10,12 @@
 ;;; tests/test-node-store.sps reads the list, and reads this file for SQL
 ;;; written anywhere else.
 ;;;
-;;; Every statement but `node-in-use?`'s, the INSERTs and `SELECT changes()`
-;;; names the owner in its WHERE (ADR-0003, H19): another account's node is
-;;; a node that is not there. A snapshot has no owner column; it is reached
-;;; through its node's owner, by a join.
+;;; Every statement but `node-in-use?`'s, the INSERTs, `SELECT changes()`
+;;; and the search index's rebuild, count and check names the owner in its
+;;; WHERE (ADR-0003, H19): another account's node is a node that is not
+;;; there. A snapshot has no owner column; it is reached through its node's
+;;; owner, by a join. No statement holds an OR: a filter is a coalesce or a
+;;; CASE.
 ;;;
 ;;; A link (slice 5b) is a row of `links`: owner, source, type, target, created.
 ;;; It bumps no node's revision and writes no snapshot; it writes a change row
@@ -36,15 +38,30 @@
 ;;; as a JSON array, written by `insert-snapshot` from the rows in the same
 ;;; statement, after they are written: so a snapshot and the rows agree by
 ;;; construction (L3). A rename or removal of a tag is a step (`rename-tag!`,
-;;; `remove-tag!`): at most CAP nodes, each bumped, a change row `tags` each,
-;;; no snapshot. Every statement on `node_tags` names the owner; none is
-;;; `INSERT OR IGNORE` (traps.md). This library does not import (techo
-;;; tags): it stores and reads what it is handed, and a restore's tags are
-;;; read from the snapshot's JSON text by SQLite's json_each.
+;;; `remove-tag!`): at most CAP nodes, and past the first only while their
+;;; newest bodies come to at most BUDGET bytes, each bumped, a change row
+;;; `tags` each, no snapshot. Every statement on `node_tags` names the
+;;; owner; none is `INSERT OR IGNORE` (traps.md). This library does not
+;;; import (techo tags): it stores and reads what it is handed, and a
+;;; restore's tags are read from the snapshot's JSON text by SQLite's
+;;; json_each.
 ;;;
-;;; No condition raised here carries a title, a body or a tag: a job's raise
-;;; is logged whole. A refused write holds the node id and the expected
-;;; revision, nothing else; a refused step, two counts.
+;;; The search index (slice 7b) is `nodes_fts`, FTS5 over the view
+;;; `nodes_text`, its rowid a node's `num`. No trigger keeps it: each write
+;;; that changes a node's title, body, tags or words has the index forget
+;;; the node's row of the view before the change and learn it after, in
+;;; the same transaction (`write-node!` on every path, a create's learn, a
+;;; purge's forget, a step's forget and learn over its nodes). A change of
+;;; state, a move and a link change no word and touch no index. A
+;;; Contact's words are `nodes.words`, which the statements that write
+;;; props compute by migration 8's own expression. `search-page` reads a
+;;; body only for its excerpt. A row written straight into the tables, as
+;;; a test's seed is, wants `rebuild-index!` before anything forgets it.
+;;;
+;;; No condition raised here carries a title, a body, props, a tag or a
+;;; search's match text: a job's raise is logged whole. A refused write
+;;; holds the node id and the expected revision, nothing else; a refused
+;;; step, two counts.
 ;;;
 ;;; Rows.
 ;;;   Node = (id owner author kind title body content-type props revision
@@ -69,6 +86,7 @@
           link-of insert-link! delete-link! links-page
           tags-of tag-count-capped tags-page rename-tag! remove-tag! retag-store-states
           rarest-first tag-counts tagged-query
+          search-page rebuild-index! index-intact?
           node-store-statements
           node? node-id node-owner node-author node-kind node-title node-body
           node-content-type node-props node-revision node-created node-updated
@@ -78,7 +96,8 @@
           snapshot-created snapshot-tags)
   (import (rnrs)
           (only (chez-sqlite3) sql-null sql-null?)
-          (only (techo doorway) tx-execute! tx-query tx-query-row))
+          (only (techo doorway) tx-execute! tx-query tx-query-row)
+          (only (techo search) excerpt-read-cap excerpt-tokens excerpt-cap))
 
   ;;; Rows
 
@@ -216,6 +235,41 @@
                          (if (eq? mode 'top) " AND n.parent IS NULL" "")
                          " ORDER BY t.node LIMIT ?"))))
 
+  ;; contact-words-of : String -> String
+  ;; A Contact's searchable words, as an SQL expression over PROPS (an SQL
+  ;; expression of the props' JSON text): migration 8's own, every string
+  ;; in document order, joined by spaces, but the values of the members
+  ;; that are JSContact's own words (H1). json_tree runs here, in the
+  ;; statement that writes the props, never in the index's view
+  ;; (traps.md). Computed by SQLite, so a job parses no props (B5).
+  (define (contact-words-of props)
+    (string-append "coalesce((SELECT group_concat(value, ' ') FROM json_tree(" props ")"
+                   " WHERE type = 'text' AND coalesce(key, '') NOT IN"
+                   " ('kind', 'grammaticalGender', 'organizationId', 'countryCode')), '')"))
+
+  ;; newest-length : String
+  ;; The bytes of node n's newest body, as an SQL expression: octet_length
+  ;; (SQLite 3.43 and later) answers from the record, reading no text.
+  (define newest-length
+    (string-append "(SELECT octet_length(r.body) FROM revisions r WHERE r.node = n.id"
+                   " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
+
+  ;; excerpt : String
+  ;; A search's excerpt of node n's newest body: FTS5's snippet of the body
+  ;; column (2), no marks, 24 tokens, cut to 240 characters; NULL when the
+  ;; body is over 65,536 bytes (slice 7b's R1 and H3).
+  (define excerpt
+    (string-append "CASE WHEN " newest-length " <= " (number->string excerpt-read-cap)
+                   " THEN substr(snippet(nodes_fts, 2, '', '', '\x2026;', "
+                   (number->string excerpt-tokens) "), 1, " (number->string excerpt-cap) ") END"))
+
+  ;; search-tag : String
+  ;; One of a search's ten places for a tag: it passes when its tag is
+  ;; NULL, else when node n carries the tag, by one search of the key.
+  (define search-tag
+    (string-append " AND CASE WHEN ? IS NULL THEN 1 ELSE EXISTS (SELECT 1 FROM node_tags t"
+                   " WHERE t.owner = n.owner AND t.tag = ? AND t.node = n.id) END"))
+
   ;; snapshot-small : String
   ;; The columns of a Snapshot's row in `revisions` but the body, in the
   ;; order row->snapshot reads them.
@@ -305,10 +359,13 @@
                           " AND n.state <> 'purged'"
                           " ORDER BY r.revision DESC LIMIT ?"))
      (cons 'rows-changed "SELECT changes()")
+     ;; A node's words (slice 7b): a Contact's by migration 8's own
+     ;; expression over the props written, '' for any other kind (B5).
      (cons 'insert-node
            (string-append "INSERT INTO nodes(id, owner, author, kind, title,"
-                          " content_type, props, revision, created, updated, parent)"
-                          " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)"))
+                          " content_type, props, revision, created, updated, parent, words)"
+                          " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?,"
+                          " CASE WHEN ? = 'contact' THEN " (contact-words-of "?") " ELSE '' END)"))
      ;; A snapshot's tags are read from the node's rows, in order, in this
      ;; same statement, which runs after the rows are written.
      (cons 'insert-snapshot
@@ -323,6 +380,7 @@
                           " FROM changes WHERE owner = ?"))
      (cons 'write-node
            (string-append "UPDATE nodes SET title = ?, content_type = ?, props = ?,"
+                          " words = CASE WHEN kind = 'contact' THEN " (contact-words-of "?") " ELSE '' END,"
                           " revision = ?, updated = ?"
                           " WHERE owner = ? AND id = ? AND revision = ?"
                           " AND state IN ('active','archived')"))
@@ -338,7 +396,7 @@
            (string-append "DELETE FROM revisions AS r WHERE r.node = ? AND EXISTS"
                           " (SELECT 1 FROM nodes n WHERE n.id = r.node AND n.owner = ?)"))
      (cons 'purge-node
-           (string-append "UPDATE nodes SET title = '', props = '{}',"
+           (string-append "UPDATE nodes SET title = '', props = '{}', words = '',"
                           " content_type = 'application/octet-stream', state = 'purged',"
                           " parent = NULL, revision = ?, updated = ?"
                           " WHERE owner = ? AND id = ? AND revision = ? AND state = 'trashed'"))
@@ -408,10 +466,30 @@
                           " WHERE owner = ? AND tag = page.tag LIMIT ?))"
                           " FROM page WHERE page.tag IS NOT NULL ORDER BY page.tag"))
      ;; A step of a rename or removal, in the order it runs (the review's).
-     ;; The cap-th carrier by id, by OFFSET: the step takes the carriers up
-     ;; to it.
+     ;; The owner's last change number, read first: the step's own change
+     ;; rows are the ones above it.
+     (cons 'retag-seq "SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?")
+     ;; The last carrier the step takes, and how many it takes (slice 7b's
+     ;; R2): the first CAP carriers by id, each with its newest body's
+     ;; length in bytes, summed in id order; the first always, each later
+     ;; one while the sum is at most the budget. A sum only grows, so the
+     ;; carriers taken are the first K. No row: no carrier. The sort is of
+     ;; at most CAP rows.
      (cons 'retag-pick
-           "SELECT node FROM node_tags WHERE owner = ? AND tag = ? ORDER BY node LIMIT 1 OFFSET ?")
+           (string-append "SELECT node, k FROM (SELECT c.node AS node, row_number() OVER w AS k,"
+                          " sum(coalesce(" newest-length ", 0)) OVER w AS bytes"
+                          " FROM (SELECT node FROM node_tags WHERE owner = ? AND tag = ? ORDER BY node LIMIT ?) c"
+                          " CROSS JOIN nodes n WHERE n.owner = ? AND n.id = c.node"
+                          " WINDOW w AS (ORDER BY c.node ROWS UNBOUNDED PRECEDING))"
+                          " WHERE CASE WHEN k = 1 THEN 1 ELSE bytes <= ? END ORDER BY node DESC LIMIT 1"))
+     ;; The carriers the step took, forgotten by the index as it indexed
+     ;; them, before any change (B7).
+     (cons 'forget-carriers
+           (string-append "INSERT INTO nodes_fts(nodes_fts, rowid, owner, title, body, tags, props)"
+                          " SELECT 'delete', v.num, v.owner, v.title, v.body, v.tags, v.props"
+                          " FROM node_tags t CROSS JOIN nodes n CROSS JOIN nodes_text v"
+                          " WHERE t.owner = ? AND t.tag = ? AND t.node <= ?"
+                          " AND n.owner = t.owner AND n.id = t.node AND v.num = n.num"))
      ;; A rename: the new tag on each carrier that lacks it. A plain INSERT
      ;; of the rows not there, never OR IGNORE (traps.md).
      (cons 'retag-add
@@ -433,6 +511,13 @@
                           " WHERE t.owner = ? AND t.tag = ? AND t.node <= ?"
                           " AND n.id = t.node AND n.owner = ?"))
      (cons 'retag-delete "DELETE FROM node_tags WHERE owner = ? AND tag = ? AND node <= ?")
+     ;; The step's nodes learned again, found by its own change rows: those
+     ;; above the number retag-seq read (B7). No id or num enters the job.
+     (cons 'learn-changed
+           (string-append "INSERT INTO nodes_fts(rowid, owner, title, body, tags, props)"
+                          " SELECT v.num, v.owner, v.title, v.body, v.tags, v.props"
+                          " FROM changes c CROSS JOIN nodes n CROSS JOIN nodes_text v"
+                          " WHERE c.owner = ? AND c.seq > ? AND n.owner = c.owner AND n.id = c.node AND v.num = n.num"))
      (cons 'retag-left "SELECT count(*) FROM node_tags WHERE owner = ? AND tag = ?")
      ;; The filter: one statement for each number of tags, by parent.
      (cons 'nodes-tagged-1 (tagged-page-sql 1 'any))
@@ -464,7 +549,43 @@
      (cons 'nodes-tagged-of-7 (tagged-page-sql 7 'of))
      (cons 'nodes-tagged-of-8 (tagged-page-sql 8 'of))
      (cons 'nodes-tagged-of-9 (tagged-page-sql 9 'of))
-     (cons 'nodes-tagged-of-10 (tagged-page-sql 10 'of))))
+     (cons 'nodes-tagged-of-10 (tagged-page-sql 10 'of))
+     ;; The search index (slice 7b). Forget and learn read the node's row
+     ;; of the view as it now is: forget before a change, learn after it,
+     ;; in the change's own transaction. No trigger (ADR-0005, amended).
+     (cons 'forget-node
+           (string-append "INSERT INTO nodes_fts(nodes_fts, rowid, owner, title, body, tags, props)"
+                          " SELECT 'delete', v.num, v.owner, v.title, v.body, v.tags, v.props"
+                          " FROM nodes n CROSS JOIN nodes_text v WHERE n.owner = ? AND n.id = ? AND v.num = n.num"))
+     (cons 'learn-node
+           (string-append "INSERT INTO nodes_fts(rowid, owner, title, body, tags, props)"
+                          " SELECT v.num, v.owner, v.title, v.body, v.tags, v.props"
+                          " FROM nodes n CROSS JOIN nodes_text v WHERE n.owner = ? AND n.id = ? AND v.num = n.num"))
+     ;; A search: one statement. The index drives, newest made first, its
+     ;; own order (CROSS JOIN keeps it first; FTS5 takes the ORDER BY, so
+     ;; there is no sort); the node by its num, the owner again on nodes.
+     ;; No OR: the kind by coalesce, the parent by a CASE on any, top or
+     ;; of, ten places for tags (filter-tag-cap), each a CASE that passes
+     ;; on NULL. The cursor is the num of AFTER's row, a purged one too; an
+     ;; id that is no node of the owner gives NULL, and so no row (B11).
+     ;; The body is read only for the excerpt, and only when the newest is
+     ;; at most 64 KiB (H3).
+     (cons 'search-page
+           (string-append "SELECT " node-small ", " excerpt
+                          " FROM nodes_fts f CROSS JOIN nodes n"
+                          " WHERE nodes_fts MATCH ? AND n.num = f.rowid AND n.owner = ? AND n.state = ? AND n.state <> 'purged'"
+                          " AND n.kind = coalesce(?, n.kind)"
+                          " AND CASE ? WHEN 'any' THEN 1 WHEN 'top' THEN n.parent IS NULL ELSE n.parent = ? END"
+                          (apply string-append (vector->list (make-vector 10 search-tag)))
+                          " AND f.rowid < CASE WHEN ? IS NULL THEN 9223372036854775807"
+                          " ELSE (SELECT a.num FROM nodes a WHERE a.owner = ? AND a.id = ?) END"
+                          " ORDER BY f.rowid DESC LIMIT ?"))
+     ;; The index's own two, which the `search rebuild` command and the
+     ;; tests run and no client reaches, and the count of the view's rows.
+     ;; The check is a write: with rank 1 it reads the content too (B2).
+     (cons 'rebuild-index "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')")
+     (cons 'index-rows "SELECT count(*) FROM nodes_text")
+     (cons 'index-check "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")))
 
   ;; statement : Symbol -> String
   ;; NAME's text in node-store-statements. An assertion violation, its
@@ -783,18 +904,30 @@
   (define (insert-change! tx owner id revision op now)
     (tx-execute! tx (statement 'insert-change) owner id revision op now owner))
 
+  ;; forget! : Tx Bytevector Bytevector -> Void
+  ;; learn! : Tx Bytevector Bytevector -> Void
+  ;; owner id: the index forgets the node's row of the view as it now is,
+  ;; or learns it. A node with no snapshot, or another account's, has no
+  ;; row: nothing happens. Forget runs before a change, with the row as it
+  ;; was indexed; learn after it.
+  (define (forget! tx owner id) (tx-execute! tx (statement 'forget-node) owner id))
+  (define (learn! tx owner id) (tx-execute! tx (statement 'learn-node) owner id))
+
   ;; insert-node! : Tx Bytevector Bytevector String String String String
   ;;                String (U Bytevector #f) (Listof String) Natural -> Node
   ;; id owner kind title body content-type props parent tags now. Revision 1,
   ;; author the owner: the node's row, then its tags' rows, then its snapshot
   ;; (the foreign keys' order; the snapshot reads the rows), then a change
-  ;; row with op "create". The Node is built from the arguments, its tags
-  ;; sorted; the body is not read back.
+  ;; row with op "create". The row's words are a Contact's, '' for any
+  ;; other kind, worked out by SQLite from PROPS. The index learns the node
+  ;; once its snapshot is written. The Node is built from the arguments,
+  ;; its tags sorted; the body is not read back.
   (define (insert-node! tx id owner kind title body content-type props parent tags now)
     (tx-execute! tx (statement 'insert-node)
-                 id owner owner kind title content-type props now now (or parent sql-null))
+                 id owner owner kind title content-type props now now (or parent sql-null) kind props)
     (insert-tags! tx owner id tags)
     (insert-snapshot! tx owner id 1 owner title body content-type props now)
+    (learn! tx owner id)
     (insert-change! tx owner id 1 "create" now)
     (make-node id owner owner kind title body content-type props 1 now now "active" parent
                (list-sort string<? tags)))
@@ -823,14 +956,24 @@
   ;; EXPECTED only. Then the tags, by set-tags!: 'keep leaves the rows, a
   ;; list replaces them, a String (a restored snapshot's tags as stored)
   ;; replaces them with its elements. Then the snapshot, whose tags are the
-  ;; rows, then a change row with OP. The Node is the row as it now is, the
-  ;; state the stored one, with the body given and the rows' tags.
+  ;; rows, then a change row with OP. The words are worked out again from
+  ;; PROPS for a Contact. The index forgets the node first, as it was, and
+  ;; learns it after the snapshot: on every path, a replace, a restore and
+  ;; a Task's command alike (B6). A refused write learns the row it left
+  ;; unchanged back before it raises, so the index is whole even where a
+  ;; raise is caught inside the job (traps.md). The Node is the row as it
+  ;; now is, the state the stored one, with the body given and the rows'
+  ;; tags.
   (define (write-node! tx id owner expected title body content-type props tags op now)
+    (forget! tx owner id)
     (tx-execute! tx (statement 'write-node)
-                 title content-type props (+ expected 1) now owner id expected)
-    (unless (= (changes tx) 1) (refuse-write 'write-node! id expected))
+                 title content-type props props (+ expected 1) now owner id expected)
+    (unless (= (changes tx) 1)
+      (learn! tx owner id)
+      (refuse-write 'write-node! id expected))
     (set-tags! tx owner id tags 'write-node!)
     (insert-snapshot! tx owner id (+ expected 1) owner title body content-type props now)
+    (learn! tx owner id)
     (insert-change! tx owner id (+ expected 1) op now)
     (stored-node tx owner id body))
 
@@ -893,8 +1036,10 @@
     (insert-change! tx owner source revision "unlink" now))
 
   ;; purge-node! : Tx Bytevector Bytevector Natural Natural -> Void
-  ;; id owner expected now. Deletes the node's snapshots, empties the row
-  ;; (title '', props '{}', content type application/octet-stream, parent
+  ;; id owner expected now. The index forgets the node first, while its
+  ;; snapshots are there to say what it held. Deletes the node's
+  ;; snapshots, empties the row (title '', props '{}', words '' (B4),
+  ;; content type application/octet-stream, parent
   ;; NULL, state purged, revision + 1, updated = now) only WHERE owner, id and revision
   ;; match and the state is trashed, and raises as write-node! does when no
   ;; row changed: the job then rolls back, and the snapshots return. Then a
@@ -904,6 +1049,7 @@
   ;; before it, `changes()` would count the deletes and not the UPDATE. No
   ;; change rows for them: the purge's own row is the tombstone.
   (define (purge-node! tx id owner expected now)
+    (forget! tx owner id)
     (tx-execute! tx (statement 'purge-snapshots) id owner)
     (tx-execute! tx (statement 'purge-node)
                  (+ expected 1) now owner id expected)
@@ -913,30 +1059,34 @@
     (tx-execute! tx (statement 'delete-tags) owner id)
     (insert-change! tx owner id (+ expected 1) "purge" now))
 
-  ;; last-id : Bytevector     sixteen bytes of 255: above every id
-  (define last-id (make-bytevector 16 255))
-
-  ;; retag! : Symbol Tx Bytevector String (U String #f) Natural Natural
+  ;; retag! : Symbol Tx Bytevector String (U String #f) Natural Natural Natural
   ;;          -> (Pair Natural Natural)
-  ;; who owner from to cap now: one step of a rename (TO a tag) or a removal
-  ;; (TO #f), the statements in the review's order. The carriers of FROM up
-  ;; to the CAP-th by id (all of them when fewer: counted, up to CAP); for a
-  ;; rename, TO added where it is not; each of them bumped, revision + 1 and
-  ;; updated = now, in any live state, and the count bumped checked against
-  ;; the count picked (an assertion violation naming WHO and the two counts,
+  ;; who owner from to cap budget now: one step of a rename (TO a tag) or a
+  ;; removal (TO #f), the statements in the review's order. The owner's
+  ;; last change number is read first. The carriers of FROM taken, by
+  ;; retag-pick: by id, the first always, then each while the sum of their
+  ;; newest bodies' bytes is at most BUDGET, never more than CAP. The index
+  ;; forgets them as they are, before any change (B7). For a rename, TO
+  ;; added where it is not; each of them bumped, revision + 1 and updated
+  ;; = now, in any live state, and the count bumped checked against the
+  ;; count taken (an assertion violation naming WHO and the two counts,
   ;; never a tag); one change row each, op "tags", at its new revision,
   ;; numbered in id order from the owner's next seq; their rows of FROM
-  ;; deleted; and the count of FROM's rows left. No snapshot. Answers
-  ;; (touched . left). No carrier: (0 . 0), and nothing written.
-  (define (retag! who tx owner from to cap now)
+  ;; deleted; the index learns them again by those change rows; and the
+  ;; count of FROM's rows left. No snapshot. Answers (touched . left). No
+  ;; carrier: (0 . 0), and nothing written. A cap that is no positive
+  ;; integer, or a budget that is no natural number, raises naming it.
+  (define (retag! who tx owner from to cap budget now)
     (unless (and (integer? cap) (exact? cap) (> cap 0))
       (assertion-violation who "a step's cap is a positive integer" cap))
-    (let* ((cap-th (tx-query-row tx (statement 'retag-pick) owner from (- cap 1)))
-           (upto (if cap-th (vector-ref cap-th 0) last-id))
-           (picked (if cap-th cap (tag-count-capped tx owner from cap))))
-      (if (= picked 0)
+    (unless (and (integer? budget) (exact? budget) (>= budget 0))
+      (assertion-violation who "a step's budget is a natural number" budget))
+    (let* ((seq (vector-ref (tx-query-row tx (statement 'retag-seq) owner) 0))
+           (last (tx-query-row tx (statement 'retag-pick) owner from cap owner budget)))
+      (if (not last)
           (cons 0 0)
-          (begin
+          (let ((upto (vector-ref last 0)) (picked (vector-ref last 1)))
+            (tx-execute! tx (statement 'forget-carriers) owner from upto)
             (when to
               (tx-execute! tx (statement 'retag-add) owner to owner from upto owner to))
             (tx-execute! tx (statement 'retag-bump) now owner owner from upto)
@@ -946,22 +1096,81 @@
                                      picked bumped)))
             (tx-execute! tx (statement 'retag-changes) owner owner now owner from upto owner)
             (tx-execute! tx (statement 'retag-delete) owner from upto)
+            (tx-execute! tx (statement 'learn-changed) owner seq)
             (cons picked
                   (vector-ref (tx-query-row tx (statement 'retag-left) owner from) 0))))))
 
-  ;; rename-tag! : Tx Bytevector String String Natural Natural -> (Pair Natural Natural)
-  ;; owner from to cap now -> (touched . left): one step of renaming FROM to
-  ;; TO on the owner's nodes, by retag!. A node that has both keeps one TO,
-  ;; and is bumped once. FROM equal to TO is an assertion violation that
-  ;; names neither (the routes refuse it first).
-  (define (rename-tag! tx owner from to cap now)
+  ;; rename-tag! : Tx Bytevector String String Natural Natural Natural -> (Pair Natural Natural)
+  ;; owner from to cap budget now -> (touched . left): one step of renaming
+  ;; FROM to TO on the owner's nodes, by retag!: at most CAP nodes, and
+  ;; past the first only while their newest bodies come to at most BUDGET
+  ;; bytes. A node that has both keeps one TO, and is bumped once. FROM
+  ;; equal to TO is an assertion violation that names neither (the routes
+  ;; refuse it first).
+  (define (rename-tag! tx owner from to cap budget now)
     (when (string=? from to)
       (assertion-violation 'rename-tag! "a rename's two tags are one"))
-    (retag! 'rename-tag! tx owner from to cap now))
+    (retag! 'rename-tag! tx owner from to cap budget now))
 
-  ;; remove-tag! : Tx Bytevector String Natural Natural -> (Pair Natural Natural)
-  ;; owner tag cap now -> (touched . left): one step of taking TAG off the
-  ;; owner's nodes, by retag!.
-  (define (remove-tag! tx owner tag cap now)
-    (retag! 'remove-tag! tx owner tag #f cap now))
+  ;; remove-tag! : Tx Bytevector String Natural Natural Natural -> (Pair Natural Natural)
+  ;; owner tag cap budget now -> (touched . left): one step of taking TAG
+  ;; off the owner's nodes, by retag!, as rename-tag! bounds it.
+  (define (remove-tag! tx owner tag cap budget now)
+    (retag! 'remove-tag! tx owner tag #f cap budget now))
+
+  ;;; Search (slice 7b)
+
+  ;; search-page : Tx Bytevector String String (U String #f) (U 'any #f Bytevector)
+  ;;               (Listof String) (U Bytevector #f) Natural
+  ;;               -> (Listof (Pair Node (U String #f)))
+  ;; owner match state kind parent tags after n -> up to N of the owner's
+  ;; nodes that MATCH finds, newest made first (the index's order), each
+  ;; with its excerpt. MATCH is the text FTS5 is handed, (techo search)'s
+  ;; match-text: it names the owner's hex itself, and the statement names
+  ;; the owner again on nodes. STATE as nodes-page's (never "purged");
+  ;; KIND one kind, or #f for any; PARENT as nodes-page's; TAGS 0 to 10,
+  ;; every one carried, bound rarest first, and '() with no search when one
+  ;; is on no node; AFTER the id of the last node of the page before: the
+  ;; page starts below its row, a purged one too, and an id that is no node
+  ;; of the owner gives '(). Each Node has body #f and its tags; the
+  ;; excerpt is a String, or #f for a newest body over 65,536 bytes. More
+  ;; than 10 tags is an assertion violation naming the count alone, before
+  ;; any statement runs.
+  (define (search-page tx owner match state kind parent tags after n)
+    (let ((k (length tags)))
+      (unless (<= k filter-tag-cap)
+        (assertion-violation 'search-page "a search takes at most 10 tags" k))
+      (let ((bound (if (null? tags)
+                       '()
+                       (let ((counted (tag-counts tx owner tags)))
+                         (and counted (rarest-first counted))))))
+        (if (not bound)
+            '()
+            (map (lambda (r) (cons (row->node tx r #f) (col (vector-ref r 12))))
+                 (apply tx-query tx (statement 'search-page)
+                        (append (list match owner state (or kind sql-null)
+                                      (cond ((eq? parent 'any) "any") ((not parent) "top") (else "of"))
+                                      (if (bytevector? parent) parent sql-null))
+                                (let pad ((ts bound) (i 0) (acc '()))
+                                  (cond ((= i filter-tag-cap) (reverse acc))
+                                        ((null? ts) (pad ts (+ i 1) (cons sql-null (cons sql-null acc))))
+                                        (else (pad (cdr ts) (+ i 1) (cons (car ts) (cons (car ts) acc))))))
+                                (list (or after sql-null) owner (or after sql-null) n))))))))
+
+  ;; rebuild-index! : Tx -> Natural
+  ;; Builds the search index again from its view, in the job's one
+  ;; transaction, and answers the view's rows: every node with a snapshot.
+  ;; What `techo search rebuild` runs, and what a test runs after writing
+  ;; rows straight into the tables (B3).
+  (define (rebuild-index! tx)
+    (tx-execute! tx (statement 'rebuild-index))
+    (vector-ref (tx-query-row tx (statement 'index-rows)) 0))
+
+  ;; index-intact? : Tx -> Boolean
+  ;; #t when the index is exactly its view, else it raises SQLite's error:
+  ;; FTS5's integrity check with rank 1, which reads the content too (B2).
+  ;; It is an INSERT, so it runs in a write job.
+  (define (index-intact? tx)
+    (tx-execute! tx (statement 'index-check))
+    #t)
 )

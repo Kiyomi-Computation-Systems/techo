@@ -269,12 +269,15 @@
   (make-file! p '("PRAGMA application_id = 42" "CREATE TABLE t (x)" "INSERT INTO t VALUES (1)")))
 
 ;; The shipped schema, as the file's facts count it: accounts, api_keys, the
-;; index, and the automatic indexes of the primary and unique keys, and migration 5's index.
+;; index, and the automatic indexes of the primary and unique keys, and migration 5's index;
+;; migration 8 adds six: the view, the index and its four tables.
 (define shipped-latest (latest-version migrations))
-(define shipped-objects 19)
+(define shipped-objects 25)
 ;; A version no shipped migration reaches: what "a file from a newer Techo" holds.
 (define ahead-version (+ shipped-latest 1))
-(define shipped-tables '("accounts" "api_keys" "changes" "links" "node_tags" "nodes" "revisions"))
+(define shipped-tables '("accounts" "api_keys" "changes" "links" "node_tags" "nodes"
+                         "nodes_fts" "nodes_fts_config" "nodes_fts_data" "nodes_fts_docsize" "nodes_fts_idx"
+                         "revisions"))
 
 ;; applied-lines : (Listof Natural) -> (Listof String)
 ;; The lines `techo migrate` prints for the versions it applied.
