@@ -1,0 +1,61 @@
+#!r6rs
+;; Spike 7c: how soon does interrupt-database! stop a slow read, and is the
+;; connection usable afterwards?   intr.sps P50-DB SCRATCH-DB
+(import (rnrs) (only (chezscheme) real-time fork-thread sleep make-time unbox format)
+        (rv) (chez-sqlite3) (techo db) (techo node-store) (techo search))
+(define p (cadr (command-line)))
+(define scratch (caddr (command-line)))
+(define A (make-id 1 0))
+(define (nap ms) (sleep (make-time 'time-duration (* ms 1000000) 0)))
+
+;; watched : Database Natural (-> Any) -> (List outcome total-ms ms-after-first-interrupt)
+(define (watched db delay thunk)
+  (let ((done #f) (first #f) (t0 (real-time)))
+    (fork-thread
+     (lambda ()
+       (nap delay)
+       (let loop ()
+         (unless done
+           (unless first (set! first (real-time)))
+           (interrupt-database! db)
+           (nap 2)
+           (loop)))))
+    (let* ((out (guard (e ((sqlite-interrupt? e) 'interrupted)
+                          (#t (list 'raised (call-with-string-output-port
+                                             (lambda (o) (display (condition-message e) o))))))
+                  (thunk) 'returned))
+           (t1 (real-time)))
+      (set! done #t)
+      (nap 10)
+      (list out (- t1 t0) (if first (- t1 first) 'never)))))
+
+(define r (open-r p))
+(show "sqlite " (R r sqlite-ver))
+(define (search q state)
+  (lambda ()
+    (R r (lambda (tx) (search-page tx A (match-text (hex A) (parse-query q)) state #f 'any '() #f 101)))))
+(define phr10 "\"baaa baab\" \"baaa  baab\" \"baaa   baab\" \"baab baaa\" \"baab  baaa\" \"baaa baac\" \"baac baaa\" \"baab baac\"")
+(define (case! label thunk delay)
+  (let ((plain (ms (thunk))))
+    (show label ": alone " (car plain) " ms")
+    (do ((i 0 (+ i 1))) ((= i 3))
+      (show "   interrupt at " delay " ms -> " (watched (unbox r) delay thunk)))
+    (show "   next read on the same connection: "
+          (guard (e (#t 'RAISED)) (R r sqlite-ver)) ", in-transaction? " (in-transaction? (unbox r)))))
+(case! "ba* trashed" (search "ba*" "trashed") 50)
+(case! "eight phrases trashed" (search phr10 "trashed") 50)
+(case! "baaa trashed" (search "baaa" "trashed") 50)
+
+;; snippet on one row: 32,700 tokens of "a"
+(clean! scratch)
+(define db (open-database scratch))
+(execute! db "CREATE VIRTUAL TABLE f USING fts5(body)")
+(execute! db "INSERT INTO f VALUES (?)" (rep "a" 32700))
+(define (snip) (query db "SELECT snippet(f, 0, '', '', '…', 24) FROM f WHERE f MATCH 'a'"))
+(show "snippet, one row of 65,400 bytes: alone " (car (ms (snip))) " ms")
+(do ((i 0 (+ i 1))) ((= i 3))
+  (show "   interrupt at 50 ms -> " (watched db 50 snip)))
+(show "   next read: " (guard (e (#t 'RAISED)) (query-row db "SELECT 1")))
+(define cte "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 1000000000) SELECT count(*) FROM c")
+(show "baseline recursive CTE, interrupt at 50 ms -> " (watched db 50 (lambda () (query db cte))))
+(close-database! db)

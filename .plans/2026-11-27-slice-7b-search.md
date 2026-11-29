@@ -4,7 +4,7 @@ Date: 2026-11-27
 Status: built and reviewed; E1 and E2 (the build review's) decided 2026-11-28 and replace R1's and H3's excerpt. Earlier: the owner decided Q1 to Q7 on 2026-11-27 (below). Planned 2026-11-28
 (from "The second probe" on); the owner decided R1 to R8 on 2026-11-28, each
 as recommended. Reviewed 2026-11-28 (the last section): where it and the
-text above disagree, the review wins. The owner decided H1 to H6 on 2026-11-28 and left R2 as it was. Not built. It follows [7a](2026-11-27-slice-7a-tags.md), merged as #23.
+text above disagree, the review wins. The owner decided H1 to H6 on 2026-11-28 and left R2 as it was. It follows [7a](2026-11-27-slice-7a-tags.md), merged as #23.
 Records: ADR-0004 (the index points at `nodes.num`), ADR-0005 (search indexes
 the raw text), ADR-0008 and the
 [loop-stall report](research/2026-11-22-loop-stall.md), ADR-0012.
