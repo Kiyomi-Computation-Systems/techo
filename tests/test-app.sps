@@ -14,7 +14,12 @@
 ;;;                     format (P4), and the log line with the status the
 ;;;                     client got, which pins the order
 ;;;   imports           only techo.sps and serve.sls name db-read or db-write;
-;;;                     (techo store) takes three names from the doorway (P5)
+;;;                     (techo store) takes three names from the doorway (P5);
+;;;                     only the doorway names interrupt-database! or a read
+;;;                     cell's procedures (slice 7c)
+;;;   a key check cut   a write's key-check read on a real doorway, stopped by
+;;;                     its deadline or its client's close: nothing written,
+;;;                     the reader free at once (slice 7c)
 ;;;
 ;;; Bodies are parsed with jsonparse and the values compared, never the
 ;;; strings. Everything that can raise is computed under `attempt`, and a
@@ -29,7 +34,10 @@
         (circuit http-server)
         (http-server testing)
         (jsonparse easy)
-        (only (chezscheme) directory-list port-closed?)
+        (only (chezscheme) directory-list port-closed? real-time sleep make-time
+                           make-mutex with-mutex make-condition condition-wait
+                           condition-broadcast)
+        (only (techo migrations) migrations)
         (http-support)
         (techo errors)
         (only (techo keys) key-secret id->string)
@@ -606,6 +614,33 @@
                          (or (mentions? ds 'db-read) (mentions? ds 'db-write))))
                      sources))))
 
+;; Only the doorway interrupts a read, and only it steps a read's cell, so
+;; only it can cancel one (slice 7c; the constraints' "Only a read is
+;; interrupted"). serve.sls and techo.sps import the whole doorway, so the
+;; cell's names are visible there; neither names one.
+(define cell-names '(make-db-cell db-cell-step! db-cell-view))
+
+(test-equal "imports: no source but the doorway names interrupt-database!, so no other library interrupts a connection"
+  '("src/techo/doorway.sls")
+  (attempt (lambda ()
+             (filter (lambda (path) (mentions? (datums path) 'interrupt-database!))
+                     sources))))
+
+(test-equal "imports: no source but the doorway names make-db-cell, db-cell-step! or db-cell-view, so no other library can cancel a read"
+  '("src/techo/doorway.sls")
+  (attempt (lambda ()
+             (filter (lambda (path)
+                       (let ((ds (datums path)))
+                         (exists (lambda (n) (mentions? ds n)) cell-names)))
+                     sources))))
+
+(test-equal "imports: a read cell's procedures are visible only where the whole doorway is imported: serve.sls and techo.sps"
+  '("src/techo/serve.sls" "techo.sps")
+  (attempt (lambda ()
+             (filter (lambda (path)
+                       (exists (lambda (n) (memq n (doorway-visible path))) cell-names))
+                     sources))))
+
 
 ;;; --- the node routes, joined (slice 4) ---------------------------------------
 
@@ -913,6 +948,127 @@
 (test-equal "imports: only (techo app) imports (techo node-routes)"
   '("src/techo/app.sls")
   (attempt (lambda () (importers-of '(techo node-routes)))))
+
+
+;;; --- a write's key check, cut (slice 7c) ---------------------------------------
+
+;; A write with a body runs a read job first, its key check (techo auth's
+;; db-write-with-body-as), before the body is read. Here that pre-check
+;; read runs on a REAL doorway, its worker threads real (a double's job
+;; blocks the loop's thread, so nothing could cancel it), and is held
+;; running by a slow count planted after the key check: the read runner
+;; given to make-app adds it to its first job. The request's deadline, or
+;; its client's close, cuts it. Nothing is written, the key's last_used is
+;; as it was, and the one reader answers the next read at once; a build
+;; that does not stop the read leaves that read waiting for the count.
+
+(define key-check-slow-sql
+  "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 40000000) SELECT count(*) FROM c")
+
+(define (nap ms) (sleep (make-time 'time-duration (* 1000000 (mod ms 1000)) (div ms 1000))))
+
+;; Flag : one thread tells another.
+(define-record-type flag (fields mx cv (mutable on?)))
+(define (new-flag) (make-flag (make-mutex) (make-condition) #f))
+(define (flag-set! f)
+  (with-mutex (flag-mx f) (flag-on?-set! f #t) (condition-broadcast (flag-cv f))))
+;; await-flag : Flag Natural -> Boolean     set within MS ms of real time?
+(define (await-flag f ms)
+  (let ((stop (+ (real-time) ms)))
+    (with-mutex (flag-mx f)
+      (let loop ()
+        (cond ((flag-on? f) #t)
+              ((>= (real-time) stop) #f)
+              (else (condition-wait (flag-cv f) (flag-mx f) (make-time 'time-duration 5000000 0))
+                    (loop)))))))
+
+;; hosted-read : Doorway (Tx -> Any) Natural -> (U (List 'ok Any) (List 'raised Any) 'no-answer)
+;; One db-read as the handler of a request in a host of its own, run until
+;; it answers or MS ms of real time have passed.
+(define (hosted-read d job ms)
+  (let* ((answer #f)
+         (host (make-test-host
+                (circuit->handler
+                 (lambda (req)
+                   (set! answer (guard (e (#t (list 'raised e))) (list 'ok (db-read d job))))
+                   (make-res 200 '() "ok"))
+                 unset)
+                unset))
+         (c (test-host-connect! host))
+         (stop (+ (real-time) ms)))
+    (test-client-send! c (string->utf8 "GET /x HTTP/1.1\r\nHost: x\r\n\r\n"))
+    (let loop ()
+      (test-host-advance! host 0)
+      (cond (answer answer)
+            ((>= (real-time) stop) 'no-answer)
+            (else (nap 1) (loop))))))
+
+;; facts : Tx -> (List Natural Natural)
+;; The nodes, and the keys whose last_used is still unset.
+(define (facts tx)
+  (list (vector-ref (tx-query-row tx "SELECT count(*) FROM nodes") 0)
+        (vector-ref (tx-query-row tx "SELECT count(*) FROM api_keys WHERE last_used IS NULL") 0)))
+
+;; key-check-cut : String Symbol -> List
+;; A seeded file, a real doorway on it (one reader), and the app inside
+;; wrap-server with a 50 ms timeout. A PUT that creates a node, its key
+;; check's read held running; then HOW, deadline (the host's clock passes
+;; 50 ms) or close (the client hangs up). Gives: whether the read was seen
+;; running; the statuses the client read; the write jobs run; whether the
+;; nodes and last_used are as before; and the read after, within 1 s.
+(define (key-check-cut name how)
+  (let ((s (open-test-store node-dir name)))
+    (run-write s (lambda (tx)
+                   (insert-account! tx node-acct "alice" "alice@example.com" "argon2id-hash" 1000)
+                   (insert-key! tx (make-bytevector 16 1) node-acct "laptop" (key-hash node-secret) 1100)))
+    (close-test-store! s)
+    (let ((d (make-doorway (store-path s) 1 migrations)))
+      (dynamic-wind
+        (lambda () #f)
+        (lambda ()
+          (doorway-open-writer! d)
+          (doorway-open-readers! d)
+          (let* ((before (hosted-read d facts 1000))
+                 (running (new-flag))
+                 (first? #t)
+                 (writes 0)
+                 (read (lambda (job)
+                         (if first?
+                             (begin
+                               (set! first? #f)
+                               (db-read d (lambda (tx)
+                                            (let ((r (job tx)))
+                                              (flag-set! running)
+                                              (tx-query-row tx key-check-slow-sql)
+                                              r))))
+                             (db-read d job))))
+                 (write (lambda (job) (set! writes (+ writes 1)) (db-write d job)))
+                 (h (wrap-server (make-app read write (lambda () node-wall) no-bytes (step-clock 0 1))
+                                 (lambda (l) #f) 50 (step-clock 0 1)))
+                 (host (make-test-host (circuit->handler h unset) unset))
+                 (c (test-host-connect! host)))
+            (test-client-send! c (request-bytes 'PUT node-path
+                                                (list node-key json-h (cons "If-None-Match" "*"))
+                                                (node-body "t" "b")))
+            (let ((in? (await-flag running 2000)))
+              (case how
+                ((deadline) (test-host-advance! host 51))
+                ((close) (test-client-close! c))
+                (else (assertion-violation 'key-check-cut "deadline or close" how)))
+              (let* ((statuses (map test-response-status (test-client-responses c)))
+                     (after (hosted-read d facts 1000)))
+                (list in? statuses writes (equal? before after) after)))))
+        (lambda ()
+          (guard (e (#t #f)) (doorway-stop-readers! d))
+          (guard (e (#t #f)) (doorway-stop-writer! d)))))))
+
+(test-equal "a key check cut by its request's deadline: the client gets 504, no write job runs, nothing is written, and the one reader answers the next read at once"
+  '(#t (504) 0 #t (ok (0 1)))
+  (attempt (lambda () (key-check-cut "cut-deadline.db" 'deadline))))
+
+(test-equal "a key check cut by its client's close: no answer, no write job runs, nothing is written, and the one reader answers the next read at once"
+  '(#t () 0 #t (ok (0 1)))
+  (attempt (lambda () (key-check-cut "cut-close.db" 'close))))
 
 (test-end "app")
 

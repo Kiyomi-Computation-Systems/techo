@@ -137,3 +137,34 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
    amended), and a query's words are capped at 16.
 2. **Still unbounded but by the account's own data:** one broad prefix, and
    a common word behind a filter few nodes pass.
+
+## Amendment, 2026-11-29: a read is stopped at its deadline or its client's close
+
+Status: accepted (owner, 2026-11-29, as slice 7c's O1 and D1 to D3)
+Plan: [slice 7c](../2026-11-28-slice-7c-interrupt.md)
+
+1. **Each `db-read` has a cell:** a mutex, a state (waiting, running, done),
+   the connection while running, and a cancelled flag. Its table and step
+   function are pure, in `(techo read-cell)` (ADR-0007, all three layers);
+   the doorway is its shell.
+2. **The reader's thread** marks it running just before the job and done as
+   the job ends, before the table's ROLLBACK. A cancelled job is refused at
+   its start, and the handle refuses its next call.
+3. **The waiting handler cancels it** when a deadline's raise or a client's
+   close passes through `worker-call`, then passes the raise on unchanged.
+   It interrupts the connection inside the mutex and only while the state is
+   running.
+4. **A watchdog thread repeats the interrupt** each millisecond until done:
+   one interrupt can be lost (traps.md). It is started outside the mutex. If
+   it cannot start, the one interrupt stands and the answer is still 504.
+5. **One deadline,** the request's 10 s (point 12). No second clock.
+6. **A write is never interrupted,** and its jobs carry no cell.
+7. **The read table (point 4) is unchanged.**
+
+**Consequences**
+
+- A job now shares two values with the loop's thread: the account's cell
+  (the 2026-11-24 amendment called it the one) and the read's cell.
+- "Stopped" means within a prefix's uncut stretch: up to 444 ms at 200,000
+  notes on the server, every account's counted.
+- This closes point 14's last item.

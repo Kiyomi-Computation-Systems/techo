@@ -452,11 +452,14 @@
 
 ;; readers : String -> (List Natural Natural Status Status)
 ;; The same server with 1 read thread and with 3: once it listens, every
-;; worker thread exists, so the second has two threads more.
+;; worker thread exists, so the second has two threads more. The child runs
+;; no collection: Chez's collector starts threads of its own when it finds
+;; several threads at work, and they would be counted (.plans/traps.md).
 (define (readers dir)
   (define (count name n)
     (let* ((db (prepare-db dir name))
            (c (start dir name (list (env-db db) "CHEZ_HTTP_PORT=0"
+                                    "CHILD_NO_COLLECT=1"
                                     (string-append "CHILD_READERS=" n)))))
       (with-child c
         (lambda (c)

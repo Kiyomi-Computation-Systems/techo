@@ -51,8 +51,9 @@
 ;;; The constants
 
 (test-equal "constants: the pinned numbers"
-  '(256 10 16 1 2 240)
-  (list query-cap query-term-cap query-word-cap query-prefix-cap prefix-floor excerpt-cap))
+  '(256 10 16 1 2 240 80 16384)
+  (list query-cap query-term-cap query-word-cap query-prefix-cap prefix-floor excerpt-cap
+        excerpt-lead excerpt-body-cap))
 
 ;;; Words, phrases, prefixes
 
@@ -334,8 +335,8 @@
                (filter (lambda (name) (memq name taken)) (library-exports '(techo search)))))))
 
 (test-equal "names: exactly the pinned interface"
-  '(excerpt-cap match-text parse-query prefix-floor query-cap query-prefix-cap query-term-cap
-    query-word-cap)
+  '(excerpt-body-cap excerpt-cap excerpt-lead match-text parse-query prefix-floor query-cap
+    query-prefix-cap query-term-cap query-word-cap)
   (attempt (lambda ()
              (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
                         (library-exports '(techo search))))))

@@ -11,18 +11,27 @@
 ;;;   set-up          refusals, tear-down, an empty box
 ;;;   db-write/read   on circuit's doubles, inside its test host
 ;;;   wrap-db         the 503, the passing on, the log lines
+;;;   a read's cell   slice 7c: the shell on stand-ins, on real connections;
+;;;                   db-read's handler on the doubles; random events against
+;;;                   read-cell-step; two fixed interleavings of the mutex
+;;;   real workers    slice 7c: a read stopped at its deadline or its
+;;;                   client's close, a write that is not, the stop
 ;;;
 ;;; Every database file is under build/test-doorway/<unique>/, each test its
 ;;; own file. Everything that can raise is computed under `attempt` or `try`,
 ;;; and a raise comes out as a value the expectation never is. Thread tests
-;;; (the interrupt clause) fork their own threads; no circuit worker is run
-;;; with real threads here (that is slice 2b's task 5).
+;;; (the interrupt clause, the cell's interleavings) fork their own threads,
+;;; and every wait on one is bounded. The real-worker tests run circuit's real
+;;; workers, each call the handler of one request in the server's test host;
+;;; slice 2b's layer 5 (a child server, signals) is test-doorway-threads.sps.
 (import (rnrs)
         (rnrs records procedural)
         (only (chezscheme) chmod mkdir directory-list delete-directory file-directory?
                            current-time time-second time-nanosecond
                            box unbox set-box!
-                           fork-thread sleep make-time)
+                           fork-thread sleep make-time
+                           make-mutex with-mutex make-condition condition-wait
+                           condition-broadcast real-time)
         (srfi :64)
         (chez-sqlite3)
         (circuit)
@@ -34,10 +43,22 @@
         (techo db)
         (techo transaction)
         (techo doorway)
+        (techo read-cell)
         (migrations-fixture))
 
 (define runner (test-runner-simple))
 (test-runner-current runner)
+
+;; A failing test shows what it expected and what it saw.
+(let ((simple-end (test-runner-on-test-end runner)))
+  (test-runner-on-test-end! runner
+    (lambda (r)
+      (simple-end r)
+      (when (memq (test-result-kind r) '(fail xpass))
+        (let ((out (current-output-port)))
+          (put-string out "  expected: ") (write (test-result-ref r 'expected-value) out) (newline out)
+          (put-string out "  actual:   ") (write (test-result-ref r 'actual-value) out) (newline out)
+          (flush-output-port out))))))
 
 ;; attempt : (-> A) -> (U A (List 'raised String))
 (define (attempt thunk)
@@ -50,6 +71,7 @@
   (cond ((db-unavailable? e) (list 'unavailable (db-unavailable-reason e)))
         ((db-transaction-ended? e) 'ended)
         ((db-refused? e) (list 'refused (db-refused-line e)))
+        ((db-cancelled? e) 'cancelled)
         ((sqlite-busy? e) 'busy)
         ((sqlite-error? e) (list 'sqlite (sqlite-error-code e)))
         ((assertion-violation? e) 'assertion)
@@ -1528,6 +1550,826 @@
         (lambda (e) (set! got e) 'resumed)
         (lambda () (w #f)))
        (list (eq? got err) seen)))))
+
+;;; ------------------------------------------------------------------
+;;; A read's cell (slice 7c): the shell, on stand-ins
+;;; ------------------------------------------------------------------
+;;; Each read carries a cell (ADR-0013, amended 2026-11-29): a mutex, a
+;;; state of (techo read-cell)'s table and the connection while the job
+;;; runs. Here its three effects are stand-ins, given to make-db-cell as
+;;; arguments: an interrupter that records the connection it was given and
+;;; the cell's state as it was called; a thread starter that keeps the
+;;; watchdog's thunk unrun (or raises, or runs it on a thread of its own);
+;;; and a pause that counts. The jobs run on real connections, by run-job!.
+
+;; Flag : a mutex, a condition and a boolean, for one thread to tell another.
+(define-record-type flag (fields mx cv (mutable on?)))
+(define (new-flag) (make-flag (make-mutex) (make-condition) #f))
+(define (flag-set! f)
+  (with-mutex (flag-mx f)
+    (flag-on?-set! f #t)
+    (condition-broadcast (flag-cv f))))
+
+;; await-flag : Flag Natural -> Boolean
+;; Whether F is set within MS milliseconds of real time.
+(define (await-flag f ms)
+  (let ((stop (+ (real-time) ms)))
+    (with-mutex (flag-mx f)
+      (let loop ()
+        (cond ((flag-on? f) #t)
+              ((>= (real-time) stop) #f)
+              (else (condition-wait (flag-cv f) (flag-mx f)
+                                    (make-time 'time-duration 5000000 0))
+                    (loop)))))))
+
+;; poll : Natural (-> Any) -> Boolean
+;; Whether THUNK answers true within MS milliseconds, tried each 1 ms.
+(define (poll ms thunk)
+  (let ((stop (+ (real-time) ms)))
+    (let loop ()
+      (cond ((thunk) #t)
+            ((>= (real-time) stop) #f)
+            (else (nap 1) (loop))))))
+
+(define (nap-us us) (sleep (make-time 'time-duration (* 1000 us) 0)))
+
+;; Rig : a cell on stand-ins, and what they saw, newest first.
+;;   interrupts  (Listof (List Any Symbol)): the connection each interrupt
+;;               was given, and the cell's state as it was called
+;;   watchdogs   the thunks the starter was given
+;;   pauses      how many times the pause was called
+;;   ended       set when a watchdog the fork starter ran has ended
+(define-record-type rig
+  (fields (mutable cell) mx (mutable interrupts) (mutable watchdogs) (mutable pauses) ended))
+
+;; new-rig : [Symbol (-> Any)] -> Rig
+;; STARTER is keep (the default), which keeps each thunk unrun; raise,
+;; which raises the symbol no-thread, no error?; or fork, which keeps it
+;; and runs it on a thread of its own. PAUSE is what each pause does once
+;; counted: nothing, by default.
+(define new-rig
+  (case-lambda
+    (() (new-rig 'keep (lambda () #f)))
+    ((starter) (new-rig starter (lambda () #f)))
+    ((starter pause)
+     (let ((r (make-rig #f (make-mutex) '() '() 0 (new-flag))))
+       (define (keep! thunk)
+         (with-mutex (rig-mx r) (rig-watchdogs-set! r (cons thunk (rig-watchdogs r)))))
+       (rig-cell-set! r
+         (make-db-cell
+          (lambda (db)
+            (let ((state (car (db-cell-view (rig-cell r)))))
+              (with-mutex (rig-mx r)
+                (rig-interrupts-set! r (cons (list db state) (rig-interrupts r))))))
+          (case starter
+            ((keep) keep!)
+            ((raise) (lambda (thunk) (raise 'no-thread)))
+            ((fork) (lambda (thunk)
+                      (keep! thunk)
+                      (fork-thread (lambda ()
+                                     (guard (e (#t #f)) (thunk))
+                                     (flag-set! (rig-ended r))))))
+            (else (assertion-violation 'new-rig "no such starter" starter)))
+          (lambda ()
+            (with-mutex (rig-mx r) (rig-pauses-set! r (+ 1 (rig-pauses r))))
+            (pause))))
+       r))))
+
+;; interrupts-of : Rig Box -> (Listof (List Symbol Symbol))
+;; Each interrupt, oldest first: its-db when it was given the box's
+;; connection, else other; and the cell's state as it was called.
+(define (interrupts-of r b)
+  (let ((db (unbox b)))
+    (map (lambda (i) (list (if (eq? (car i) db) 'its-db 'other) (cadr i)))
+         (reverse (with-mutex (rig-mx r) (rig-interrupts r))))))
+
+(define (watchdogs-of r) (with-mutex (rig-mx r) (length (rig-watchdogs r))))
+(define (pauses-of r) (with-mutex (rig-mx r) (rig-pauses r)))
+
+;; look : DbCell Box -> (List Symbol (U 'its-db 'other #f))
+;; The cell's state, and the connection it holds: the box's, another, none.
+(define (look c b)
+  (let ((v (db-cell-view c)))
+    (list (car v)
+          (cond ((not (cadr v)) #f)
+                ((eq? (cadr v) (unbox b)) 'its-db)
+                (else 'other)))))
+
+;; run-read/cell : Box DbCell (Tx -> Any) [Observer] -> Any
+(define (run-read/cell b c job . obs)
+  (apply run-job! read-step (start-of read-start) (make-job-shell b c) job obs))
+
+(test-equal "cell: a read runs its job with the cell running and holding the thread's connection; once the job ends, done and holding none; nothing interrupted, no watchdog"
+  '((waiting #f) (running its-db) (ok 0) (done #f) () 0)
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell1.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r)) (before (look c b)) (inside #f)
+                (v (try (lambda ()
+                          (run-read/cell b c (lambda (tx) (set! inside (look c b)) (count-job tx)))))))
+           (list before inside v (look c b) (interrupts-of r b) (watchdogs-of r))))))))
+
+(test-equal "cell: a read cancelled while it waits is refused at its start with &db-cancelled: the job never runs, the table rolls back, and the connection is kept for the next read"
+  '(none (raised cancelled) #f
+    ((look present) (begin ok) (read-version ok) (run-job raised) (rollback ok))
+    (done-cancelled #f) #t #f (ok 0) () 0)
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell2.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r)) (ran #f) (seen '())
+                (cmd (db-cell-step! c 'cancel))
+                (res (try (lambda ()
+                            (run-read/cell b c (lambda (tx) (set! ran #t) 1)
+                                           (lambda (command raw)
+                                             (set! seen (cons (list (car command) (car raw)) seen)))))))
+                (kept (and (unbox b) #t))
+                (open (in-transaction? (unbox b)))
+                (next (try (lambda () (run-read b count-job)))))
+           (list cmd res ran (reverse seen) (look c b) kept open next
+                 (interrupts-of r b) (watchdogs-of r))))))))
+
+(test-equal "cell: a cancel while the job runs interrupts the thread's connection once, with the cell running and cancelled, and starts one watchdog"
+  '(interrupt-and-watch (ok returned) ((its-db running-cancelled)) 1 (done-cancelled #f))
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell3.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r)) (cmd #f)
+                (v (try (lambda ()
+                          (run-read/cell b c (lambda (tx) (set! cmd (db-cell-step! c 'cancel)) 'returned))))))
+           (list cmd v (interrupts-of r b) (watchdogs-of r) (look c b))))))))
+
+(test-equal "cell: a second cancel does nothing: no second interrupt, no second watchdog"
+  '((interrupt-and-watch none none) 1 1)
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell4.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r)) (cmds #f))
+           (try (lambda ()
+                  (run-read/cell b c
+                    (lambda (tx)
+                      (let* ((one (db-cell-step! c 'cancel))
+                             (two (db-cell-step! c 'cancel))
+                             (three (db-cell-step! c 'cancel)))
+                        (set! cmds (list one two three)))))))
+           (list cmds (length (interrupts-of r b)) (watchdogs-of r))))))))
+
+;; order-of : Symbol Boolean -> (Listof (List Symbol Symbol))
+;; A read's commands, each with the cell's state when the observer saw its
+;; outcome: so the state at run-job's outcome is the state before the
+;; (rollback) is performed. HOW the job ends: return or raise; cancelled
+;; first, inside the job, when CANCEL?.
+(define (order-of how cancel?)
+  (with-box (fresh (string-append "cell5-" (symbol->string how) ".db")) 'read-only 100
+    (lambda (b)
+      (let* ((r (new-rig)) (c (rig-cell r)) (seen '()))
+        (try (lambda ()
+               (run-read/cell b c
+                 (lambda (tx)
+                   (when cancel? (db-cell-step! c 'cancel))
+                   (if (eq? how 'raise) (raise 'boom) 'done))
+                 (lambda (command raw)
+                   (set! seen (cons (list (car command) (car (db-cell-view c))) seen))))))
+        (reverse seen)))))
+
+(for-each
+ (lambda (how cancel? end)
+   (test-equal (string-append "cell: finish comes before the table's ROLLBACK: a job that "
+                              (if (eq? how 'raise) "raised" "returned")
+                              (if cancel? ", cancelled first," "")
+                              " has its cell " (symbol->string end) " before (rollback) is performed")
+     (list '(look waiting) '(begin waiting) '(read-version waiting)
+           (list 'run-job end) (list 'rollback end))
+     (attempt (lambda () (order-of how cancel?)))))
+ '(return raise return raise)
+ '(#f #f #t #t)
+ '(done done done-cancelled done-cancelled))
+
+(test-equal "cell: a job that leaves by a continuation: the cell is done, holding no connection; the table's net rolled back; the connection serves the next read"
+  '(out (done #f) #f (ok 0))
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell5e.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r))
+                (out (call/cc (lambda (k) (run-read/cell b c (lambda (tx) (k 'out))))))
+                (state (look c b))
+                (open (in-transaction? (unbox b)))
+                (next (try (lambda () (run-read b count-job)))))
+           (list out state open next)))))))
+
+(test-equal "cell: once the job has ended, a cancel interrupts nothing, and the kept watchdog stops at its first tick without interrupting"
+  '(none (done-cancelled #f) #t ((its-db running-cancelled)) 1 1)
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell6.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig 'keep (lambda () (nap 1)))) (c (rig-cell r)))
+           (try (lambda () (run-read/cell b c (lambda (tx) (db-cell-step! c 'cancel) 'x))))
+           (let* ((late (db-cell-step! c 'cancel))
+                  (ended (new-flag))
+                  (thunk (car (rig-watchdogs r))))
+             ;; on a thread of its own, bounded: a watchdog that never stops must not hang the suite
+             (fork-thread (lambda () (guard (e (#t #f)) (thunk)) (flag-set! ended)))
+             (let ((stopped (await-flag ended 1000)))
+               (list late (look c b) stopped (interrupts-of r b) (watchdogs-of r) (pauses-of r))))))))))
+
+(test-equal "cell: a cancel after an uncancelled read has ended interrupts nothing and starts nothing"
+  '(none (done-cancelled #f) () 0)
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell6b.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r)))
+           (run-read/cell b c count-job)
+           (let ((late (db-cell-step! c 'cancel)))
+             (list late (look c b) (interrupts-of r b) (watchdogs-of r)))))))))
+
+(test-equal "cell: while the read runs, its watchdog interrupts again each round, each time with the cell running and cancelled; once the job has ended the watchdog stops"
+  '(#t #t #t 1)
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell7.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig 'fork (lambda () (nap 1)))) (c (rig-cell r)) (three #f))
+           (try (lambda ()
+                  (run-read/cell b c
+                    (lambda (tx)
+                      (db-cell-step! c 'cancel)
+                      (set! three (poll 2000 (lambda () (>= (length (interrupts-of r b)) 3))))
+                      'x))))
+           (let* ((ended (await-flag (rig-ended r) 2000))
+                  (is (interrupts-of r b)))
+             (list three ended
+                   (for-all (lambda (i) (equal? i '(its-db running-cancelled))) is)
+                   (watchdogs-of r)))))))))
+
+(test-equal "handle: once its read is cancelled, each call is refused with &db-cancelled before its SQL is checked or run; the job's own end goes through the table"
+  '((ok #(1)) ((raised cancelled) (raised cancelled) (raised cancelled) (raised cancelled)) (ok done))
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell8.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig)) (c (rig-cell r)) (before #f) (after #f)
+                (v (try (lambda ()
+                          (run-read/cell b c
+                            (lambda (tx)
+                              (set! before (try (lambda () (tx-query-row tx "SELECT 1"))))
+                              (db-cell-step! c 'cancel)
+                              (let* ((a (try (lambda () (tx-query tx "SELECT x FROM nowhere"))))
+                                     (b2 (try (lambda () (tx-execute! tx "COMMIT"))))
+                                     (c2 (try (lambda () (tx-query-row tx 42))))
+                                     (d2 (try (lambda () (tx-query tx "SELECT 1")))))
+                                (set! after (list a b2 c2 d2)))
+                              'done))))))
+           (list before after v)))))))
+
+(test-equal "handle: a dead handle is told so before a cancelled read is: a killed one is an assertion violation, an ended one &db-transaction-ended"
+  '((raised assertion) (raised ended))
+  (attempt
+   (lambda ()
+     (let* ((killed
+             (with-box (fresh "cell9a.db") 'read-only 100
+               (lambda (b)
+                 (let* ((r (new-rig)) (c (rig-cell r)) (kept #f))
+                   (run-read/cell b c (lambda (tx) (set! kept tx) 'x))
+                   (db-cell-step! c 'cancel)
+                   (try (lambda () (tx-query kept "SELECT 1")))))))
+            (ended
+             (let ((p (fresh "cell9b.db")))
+               (conflict-fixture! p)
+               (with-box p 'read-write 100
+                 (lambda (b)
+                   (let* ((r (new-rig)) (c (rig-cell r)) (seen #f))
+                     (try (lambda ()
+                            (run-read/cell b c
+                              (lambda (tx)
+                                (guard (e (#t #f))
+                                  (tx-execute! tx "INSERT OR ROLLBACK INTO notes(id, body) VALUES (1, 'dup')"))
+                                (db-cell-step! c 'cancel)
+                                (set! seen (try (lambda () (tx-query tx "SELECT 1"))))))))
+                     seen))))))
+       (list killed ended)))))
+
+(test-equal "cell: a thread starter that raises, with something that is no error?, is let go: the cancel answers as ever, its one interrupt sent"
+  '(interrupt-and-watch ((its-db running-cancelled)) (ok x))
+  (attempt
+   (lambda ()
+     (with-box (fresh "cell10.db") 'read-only 100
+       (lambda (b)
+         (let* ((r (new-rig 'raise)) (c (rig-cell r)) (cmd #f)
+                (v (try (lambda ()
+                          (run-read/cell b c (lambda (tx) (set! cmd (db-cell-step! c 'cancel)) 'x))))))
+           (list cmd (interrupts-of r b) v)))))))
+
+;;; db-read's handler, on the doubles: what passes through it
+
+;; condition-of : RecordTypeDescriptor -> Condition     one of a type with no fields
+(define (condition-of rtd)
+  ((record-constructor (make-record-constructor-descriptor rtd #f #f))))
+
+;; raised-through : String Any -> (List Boolean Natural (Listof Symbol))
+;; On the doubles: a read whose job raises OBJ, its cell made by a maker
+;; that keeps it. Whether the handler got OBJ itself, how many cells the
+;; read made, and their states after.
+(define (raised-through name obj)
+  (with-doorway (fresh name) 100
+    (lambda (d)
+      (let* ((made '())
+             (maker (lambda ()
+                      (let ((c (make-db-cell (lambda (db) #f) (lambda (t) #f) (lambda () #f))))
+                        (set! made (cons c made))
+                        c)))
+             (got (in-host (lambda ()
+                             (guard (e (#t (list 'raised e)))
+                               (db-read d (lambda (tx) (raise obj)) maker))))))
+        (list (and (pair? got) (eq? (cadr got) obj))
+              (length made)
+              (map (lambda (c) (car (db-cell-view c))) made))))))
+
+(test-equal "db-read: a deadline's raise passing through cancels the read's cell, and goes on as the same object"
+  '(#t 1 (done-cancelled))
+  (attempt (lambda () (raised-through "pass-deadline.db" (condition-of (record-type-descriptor &deadline-passed))))))
+
+(test-equal "db-read: a client's close passing through cancels the read's cell, and goes on as the same object"
+  '(#t 1 (done-cancelled))
+  (attempt (lambda () (raised-through "pass-closed.db" (condition-of (record-type-descriptor &client-closed))))))
+
+(for-each
+ (lambda (what obj)
+   (test-equal (string-append "db-read: " what " passing through does not cancel the cell, and goes on as the same object")
+     '(#t 1 (done))
+     (attempt (lambda () (raised-through (string-append "pass-" what ".db") obj)))))
+ '("the job's own object" "an &error" "&worker-full")
+ (list (list 'boom) (make-error) worker-full-condition))
+
+(test-equal "db-read: a refusal before the job (moved) leaves the cell waiting, uncancelled"
+  '(#t (waiting))
+  (attempt
+   (lambda ()
+     (let ((p (fresh "pass-moved.db")))
+       (with-doorway p 100
+         (lambda (d)
+           (with-conn p 'read-write
+             (lambda (o) (execute! o (string-append "PRAGMA user_version = " (number->string (+ latest 1))))))
+           (let* ((made '())
+                  (maker (lambda () (let ((c (make-db-cell (lambda (db) #f) (lambda (t) #f) (lambda () #f))))
+                                      (set! made (cons c made)) c)))
+                  (got (in-host (lambda () (try (lambda () (db-read d (lambda (tx) 'ran) maker)))))))
+             (list (equal? got '(raised (unavailable moved)))
+                   (map (lambda (c) (car (db-cell-view c))) made)))))))))
+
+;;; ------------------------------------------------------------------
+;;; The cell against its table: random events (ADR-0007's third layer)
+;;; ------------------------------------------------------------------
+;;; Random sequences of the five events run against the real shell,
+;;; db-cell-step!, on the stand-ins, and each step is compared with
+;;; read-cell-step: the command (or no row: both raise), the state (so the
+;;; phase and the cancelled flag), the connection held (start's, exactly
+;;; while running), the interrupter called exactly once for interrupt and
+;;; interrupt-and-watch, with start's connection and the new state, and never
+;;; otherwise, and a watchdog started exactly for interrupt-and-watch.
+
+;; make-rng : Natural -> (Natural -> Natural)
+;; The minimal standard generator (Park and Miller): a seed gives the same
+;; numbers on every run.
+(define (make-rng seed)
+  (let ((s seed))
+    (lambda (n)
+      (set! s (mod (* s 48271) 2147483647))
+      (mod s n))))
+
+(define model-seed 20261129)
+(define model-sequences 2000)
+(define model-length 16)
+
+;; model-run : -> (U (List 'agree Natural Natural) (List 'differ ...))
+;; 'agree, the steps taken and the (state . event) pairs met; or the first
+;; step that differs.
+(define (model-run)
+  (let ((rng (make-rng model-seed))
+        (pairs (make-hashtable equal-hash equal?)))
+    (let seq ((i 0) (steps 0))
+      (if (= i model-sequences)
+          (list 'agree steps (hashtable-size pairs))
+          (let* ((r (new-rig)) (c (rig-cell r)) (conn (list 'connection i)))
+            (let step ((k 0) (model read-cell-initial) (n-int 0) (n-wd 0) (newest #f))
+              (if (= k model-length)
+                  (seq (+ i 1) (+ steps k))
+                  (let* ((ev (list-ref read-cell-events (rng (length read-cell-events))))
+                         (want (guard (e ((assertion-violation? e) #f))
+                                 (let-values (((s cmd) (read-cell-step model ev))) (list s cmd))))
+                         (got (guard (e ((assertion-violation? e) 'no-row))
+                                (if (eq? ev 'start) (db-cell-step! c ev conn) (db-cell-step! c ev))))
+                         (view (db-cell-view c))
+                         (ints (with-mutex (rig-mx r) (rig-interrupts r)))
+                         (wds (watchdogs-of r))
+                         (next (if want (car want) model))
+                         (cmd (if want (cadr want) 'no-row))
+                         (int? (and (memq cmd '(interrupt interrupt-and-watch)) #t))
+                         (expect (list cmd next
+                                       (and (eq? (read-cell-phase next) 'running) conn)
+                                       (read-cell-cancelled? next)
+                                       (+ n-int (if int? 1 0))
+                                       (+ n-wd (if (eq? cmd 'interrupt-and-watch) 1 0))
+                                       (if int? (list conn next) newest)))
+                         (actual (list got (car view) (cadr view) (read-cell-cancelled? (car view))
+                                       (length ints) wds (and (pair? ints) (car ints)))))
+                    (hashtable-set! pairs (cons model ev) #t)
+                    (if (equal? expect actual)
+                        (step (+ k 1) next (length ints) wds (and (pair? ints) (car ints)))
+                        (list 'differ 'sequence i 'step k 'event ev 'from model
+                              'expected expect 'got actual))))))))))
+
+(test-equal (string-append "cell, model-based: " (number->string model-sequences) " seeded sequences of "
+                           (number->string model-length) " random events agree with read-cell-step at every step, meeting all 30 pairs")
+  (list 'agree (* model-sequences model-length) 30)
+  (attempt model-run))
+
+;;; ------------------------------------------------------------------
+;;; Fixed interleavings: the mutex
+;;; ------------------------------------------------------------------
+;;; "Forgot the mutex" passed the spike's statistical detector unless a
+;;; pause was planted, so these are fixed. The interrupter is the pause: it
+;;; tells a reader thread to finish, then waits up to 200 ms for it. Under
+;;; the mutex the finish cannot come between the step and the interrupt, so
+;;; the interrupter sees it not come, and the interrupt is made on a running
+;;; read. A build that steps or interrupts outside the mutex lets the finish
+;;; in, and the interrupt lands on a done read.
+
+;; race : Symbol -> List
+;; EVENT, cancel or tick (on a cell cancelled already), against a finish.
+;; Gives: the command; whether the finish had come as the interrupt was
+;; made, and the state then; whether it came after; what the reader thread
+;; raised; the state at the end.
+(define (race event)
+  (let* ((go (new-flag)) (finished (new-flag)) (armed #f) (seen 'no-interrupt)
+         (reader-raised #f) (cell #f)
+         (c (make-db-cell
+             (lambda (db)
+               (when armed
+                 (set! armed #f)
+                 (flag-set! go)
+                 (let ((early (await-flag finished 200)))
+                   (set! seen (list early (car (db-cell-view cell)))))))
+             (lambda (thunk) #f)
+             (lambda () #f))))
+    (set! cell c)
+    (db-cell-step! c 'start 'connection)
+    (when (eq? event 'tick) (db-cell-step! c 'cancel))
+    (fork-thread (lambda ()
+                   (guard (e (#t (set! reader-raised (list 'raised (describe e)))))
+                     (when (await-flag go 2000)
+                       (db-cell-step! c 'finish)))
+                   (flag-set! finished)))
+    (set! armed #t)
+    (let* ((cmd (db-cell-step! c event))
+           (later (await-flag finished 2000)))
+      (list cmd seen later reader-raised (car (db-cell-view c))))))
+
+(test-equal "cell, fixed interleaving: a finish that comes between a cancel's step and its interrupt waits for the mutex, so the interrupt lands on a running read"
+  '(interrupt-and-watch (#f running-cancelled) #t #f done-cancelled)
+  (attempt (lambda () (race 'cancel))))
+
+(test-equal "cell, fixed interleaving: a finish that comes between a watchdog tick's step and its interrupt waits for the mutex, so the interrupt lands on a running read"
+  '(interrupt (#f running-cancelled) #t #f done-cancelled)
+  (attempt (lambda () (race 'tick))))
+
+;;; ------------------------------------------------------------------
+;;; Real workers: a read stopped at its deadline or its client's close
+;;; ------------------------------------------------------------------
+;;; A real doorway (circuit's real workers) on a real file, each call the
+;;; handler of one request in the server's test host: the host's clock
+;;; makes the deadline and its client makes the close, while the reader's
+;;; thread runs the job. A double cannot test a cancel: its job blocks the
+;;; loop's thread. The slow read is a recursive count that runs about 4 s
+;;; whole, so a build that does not stop it fails by waiting for it; every
+;;; wait here is bounded.
+
+(define slow-sql
+  "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 40000000) SELECT count(*) FROM c")
+(define mid-sql
+  "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 3000000) SELECT count(*) FROM c")
+
+;; The host: each request's handler runs the pending thunk, and its answer
+;; goes into the cell, (ok V) or (raised E).
+(define host-pending #f)
+(define (host-app req)
+  (let ((p host-pending))
+    (set! host-pending #f)
+    (vector-set! (cdr p) 0 (guard (e (#t (list 'raised e))) (list 'ok ((car p)))))
+    (make-res 200 '() "ok")))
+(define (new-host) (make-test-host (circuit->handler host-app unset) unset))
+
+;; start! : Host (-> Any) -> (Pair (Vector Answer) TestClient)
+;; Sends one request, so its handler has run up to its wait.
+(define (start! host thunk)
+  (let ((cell (vector #f)) (c (test-host-connect! host)))
+    (set! host-pending (cons thunk cell))
+    (test-client-send! c (string->utf8 "GET /x HTTP/1.1\r\nHost: x\r\n\r\n"))
+    (cons cell c)))
+
+(define (answer-of s) (vector-ref (car s) 0))
+
+;; settle! : Host (Listof Started) Natural -> Boolean
+;; Runs the host until every one has its answer: whether that was within MS.
+(define (settle! host started ms)
+  (let ((stop (+ (real-time) ms)))
+    (let loop ()
+      (test-host-advance! host 0)
+      (cond ((for-all answer-of started) #t)
+            ((>= (real-time) stop) #f)
+            (else (nap-us 200) (loop))))))
+
+;; answer-kind : Answer -> Any
+(define (answer-kind a)
+  (cond ((not a) 'no-answer)
+        ((eq? (car a) 'ok) a)
+        ((deadline-passed? (cadr a)) 'deadline)
+        ((client-closed? (cadr a)) 'closed)
+        (else (list 'raised (kind-of (cadr a))))))
+
+;; with-real-doorway : String Natural Boolean (Doorway -> A) -> A
+;; A real doorway on P with READERS threads, and its writer when WRITER?;
+;; stopped on the way out.
+(define (with-real-doorway p readers writer? proc)
+  (let ((d (make-doorway p readers fixture-migrations)))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (when writer? (doorway-open-writer! d))
+        (doorway-open-readers! d)
+        (proc d))
+      (lambda ()
+        (guard (e (#t #f)) (doorway-stop-readers! d))
+        (guard (e (#t #f)) (doorway-stop-writer! d))))))
+
+;; Counter : the watchdogs a starter started, and how many are alive.
+(define-record-type counter (fields mx (mutable started) (mutable live)))
+(define (new-counter) (make-counter (make-mutex) 0 0))
+
+;; counting-start : Counter -> ((-> Any) -> Any)
+;; fork-thread, counted: one more started and alive as it starts, one fewer
+;; alive as its thread ends.
+(define (counting-start k)
+  (lambda (thunk)
+    (with-mutex (counter-mx k)
+      (counter-started-set! k (+ 1 (counter-started k)))
+      (counter-live-set! k (+ 1 (counter-live k))))
+    (fork-thread (lambda ()
+                   (guard (e (#t #f)) (thunk))
+                   (with-mutex (counter-mx k)
+                     (counter-live-set! k (- (counter-live k) 1)))))))
+
+(define (counted k) (with-mutex (counter-mx k) (list (counter-started k) (counter-live k))))
+
+;; counted-cells : Counter -> (-> DbCell)
+;; The real cell, but for a starter that counts.
+(define (counted-cells k)
+  (lambda () (make-db-cell interrupt-database! (counting-start k) (lambda () (nap 1)))))
+
+;; stopped-read : String Symbol (-> DbCell) (U Natural #f) -> List
+;; One reader on a file of its own. A read that runs SLOW-SQL, its cell
+;; made by MAKER, is cut by HOW once it runs: deadline (its 50 ms pass on
+;; the host's clock) or close (its client hangs up), after a nap of
+;; NAP-FIRST ms when one is given. Then a count is asked. Gives: whether the
+;; slow read was seen running, what its caller got, the count's answer, and
+;; whether it came within 1 s.
+(define (stopped-read name how maker nap-first)
+  (with-real-doorway (fresh name) 1 #f
+    (lambda (d)
+      (let* ((host (new-host))
+             (running (new-flag))
+             (slow (start! host
+                           (lambda ()
+                             (with-deadline 50
+                               (lambda ()
+                                 (db-read d (lambda (tx) (flag-set! running) (tx-query-row tx slow-sql))
+                                          maker))))))
+             (in? (await-flag running 2000)))
+        (when nap-first (nap nap-first))
+        (case how
+          ((deadline) (test-host-advance! host 51))
+          ((close) (test-client-close! (cdr slow)))
+          (else (assertion-violation 'stopped-read "deadline or close" how)))
+        (let* ((next (start! host (lambda () (db-read d count-job))))
+               (answered? (settle! host (list next) 1000)))
+          (list in? (answer-kind (answer-of slow)) (answer-of next) answered?))))))
+
+;; stopped-and-counted : String Symbol -> (List List (List Natural Natural))
+;; stopped-read with the real cell but a counting starter; then the
+;; watchdogs, once none is alive or 1 s has passed.
+(define (stopped-and-counted name how)
+  (let* ((k (new-counter))
+         (r (stopped-read name how (counted-cells k) #f)))
+    (poll 1000 (lambda () (= 0 (cadr (counted k)))))
+    (list r (counted k))))
+
+(define by-deadline (attempt (lambda () (stopped-and-counted "stop-deadline.db" 'deadline))))
+(define by-close (attempt (lambda () (stopped-and-counted "stop-close.db" 'close))))
+
+(test-equal "real workers: a slow read cut by its deadline: its caller gets the deadline's raise, and the next read on its one reader answers within 1 s"
+  '(#t deadline (ok 0) #t)
+  (if (and (list? by-deadline) (= (length by-deadline) 2)) (car by-deadline) by-deadline))
+
+(test-equal "real workers: a slow read whose client hangs up: its caller gets the close, and the next read on its one reader answers within 1 s"
+  '(#t closed (ok 0) #t)
+  (if (and (list? by-close) (= (length by-close) 2)) (car by-close) by-close))
+
+(test-equal "real workers: the watchdog: a read stopped by its deadline started one, and none is alive once the read is done"
+  '(1 0)
+  (if (and (list? by-deadline) (= (length by-deadline) 2)) (cadr by-deadline) by-deadline))
+
+(test-equal "real workers: the watchdog: a read stopped by its client's close started one, and none is alive once the read is done"
+  '(1 0)
+  (if (and (list? by-close) (= (length by-close) 2)) (cadr by-close) by-close))
+
+(test-equal "real workers: a thread starter that raises, with something that is no error?, still lets the deadline's own raise reach the caller, and the one interrupt it sent stops the read"
+  '((#t deadline (ok 0) #t) 1)
+  (attempt
+   (lambda ()
+     (let* ((sent 0)
+            (r (stopped-read "stop-nothread.db" 'deadline
+                             (lambda ()
+                               (make-db-cell (lambda (db) (set! sent (+ sent 1)) (interrupt-database! db))
+                                             (lambda (thunk) (raise 'no-thread))
+                                             (lambda () (nap 1))))
+                             ;; so the count's statement has begun, and the one interrupt cannot be lost
+                             20)))
+       (list r sent)))))
+
+(test-equal "real workers: a read whose deadline passes while it is queued never runs; the read it queued behind is stopped, and the next answers"
+  '(#t deadline running deadline (ok 0) #t #f (waiting-cancelled done-cancelled))
+  (attempt
+   (lambda ()
+     (with-real-doorway (fresh "queued.db") 1 #f
+       (lambda (d)
+         (let* ((host (new-host)) (running (new-flag)) (ran-b #f) (cells '())
+                (keep (lambda () (let ((c (make-db-cell))) (set! cells (cons c cells)) c)))
+                (a (start! host (lambda ()
+                                  (with-deadline 50
+                                    (lambda ()
+                                      (db-read d (lambda (tx) (flag-set! running) (tx-query-row tx slow-sql))
+                                               keep))))))
+                (in? (await-flag running 2000))
+                ;; b's deadline comes first, while a's count surely holds the one reader
+                (b (start! host (lambda ()
+                                  (with-deadline 20
+                                    (lambda ()
+                                      (db-read d (lambda (tx) (set! ran-b #t) (count-job tx)) keep)))))))
+           (test-host-advance! host 21)
+           (let ((b-cut (answer-kind (answer-of b)))
+                 (a-then (if (answer-of a) 'answered 'running)))
+             (test-host-advance! host 30)
+             (let* ((next (start! host (lambda () (db-read d count-job))))
+                    (answered? (settle! host (list next) 1000)))
+               (list in? b-cut a-then (answer-kind (answer-of a)) (answer-of next) answered?
+                     ran-b (map (lambda (c) (car (db-cell-view c))) cells))))))))))
+
+;; read-outcome : Answer -> Symbol
+(define (read-outcome a)
+  (cond ((not a) 'no-answer)
+        ((eq? (car a) 'ok) 'answered)
+        ((sqlite-interrupt? (cadr a)) 'interrupted)
+        ((db-cancelled? (cadr a)) 'refused)
+        ((db-unavailable? (cadr a)) 'unavailable)
+        (else 'other)))
+
+(define canceller-reads 500)
+
+;; repeat : Natural Any -> (Listof Any)
+(define (repeat n x) (if (= n 0) '() (cons x (repeat (- n 1) x))))
+
+;; canceller-run : -> List
+;; One reader, and a thread that cancels each read's cell the moment it
+;; sees it running, with no pause. On one CPU that thread rarely gets its
+;; turn while a job runs (4 cancels in 500, the build review), so each job
+;; also cancels its own cell after its fifth statement: a second cancel
+;; does nothing. The watchdogs are given no pause either,
+;; so each interrupts without a break until its read is done. At 20 µs a
+;; build that finishes after the ROLLBACK closed no connection in 500 reads;
+;; with no pause it closes the reader within ten (slice 7c, task 2's
+;; mutants). CANCELLER-READS short reads, ten statements each.
+;; Gives the outcomes by kind, (answered interrupted refused unavailable
+;; other no-answer); the cancels made; whether the canceller ended, and
+;; what it raised; the twenty reads after it; and whether every watchdog
+;; ended.
+(define (canceller-run)
+  (with-real-doorway (fresh "canceller.db") 1 #f
+    (lambda (d)
+      (let* ((host (new-host))
+             (k (new-counter))
+             (current #f) (stop? #f) (stopped (new-flag)) (raised #f) (cancels 0)
+             (maker (lambda ()
+                      (let ((c (make-db-cell interrupt-database! (counting-start k) (lambda () #f))))
+                        (set! current c)
+                        c)))
+             (job (lambda (tx)
+                    (let loop ((i 0))
+                      (when (< i 10)
+                        (tx-query-row tx "SELECT count(*) FROM notes")
+                        (when (= i 4) (db-cell-step! current 'cancel))
+                        (loop (+ i 1))))
+                    'read)))
+        (fork-thread
+         (lambda ()
+           (guard (e (#t (set! raised (describe e))))
+             (let loop ((last #f))
+               (unless stop?
+                 (let ((c current))
+                   (if (and c (not (eq? c last)) (eq? (car (db-cell-view c)) 'running))
+                       (begin (db-cell-step! c 'cancel) (set! cancels (+ cancels 1)) (loop c))
+                       (loop last))))))
+           (flag-set! stopped)))
+        (let loop ((i 0) (outcomes '()))
+          (if (< i canceller-reads)
+              (let ((s (start! host (lambda () (db-read d job maker)))))
+                (settle! host (list s) 2000)
+                (loop (+ i 1) (cons (read-outcome (answer-of s)) outcomes)))
+              (begin
+                (set! stop? #t)
+                (let* ((ended (await-flag stopped 2000))
+                       (after (let after-loop ((j 0) (acc '()))
+                                (if (= j 20)
+                                    (reverse acc)
+                                    (let ((s (start! host (lambda () (db-read d count-job)))))
+                                      (settle! host (list s) 1000)
+                                      (after-loop (+ j 1) (cons (answer-of s) acc))))))
+                       (drained (poll 2000 (lambda () (= 0 (cadr (counted k)))))))
+                  (list (map (lambda (kind) (length (filter (lambda (o) (eq? o kind)) outcomes)))
+                             '(answered interrupted refused unavailable other no-answer))
+                        cancels ended raised after drained)))))))))
+
+(define cancelled-hard (attempt canceller-run))
+
+(test-equal "real workers: a non-stop canceller over 500 short reads on one reader closes no connection: no read is refused as unavailable, and none raises anything else"
+  '(0 0 0)
+  (if (and (list? cancelled-hard) (= (length cancelled-hard) 6))
+      (list-tail (car cancelled-hard) 3)
+      cancelled-hard))
+
+(test-equal "real workers: the non-stop canceller stopped at least a fifth of the reads, and every read after it answers"
+  (list #t #t #f (repeat 20 '(ok 0)) #t)
+  (if (and (list? cancelled-hard) (= (length cancelled-hard) 6))
+      (let ((counts (car cancelled-hard)))
+        (list (>= (+ (cadr counts) (caddr counts)) (div canceller-reads 5))
+              (list-ref cancelled-hard 2) (list-ref cancelled-hard 3)
+              (list-ref cancelled-hard 4) (list-ref cancelled-hard 5)))
+      cancelled-hard))
+
+(test-equal "real workers: the readers stop cleanly while a read is being stopped: doorway-stop-readers! returns within 1 s, raising nothing, and the watchdog ends"
+  '(#t deadline #t #f (1 0))
+  (attempt
+   (lambda ()
+     (let ((k (new-counter)))
+       (let ((r (with-real-doorway (fresh "stop-while.db") 1 #f
+                  (lambda (d)
+                    (let* ((host (new-host)) (running (new-flag))
+                           (slow (start! host
+                                         (lambda ()
+                                           (with-deadline 50
+                                             (lambda ()
+                                               (db-read d (lambda (tx) (flag-set! running) (tx-query-row tx slow-sql))
+                                                        (counted-cells k)))))))
+                           (in? (await-flag running 2000)))
+                      (test-host-advance! host 51)
+                      (let* ((returned (new-flag)) (raised #f))
+                        (fork-thread (lambda ()
+                                       (guard (e (#t (set! raised (describe e))))
+                                         (doorway-stop-readers! d))
+                                       (flag-set! returned)))
+                        (list in? (answer-kind (answer-of slow)) (await-flag returned 1000) raised)))))))
+         (poll 1000 (lambda () (= 0 (cadr (counted k)))))
+         (append r (list (counted k))))))))
+
+(test-equal "real workers: a write job running past its deadline is not interrupted: its caller gets the deadline's raise, the job runs on to its end, and its row is committed"
+  '(#t deadline #t #f #t)
+  (attempt
+   (lambda ()
+     (let ((p (fresh "write-late.db")))
+       (with-real-doorway p 1 #t
+         (lambda (d)
+           (let* ((host (new-host)) (running (new-flag)) (ended (new-flag)) (job-raised #f)
+                  (w (start! host
+                             (lambda ()
+                               (with-deadline 50
+                                 (lambda ()
+                                   (db-write d
+                                     (lambda (tx)
+                                       (guard (e (#t (set! job-raised (kind-of e)) (flag-set! ended) (raise e)))
+                                         (tx-execute! tx "INSERT INTO notes(body) VALUES ('late')")
+                                         (flag-set! running)
+                                         (let ((n (tx-query-row tx mid-sql)))
+                                           (flag-set! ended)
+                                           n)))))))))
+                  (in? (await-flag running 2000)))
+             (test-host-advance! host 51)
+             (let* ((done? (await-flag ended 5000))
+                    (committed (poll 2000 (lambda () (= 1 (notes-in p))))))
+               (list in? (answer-kind (answer-of w)) done? job-raised committed)))))))))
 
 (test-end "doorway")
 

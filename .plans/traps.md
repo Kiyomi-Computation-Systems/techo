@@ -571,9 +571,13 @@ it.
   with `build/review-7b-build/snip64.sps`). A cap on the body's bytes does
   not bound it, and ten terms that are one word to the tokenizer (`a A a.`)
   make it a hundred times worse.
-- **Rule:** no `snippet` or `highlight` in a statement that nothing can
-  interrupt. The store's suite holds it: no statement names one, and the
-  case above answers in under 1 s.
+- **And `highlight`:** the square too, 80 times less: 66 ms for that note,
+  4 ms at 16 KiB. An interrupt stops neither inside one row (slice 7c's
+  spike, `research/2026-11-28-slice-7c-interrupt/hl.sps`).
+- **Rule:** no `snippet` at all. `highlight` only on a body under a byte
+  cap, because an interrupt does not bound it: the excerpt's is 16 KiB. The
+  store's suite holds it: only `search-page` names `highlight`, no statement
+  names `snippet`, and the case above answers in under 1 s.
 
 ## Chez may evaluate a call's arguments in any order
 
@@ -593,6 +597,54 @@ it.
   container).
 - **Rule:** the code point below the private-use area is U+D7FF. A sweep of
   every character skips U+D800 to U+DFFF.
+
+## An interrupt in the doorway's ROLLBACK closes the reader for good
+
+- **Seen:** slice 7c's spike. An interrupt that lands in a read's own
+  `ROLLBACK` makes it fail with the transaction open, and the table (R15)
+  closes the connection. Every later job on that thread gets 503 until a
+  restart. A non-stop interrupter closed 446 of 2,000 connections
+  (`research/2026-11-28-slice-7c-interrupt/part2/step.sps`, row 5;
+  `race-close.sps`).
+- **Rule:** nothing interrupts a read once its job has ended. Whatever marks
+  the job done does so before the table's `ROLLBACK`, under the mutex the
+  interrupter takes.
+
+## An interrupt just before a step is lost, and "just" is 155 µs
+
+- **Seen:** slice 7c's spike. SQLite clears the interrupt flag as a statement
+  starts. From a check in Scheme to that clear is 155 µs at the median before
+  the 31-parameter search statement on 3.53.1 (29 µs on 3.45.1): binding
+  takes that long. A deadline landing there ran a 700 ms read whole
+  (`part2/wsize.sps`, `part2/window.sps`).
+- **Rule:** one interrupt does not stop a read for certain. Either interrupt
+  again until the job is done, or say what a read that slips through costs.
+
+## Chez's collector starts threads of its own
+
+- **Happened:** slice 7c, task 2. `tests/test-doorway-threads.sps` counts a
+  child server's threads in `/proc` and expects three readers to be two
+  threads more than one. With a changed doorway it saw three more, 4 runs in
+  6. A collection that finds several threads at work starts collector
+  threads, and they stay. Chez 10.4.1 has no setting for it.
+- **See it again:** `scheme --program
+  .plans/research/2026-11-28-slice-7c-interrupt/part2/gc-threads.sps` forks
+  three threads that allocate and prints 6 threads, not 4.
+- **Rule:** a count of a process's threads is only a count of ours when no
+  collection has run. The test child takes `CHILD_NO_COLLECT=1` for that
+  count.
+
+## Two deadlines due at one instant fire one after another
+
+- **Happened:** slice 7c, task 2. On the server's test host, a running read
+  and a queued read had the same deadline. The first deadline stopped the
+  running read and freed the reader, and the queued read began before its
+  own deadline was handled: 6 trials in 100.
+- **See it again:** `scheme --libdirs "$(make -s libdirs)" --program
+  .plans/research/2026-11-28-slice-7c-interrupt/part2/queued-deadlines.sps 100`
+  prints how many queued reads ran (`b-ran`).
+- **Rule:** real threads move between two timers of one instant. A test that
+  needs one to come first gives it the earlier time.
 
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 

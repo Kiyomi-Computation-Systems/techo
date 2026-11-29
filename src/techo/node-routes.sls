@@ -335,8 +335,9 @@
 
   ;; search-item->json : (Pair Node String) -> Alist
   ;; A search's item, of search-page's row: the node as the list shows it,
-  ;; without its body, and then excerpt, its newest body's opening 240
-  ;; characters (E1): a string, "" for an empty body.
+  ;; without its body, and then excerpt, 240 of its newest body's
+  ;; characters around the first match, or its opening (search-page; D4):
+  ;; a string, "" for an empty body.
   (define (search-item->json row)
     (append (node->json (car row) #f)
             (list (cons "excerpt" (cdr row)))))

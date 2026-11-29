@@ -169,3 +169,24 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 
 - An excerpt does not show where the match is. One that does can come back
   in the same member once slice 7c can interrupt a read.
+
+## Amendment, 2026-11-29: the excerpt shows the match
+
+Status: accepted (owner, 2026-11-29, as slice 7c's D4, D5 and E1 to E4)
+Plan: [slice 7c](../2026-11-28-slice-7c-interrupt.md)
+
+1. **An excerpt is 240 characters of the newest body around its first
+   match,** starting 80 before it, and moved back to fill 240 when the match
+   is near the end. It is the body's own text, with no marks.
+2. **It is the body's opening, as before,** when the body has no match, is
+   over 16 KiB in bytes, or holds U+0001 (the mark that finds the match).
+3. **It may start between a letter and its combining mark.**
+4. **A query still has at most one prefix term.** "Until slice 7c" in the
+   first amendment's point 4 is withdrawn: the limit has no end date.
+
+**Consequences**
+
+- A client cannot tell from the member whether it got a passage or an
+  opening.
+- An excerpt changes for every result whose body holds a match. Nothing else
+  in the answer does.

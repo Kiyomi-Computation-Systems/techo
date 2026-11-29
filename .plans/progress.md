@@ -70,12 +70,16 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 7c: interrupting a read at its deadline** (ADR-0013, item 14; R4).
-The [spike](research/2026-11-28-slice-7c-interrupt.md) is done: no sibling has
-to change. Not planned. Then slice 8, which starts from
+**Slice 8: the change feed,** not planned. It starts from
 [issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
 
-**Slice 7b is merged** (#24, 2026-11-28): `GET /v1/search`, the search index
+**Slice 7c is merged** (#25, 2026-11-29): a read is stopped at its request's
+deadline or its client's close, and a search excerpt shows the match
+([the plan](2026-11-28-slice-7c-interrupt.md), its
+[spike](research/2026-11-28-slice-7c-interrupt.md); ADR-0013 and ADR-0002,
+amended). Its close-out is below.
+
+**Slice 7b is merged** (#24, `c0add41`, 2026-11-28): `GET /v1/search`, the search index
 kept by the store, migration 8, `techo search rebuild`
 ([the plan](2026-11-27-slice-7b-search.md); ADR-0002 to ADR-0005, ADR-0012
 and ADR-0013, amended 2026-11-28). A person can now find a note by its words.
@@ -130,6 +134,14 @@ two hid. Run the store suite on a 3.45.1 before a slice's first push
 **Watch for:** the Akku index gaining chez-http-server 0.12.0 and a chez-websocket
 that admits it. That ends the server's submodule (ADR-0011, amended 2026-11-23).
 Nothing fails when it happens.
+
+**Run on the owner's Mac, 2026-11-29, before slice 7c's merge,** by the
+helper session: macOS 26.7.1, Homebrew SQLite 3.54.1. `make test` ran 45 and
+passed 45 at `beefa0c` and at `01c3f60`, and the doorway suite, with the
+watchdog's threads, passed 136 of 136 ten more times at `01c3f60`. The last
+commit, `a837185` (tests, records and a comment), was not run there. The
+worst excerpt page at the 16 KiB cap took 1,113 ms on the Mac, against 0.35
+to 0.49 s on the Guix host.
 
 **Run on the owner's Mac, 2026-11-28, before slice 7b's merge,** by the
 helper session, at `2f0075a` and again at `5d9ede9`: macOS 26.7.1, Homebrew
@@ -222,7 +234,7 @@ Task `DONE`.
 | 6 | Kinds and props; task transitions | merged, #22 | |
 | 7a | Tags | merged, #23 | |
 | 7b | Search | merged, #24 | |
-| 7c | Interrupting a read at its deadline | spiked, not planned | |
+| 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
 | 8 | The change feed | not planned | |
 | 9 | Docker image and backup | not planned | |
 
@@ -259,6 +271,42 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### Slice 7c: stopping a read (merged 2026-11-29, #25)
+
+- **Built:** a transition table, `(techo read-cell)`, with its suite, diagram
+  and a model-based test; in the doorway, a cell for each read, a cancel at a
+  deadline or a client's close, and a watchdog thread that repeats the
+  interrupt; the search excerpt around the first match. One new suite: 45.
+- **Answered:** writes are never stopped; one 10 s deadline; a close stops a
+  read too; the watchdog; the excerpt's 16 KiB cap; the one-prefix limit and
+  the 16-word cap stay (O1, O2, D1 to D6, E1 to E4).
+- **Moved on:** nothing. Known and left, in the plan's "The build": no test
+  holds the watchdog's 1 ms pause; one test rests on a 20 ms nap; three tests
+  the plan listed were not built.
+- **What the measurement and the reviews caught:**
+  - the measurement: a cancel before the job starts was ignored; done must
+    come before the ROLLBACK, or an interrupt there closes the reader for
+    good; the lost-interrupt window is 155 µs, not a few; a prefix's cost
+    follows the whole server's notes;
+  - the plan's review: a failed thread start gave a 500; the "forgot the
+    mutex" detector could not fail; ADR-0007 wants all three layers;
+  - the build's review: the non-stop canceller test failed every time on one
+    CPU; two tests that could not fail; a constraint and a trap's rule the
+    code had passed. Sound: no interleaving lands an interrupt after a job
+    ends, and no input breaks the excerpt's rule.
+- **Found on the way:** Chez's collector starts threads of its own, which an
+  existing thread count saw once the doorway changed (traps.md).
+- **Run on the owner's Mac before the merge:** see "Run on the owner's Mac"
+  above.
+- **Agents:** six, about 1.9M tokens: the measurement (Opus, 489k, 92 min),
+  the plan's review (Opus, 339k, 32 min), the read-cell table (Sonnet, 74k,
+  2 min), the excerpt (Opus, 278k, 52 min), the doorway (Opus, 407k, 83
+  min), the build's review (Opus, 332k, 28 min). The foreman wrote the guide
+  and changelog.
+- **Learned:** measure before deciding: four parts of the first sketch were
+  wrong, and only running them showed it. And a test that needs two threads
+  to meet should be run on one CPU before it is trusted.
 
 ### Slice 7b: search (merged 2026-11-28, #24)
 

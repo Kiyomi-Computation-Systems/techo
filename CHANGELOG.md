@@ -109,7 +109,8 @@ Each release's changes. Dates are UTC.
   migration adds them: run `techo migrate` with the server stopped.
 - Search: `GET /v1/search?q=` finds your nodes by the words of their title,
   newest body, tags and a Contact's props, newest made first, each item with
-  an `excerpt`, the body's opening 240 characters. It takes the list's
+  an `excerpt`: 240 characters of the body around the first match, or the
+  body's opening when the body is over 16 KiB. It takes the list's
   `state`, `tag`, `parent` and paging, and a `kind`. `q` is Techo's own:
   every word required, `"a phrase"`, one `prefix*`; nothing in it is
   SQLite's syntax. A deleted node is gone from search at once.
@@ -124,6 +125,9 @@ Each release's changes. Dates are UTC.
 
 ### Changed
 
+- A read is stopped when its request passes the 10 second timeout (`504`) or
+  its client hangs up, so it no longer holds a read thread to its end. A
+  write is never stopped.
 - The request log's `address` is the client's address behind proxies, when
   `TECHO_BEHIND_PROXY` finds one in `X-Forwarded-For`. It was always whoever
   connected.

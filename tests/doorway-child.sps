@@ -13,6 +13,8 @@
 ;;;   CHILD_DB         the database file (an absolute path)
 ;;;   CHILD_WCAP       the write queue's cap, default 64
 ;;;   CHILD_READERS    the read threads, default 2
+;;;   CHILD_NO_COLLECT when 1, no collection runs: Chez's collector starts
+;;;                    threads of its own, which a count of threads would see
 ;;;   CHILD_TIMEOUT    a request's timeout in ms, default the program's own
 ;;;   CHEZ_HTTP_*      the server's own (host, port, drain timeout)
 ;;;
@@ -31,7 +33,7 @@
 ;;;
 ;;; Every log line goes to standard output, with its newline, in one write.
 (import (rnrs)
-        (only (chezscheme) getenv sleep make-time)
+        (only (chezscheme) getenv sleep make-time collect-request-handler)
         (circuit)
         (circuit params)
         (circuit router)
@@ -45,6 +47,11 @@
 ;; env : String String -> String
 (define (env name default)
   (let ((v (getenv name))) (if (and v (> (string-length v) 0)) v default)))
+
+;; A collection that finds several threads at work starts collector threads,
+;; which stay. The suite's count of the read threads turns collection off.
+(when (string=? (env "CHILD_NO_COLLECT" "0") "1")
+  (collect-request-handler (lambda () #f)))
 
 ;; ms-sleep : Natural -> Void
 (define (ms-sleep n)

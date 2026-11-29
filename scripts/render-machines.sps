@@ -9,15 +9,18 @@
 ;;; D5 table, for .plans/machines/write.md; with `lifecycle`,
 ;;; (lifecycle-document) renders slice 4b's table, for
 ;;; .plans/machines/lifecycle.md; with `task`, (task-document) renders slice
-;;; 6's task table, for .plans/machines/task.md. `make machines` writes the
-;;; seven files, and tests/test-migrations.sps, tests/test-transaction.sps,
-;;; tests/test-keys.sps, tests/test-login.sps, tests/test-nodes.sps and
-;;; tests/test-tasks.sps hold each to its function.
+;;; 6's task table, for .plans/machines/task.md; with `read-cell`,
+;;; (read-cell-document) renders slice 7c's read cell, for
+;;; .plans/machines/read-cell.md. `make machines` writes the eight files, and
+;;; tests/test-migrations.sps, tests/test-transaction.sps, tests/test-keys.sps,
+;;; tests/test-login.sps, tests/test-nodes.sps, tests/test-tasks.sps and
+;;; tests/test-read-cell.sps hold each to its function.
 (import (rnrs)
         (techo keys)
         (only (techo login) login-document)
         (only (techo nodes) write-document lifecycle-document)
         (only (techo tasks) task-document)
+        (only (techo read-cell) read-cell-document)
         (techo migrations)
         (techo transaction))
 
@@ -31,7 +34,8 @@
                   ((string=? which "write") (write-document))
                   ((string=? which "lifecycle") (lifecycle-document))
                   ((string=? which "task") (task-document))
+                  ((string=? which "read-cell") (read-cell-document))
                   (else (assertion-violation 'render-machines
-                          "name `migrate`, `doorway`, `key`, `login`, `write`, `lifecycle` or `task`"
+                          "name `migrate`, `doorway`, `key`, `login`, `write`, `lifecycle`, `task` or `read-cell`"
                           which))))
 (flush-output-port (current-output-port))

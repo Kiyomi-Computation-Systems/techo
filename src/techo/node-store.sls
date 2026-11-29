@@ -55,8 +55,10 @@
 ;;; state, a move and a link change no word and touch no index. A
 ;;; Contact's words are `nodes.words`, which the statements that write
 ;;; props compute by migration 8's own expression. `search-page` reads a
-;;; body only for its excerpt. A row written straight into the tables, as
-;;; a test's seed is, wants `rebuild-index!` before anything forgets it.
+;;; body only for its excerpt, the passage around its first match, which
+;;; FTS5's highlight finds, and only in a body of at most 16 KiB. A row
+;;; written straight into the tables, as a test's seed is, wants
+;;; `rebuild-index!` before anything forgets it.
 ;;;
 ;;; No condition raised here carries a title, a body, props, a tag or a
 ;;; search's match text: a job's raise is logged whole. A refused write
@@ -97,7 +99,7 @@
   (import (rnrs)
           (only (chez-sqlite3) sql-null sql-null?)
           (only (techo doorway) tx-execute! tx-query tx-query-row)
-          (only (techo search) excerpt-cap))
+          (only (techo search) excerpt-cap excerpt-lead excerpt-body-cap))
 
   ;;; Rows
 
@@ -254,14 +256,34 @@
     (string-append "(SELECT octet_length(r.body) FROM revisions r WHERE r.node = n.id"
                    " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
 
+  ;; fts-body-column : Natural
+  ;; The body's column in nodes_fts, counted from 0, as migration 8
+  ;; declares it: owner, title, body, tags, props. The store's suite holds
+  ;; it against the table.
+  (define fts-body-column 2)
+
   ;; excerpt : String
-  ;; A search's excerpt of node n's newest body, as an SQL expression: its
-  ;; opening excerpt-cap characters, by substr (E1), so text, never NULL,
-  ;; "" for an empty body. substr reads the text only up to a NUL. No
-  ;; snippet nor highlight: their cost is the square of a row's matches
-  ;; (traps.md).
+  ;; A search's excerpt of node n's newest body, as an SQL expression (D4,
+  ;; E1 to E4): one substr of excerpt-cap characters, so text, never NULL,
+  ;; "" for an empty body. It starts at 1, the opening, when the body is
+  ;; over excerpt-body-cap bytes (octet_length, which reads no text) or
+  ;; holds U+0001. Else at excerpt-lead characters before the body's first
+  ;; match, moved back to fill excerpt-cap near the end, and never before
+  ;; 1: the match is the first U+0001 that FTS5's highlight puts before an
+  ;; instance in the body's column, so a body with no match (instr's 0)
+  ;; starts at 1 too. The text is the body's own; no mark reaches it.
+  ;; highlight costs the square of a row's matches and no interrupt stops
+  ;; it inside one row (traps.md), so it is in the CASE's last branch,
+  ;; which SQLite evaluates only when the two before it fail: never over
+  ;; the cap. No snippet. substr and length read the text only up to a
+  ;; NUL.
   (define excerpt
-    (string-append "(SELECT substr(r.body, 1, " (number->string excerpt-cap) ") FROM revisions r WHERE r.node = n.id"
+    (string-append "(SELECT substr(r.body, CASE WHEN octet_length(r.body) > " (number->string excerpt-body-cap) " THEN 1"
+                   " WHEN instr(r.body, char(1)) > 0 THEN 1"
+                   " ELSE max(1, min(instr(highlight(nodes_fts, " (number->string fts-body-column) ", char(1), ''), char(1)) - "
+                   (number->string excerpt-lead) ", length(r.body) - " (number->string (- excerpt-cap 1)) ")) END, "
+                   (number->string excerpt-cap) ")"
+                   " FROM revisions r WHERE r.node = n.id"
                    " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
 
   ;; search-tag : String
@@ -569,8 +591,8 @@
      ;; of, ten places for tags (filter-tag-cap), each a CASE that passes
      ;; on NULL. The cursor is the num of AFTER's row, a purged one too; an
      ;; id that is no node of the owner gives NULL, and so no row (B11).
-     ;; The body is read only for the excerpt: the newest's opening 240
-     ;; characters, by one substr (E1).
+     ;; The body is read only for the excerpt: 240 of the newest's
+     ;; characters around its first match, by one substr (D4).
      (cons 'search-page
            (string-append "SELECT " node-small ", " excerpt
                           " FROM nodes_fts f CROSS JOIN nodes n"
@@ -1134,7 +1156,8 @@
   ;; is on no node; AFTER the id of the last node of the page before: the
   ;; page starts below its row, a purged one too, and an id that is no node
   ;; of the owner gives '(). Each Node has body #f and its tags; the
-  ;; excerpt is the newest body's opening 240 characters, a String (E1). More
+  ;; excerpt, a String, is 240 of the newest body's characters from 80
+  ;; before its first match, or its opening (excerpt, above; D4). More
   ;; than 10 tags is an assertion violation naming the count alone, before
   ;; any statement runs.
   (define (search-page tx owner match state kind parent tags after n)
