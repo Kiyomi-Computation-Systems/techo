@@ -862,10 +862,13 @@ its tags, and a [Contact's words](#a-contact).
 - `"a phrase"` finds the words side by side, in order. A quote with no end
   runs to the end of `q`.
 - `prefix*` finds the words that begin with it: `app*` finds `apple` and
-  `application`. **One prefix a query,** of 2 letters or digits or more.
+  `application`. **One prefix a query,** ending in 2 letters or digits or more: `co-o*` is
+  refused.
 - Nothing else is special. `AND`, `OR`, `NOT`, `-`, `:` and brackets are
   plain text. No `q` is a syntax error.
-- Capitals and accents do not matter: `cafe` finds `Café`.
+- Capitals and most accents do not matter: `cafe` finds `Café`. A letter
+  that is not a plain letter with a mark is itself: `strasse` misses
+  `Straße`.
 - A word is letters and digits. Punctuation splits words: `c++` is searched
   as `c`, and `work-space` as the phrase `"work space"`. A term with no
   letter or digit, such as `++` or an emoji, is left out: alone, it finds
@@ -874,7 +877,9 @@ its tags, and a [Contact's words](#a-contact).
   spaces or punctuation, or by a prefix: `日本*`.
 - **`q` is not folded as a tag is.** Full-width `ｗｏｒｋ` does not find the
   tag `work`. Type `work`.
-- 1 to 256 characters, and at most 10 terms. A term given twice counts once.
+- 1 to 256 characters, at most 10 terms, and **at most 16 words in all**:
+  a phrase of five words counts five, `work-space` two. A term given twice
+  counts once.
 - **Percent-encode `q`.** `+` means a space there: send `+` as `%2B`, `"` as
   `%22`, a space as `%20`.
 - A short prefix, such as `ab*`, reads every word that begins with it. On a
@@ -892,14 +897,9 @@ its tags, and a [Contact's words](#a-contact).
 - `limit` and `after`: [paging](#paging).
 
 **The answer:** the list's items, **newest made first**, each with an
-`excerpt`:
-
-- About 24 words of the body, where most of the words found are, at most 240
-  characters. Plain text, with no marks on the words found.
-- The body's opening words when only the title, the tags or a Contact's
-  words match. `""` for an empty body.
-- `null` for a body over 64 KiB: Techo does not read that much for an
-  excerpt.
+`excerpt`: **the body's opening 240 characters**, plain text, whatever
+the body's size. It is the start of the body, not the place of the match.
+`""` for an empty body.
 
 **A deleted node is gone from search at once.** A node deleted between two
 pages does not stop the paging: send its id as `after`, and the next page

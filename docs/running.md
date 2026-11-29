@@ -295,7 +295,7 @@ Three files live side by side: the database, `-wal` and `-shm`.
 
 - **Deleting a node does not shrink the database file.** The space is wiped and
   used again by later writes.
-- **The search index takes room too:** about two thirds of the size of your
+- **The search index takes room too:** from two thirds to all of the size of your
   nodes' text.
 - **The `-wal` file can grow for a moment** by the size of a deleted node's
   history, then shrinks back to 16 MiB. Keep that much room free: a node with
@@ -375,7 +375,7 @@ The cure: stop the old server and start the new one. No data is lost.
 
 **Upgrading to search (migration 8)** builds the search index from every
 node: about 20 seconds for 200,000 notes. It needs free disk for the index,
-about two thirds of the size of your nodes' text, and as much again for the
+up to the size of your nodes' text, and as much again for the
 `-wal`, which grows until the migration ends.
 
 **Restoring a backup is different.** The server cannot see a file swapped

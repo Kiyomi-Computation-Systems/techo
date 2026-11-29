@@ -112,8 +112,8 @@ disagree, the record wins and this file gets fixed.
   review). The `search rebuild` command's SQL is there too.
 - **A list never selects a body.** A test holds it on the statements' text and
   plans: the answers cannot show it (slice 4's closing review).
-- **Search reads a body only for its excerpt,** and only a newest body of at
-  most 64 KiB (Search, below).
+- **Search reads a body only for its excerpt,** the newest body's opening
+  240 characters (Search, below).
 - **A node's kind never changes** (ADR-0003, amended).
 - **A body is kept once, in its snapshot.** A node's row holds none (ADR-0004,
   amended).
@@ -282,14 +282,16 @@ disagree, the record wins and this file gets fixed.
 - **The store keeps the index, by `forget` before a change and `learn` after
   it,** in the change's own transaction. No trigger. Every path through
   `write-node!` runs both: a refused write learns its unchanged row back
-  before it raises, so a raise caught inside a job leaves the index whole.
+  before it raises. Any other raise leaves the index whole only because the
+  job rolls back: no code catches a raise inside a job.
 - **`forget` must see the row as it was indexed.** A row written straight
   into a table, as a test's seed is, wants a rebuild before the first request.
 - **No character of `q` is SQLite's syntax:** each term is quoted, a quote in
   it doubled. A `q` with U+0000 is refused.
 - **The owner is inside the match,** as a column filter on the owner's hex,
   and again on `nodes`.
-- **`q` is 1 to 256 characters, at most 10 terms, at most one prefix term,**
+- **`q` is 1 to 256 characters, at most 10 terms and 16 words, at most one
+  prefix term,**
   a prefix of at least 2 letters or digits. Repeated terms are dropped. A
   refusal is a 400 before any job. One prefix lasts until slice 7c.
 - **`q` is not folded.**
@@ -298,8 +300,9 @@ disagree, the record wins and this file gets fixed.
 - **A purge forgets the node and sets `words` to `''`.** Its words are gone
   from search at once; their bytes may stay in the file until a rebuild run
   with the server stopped.
-- **An excerpt is at most 24 tokens and 240 characters,** with no marks, and
-  `null` for a body over 64 KiB.
+- **An excerpt is the newest body's opening 240 characters,** always a
+  string. No `snippet` or `highlight`: their cost is the square of a row's
+  matches (traps.md). A match's own excerpt waits for slice 7c.
 - **Search shows a node by its own state,** not its folder's.
 - **The integrity check is `INSERT INTO nodes_fts(nodes_fts, rank)
   VALUES('integrity-check', 1)`.** Without `rank` it checks nothing of the
@@ -307,4 +310,5 @@ disagree, the record wins and this file gets fixed.
 - **FTS5's `secure-delete` stays off,** and there is no prefix index
   (traps.md).
 - **The tokenizer is named once, in the migration.** The one copy of its
-  rules in code is the prefix floor's count of letters and digits.
+  rules in code is `letter-or-digit?`, which the prefix floor and the cap
+  on words both count by.

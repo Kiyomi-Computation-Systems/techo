@@ -32,8 +32,8 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 1. **Search indexes a node's tags and a Contact's words too,** beside the
    raw title and body. This widens point 3.
 2. **The tokenizer is SQLite's `unicode61`.** What is a word is its to say.
-3. **The server reads a body for one more thing: an excerpt,** cut from the
-   raw text by SQLite. It still interprets none.
+3. **The server reads a body for one more thing: an excerpt,** the raw
+   text's opening 240 characters (E1). It still interprets none.
 
 **Consequences**
 

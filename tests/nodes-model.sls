@@ -138,10 +138,9 @@
 ;;; column, a prefix the start of a word), newest made first (nodes.num,
 ;;; the order the world made them in), after the first page's after (a
 ;;; purged node's place too, B11; none after another account's), each the
-;;; list's item with an excerpt: null for a newest body over 64 KiB, else
-;;; a string of at most 240 characters whose words the model does not
-;;; predict. A search-purge (S6) pages a search once, purges its last
-;;; item's node, then pages on after it.
+;;; list's item with an excerpt: the first 240 characters of its newest
+;;; body, compared whole (E1). A search-purge (S6) pages a search once,
+;;; purges its last item's node, then pages on after it.
 ;;;
 ;;; A Twist stands between the decision and its performance. The run uses
 ;;; `as-planned`, which changes nothing; the suite's teeth pass a twisted
@@ -223,8 +222,9 @@
 ;;; Notes' bodies are search words, about 2,300 bytes each and two of
 ;;; 70,000, so a step stops at its 1 MiB budget with fewer than 500 touched,
 ;;; its searches find every Note (S7: as the filter lists them) and two
-;;; with no excerpt; then 4 to 9 requests, as its tables are large to read
-;;; after each.
+;;; whose bodies are over 64 KiB, each excerpt cut to 240 characters as any
+;;; other is; then 4 to 9 requests, as its tables are large to read after
+;;; each.
 ;;;
 ;;; No sequence reaches a bulk move's cap of 1,000 children: the route
 ;;; suite holds it.
@@ -2420,25 +2420,27 @@
                                (search-found? rule n terms)))
               from)))
 
-  ;; excerpt-read-most, excerpt-chars-most : Natural     R1 and H3: 64 KiB of body read, 240 characters shown
-  (define excerpt-read-most 65536)
+  ;; excerpt-chars-most : Natural     E1: an excerpt's 240 characters
   (define excerpt-chars-most 240)
 
-  ;; excerpt-class : MNode -> Symbol
-  ;; What a search's item holds as its excerpt, by the model: null for a
-  ;; newest body over 64 KiB (R1), else text, whose words the model does
-  ;; not predict (excerpt-seen).
-  (define (excerpt-class n) (if (> (utf8-bytes (msnap-body (node-top n))) excerpt-read-most) 'null 'text))
+  ;; excerpt-of : MNode -> String
+  ;; What a search's item holds as its excerpt, by the model: the first
+  ;; 240 characters of N's newest body, the whole of a shorter one (E1).
+  ;; No body the run writes holds a U+0000, where SQLite's substr stops.
+  (define (excerpt-of n)
+    (let ((b (msnap-body (node-top n))))
+      (if (> (string-length b) excerpt-chars-most) (substring b 0 excerpt-chars-most) b)))
 
-  ;; excerpt-seen : Any -> Any     an answer's excerpt as the model compares it
+  ;; excerpt-seen : Any -> Any
+  ;; An answer's excerpt as the model compares it: a string of at most 240
+  ;; characters as it is, else what it is instead.
   (define (excerpt-seen v)
-    (cond ((eq? v 'null) 'null)
-          ((and (string? v) (<= (string-length v) excerpt-chars-most)) 'text)
+    (cond ((and (string? v) (<= (string-length v) excerpt-chars-most)) v)
           ((string? v) (list 'characters (string-length v)))
           (else (list 'not-a-string v))))
 
-  ;; search-item-json : MNode -> Alist     the list's item, and its excerpt (R1)
-  (define (search-item-json n) (sorted (cons (cons "excerpt" (excerpt-class n)) (node-json n #f))))
+  ;; search-item-json : MNode -> Alist     the list's item, and its excerpt (R1, E1)
+  (define (search-item-json n) (sorted (cons (cons "excerpt" (excerpt-of n)) (node-json n #f))))
 
   ;; search-terms-of : SearchQuery -> (U (Listof Term) 'invalid)
   ;; The terms the generator built, or the 400 of a q the plan refuses (by
@@ -4404,11 +4406,13 @@
   ;; refused-queries : (Listof SearchQuery)
   ;; Each q the plan refuses, written by hand, each the 400: none; twice;
   ;; empty; a prefix of one letter (R6); two prefixes (H2); eleven terms
-  ;; (R8); 257 characters (R8); a U+0000 (B1).
+  ;; (R8); seventeen words in two terms, a word and a phrase of sixteen
+  ;; (E2); 257 characters (R8); a U+0000 (B1).
   (define refused-queries
     (list 'missing 'twice
           '(refused "" empty) '(refused "z*" prefix-of-one) '(refused "ze* um*" two-prefixes)
           (list 'refused (join (append search-words absent-words '("\"zebra violet\"")) " ") 'eleven-terms)
+          (list 'refused (string-append "zebra \"" (join (append search-words search-words) " ") "\"") 'seventeen-words)
           (list 'refused (make-string 257 #\z) 'over-256)
           (list 'refused "ze\x0;bra" 'nul)))
 
@@ -4599,11 +4603,11 @@
 
   ;; heavy-crowd-seed? : Natural -> Boolean
   ;; A crowd seed ending in 54 (slice 7b, S8): its Notes have bodies of
-  ;; search words, about 2,300 bytes each and two of 70,000 (over the
-  ;; excerpt's 64 KiB), so a step stops at its 1 MiB budget with fewer
-  ;; than 500 touched and left above 0. As the tables, bodies and all, are
-  ;; read after every request, its script is followed by 4 to 9 requests,
-  ;; not 14 to 27.
+  ;; search words, about 2,300 bytes each and two of 70,000 (over 64 KiB,
+  ;; where an excerpt was once null), so a step stops at its 1 MiB budget
+  ;; with fewer than 500 touched and left above 0. As the tables, bodies
+  ;; and all, are read after every request, its script is followed by 4 to
+  ;; 9 requests, not 14 to 27.
   (define (heavy-crowd-seed? seed) (= 54 (mod seed 100)))
 
   ;; crowd-world : Rng Natural Natural Tag -> World
@@ -4675,7 +4679,7 @@
   ;;   12 to 15 remove Throng, throng, THRONG, throng: 500 a step, then 0 and 0
   ;;   16 the tags list
   ;;   17 a search for zebra, 100 a page: in a heavy crowd every active
-  ;;      Note, two of them with no excerpt (over 64 KiB)
+  ;;      Note, two of them with bodies over 64 KiB
   ;; #f when a node it names is not there.
   (define (crowd-event rng w now0 tag k)
     (let*-values (((key) (rng-pick! rng (key-ids-of tag)))
@@ -5369,7 +5373,8 @@
   ;; list's are (H6, G14, G8, H18', and S7: a filter means what the
   ;; list's means): every item a live node of the account's, each once,
   ;; newest made first, in the state asked, of the kind asked, under the
-  ;; parent asked, carrying every tag asked, its excerpt text or null.
+  ;; parent asked, carrying every tag asked, its excerpt a string of at
+  ;; most 240 characters.
   (define (search-law-breaks w e o)
     (if (and (memq (event-kind e) '(search search-purge)) (eqv? (obs-status o) 200))
         (let* ((spec (event-tagq e))
@@ -5406,8 +5411,8 @@
                             items))
                '()
                (list (format "S7, G6: a search for the tags ~s shows an item that lacks one" tags)))
-           (if (for-all (lambda (i) (memq (get i "excerpt") '(text null))) items) '()
-               (list (format "R1, H3: a search's excerpts are ~s, not each a string of at most 240 characters or null"
+           (if (for-all (lambda (i) (string? (get i "excerpt"))) items) '()
+               (list (format "R1, E1: a search's excerpts are ~s, not each a string of at most 240 characters"
                              (map (lambda (i) (get i "excerpt")) items))))))
         '()))
 
@@ -7087,7 +7092,7 @@
   ;;   search-phrase-not-adjacent    a node with both words of a phrase, not side by side
   ;;   search-older-snapshot-only    a node only an older snapshot's title or body would find
   ;;   search-found-under-trashed    R5: an active or archived node found under a trashed folder
-  ;;   search-excerpt-null           a node found whose newest body is over 64 KiB
+  ;;   search-excerpt-long           a node found whose newest body is over 64 KiB (E1)
   ;;   search-purge-rest-found       S6: a node found after the purged one
   (define (search-aims w e x o)
     (if (not (memq (event-kind e) '(search search-purge)))
@@ -7140,7 +7145,7 @@
                           hits)
                   '(search-found-under-trashed)
                   '())
-              (if (exists (lambda (n) (eq? (excerpt-class n) 'null)) hits) '(search-excerpt-null) '())
+              (if (exists (lambda (n) (> (utf8-bytes (msnap-body (node-top n))) 65536)) hits) '(search-excerpt-long) '())
               (if (and (eq? (event-kind e) 'search-purge)
                        (> (length (expectation-items x)) (event-limit e)))
                   '(search-purge-rest-found)

@@ -11,7 +11,7 @@
 ;;; a value the expectation never is.
 (import (rnrs)
         (only (chezscheme) mkdir directory-list delete-directory file-directory?
-                           current-time time-second time-nanosecond library-directories)
+                           current-time time-second time-nanosecond library-directories real-time)
         (srfi :64)
         (chez-sqlite3)
         (circuit)
@@ -3416,29 +3416,87 @@
         (fold-left (lambda (a s) (if (string=? a "") s (string-append a " " s))) "" acc)
         (loop (- i 1) (cons (string-append "w" (number->string i)) acc)))))
 
-(test-equal "search: the excerpt reads a newest body of at most 65,536 bytes: 65,536 bytes of three-byte characters give a string, 65,537 none; it holds at most 24 tokens and 240 characters; an empty body's is \"\"; a match only in the title gives the body's first words (R1, H3)"
-  (list (list 65536 65537) (list #t #t) #f "" (string-append (words-body 24) "\x2026;") 240)
+;; The excerpt's bodies (E1): 65,536 and 65,537 bytes of three-byte
+;; characters (the old read cap's two sides), 1 MiB, an empty one, 110
+;; characters, 847, astral characters, 240 and 241 characters exactly.
+(define ex-64k (sized-body "needle" 65536))
+(define ex-64k+1 (sized-body "needle" 65537))
+(define ex-1m (sized-body "needle" 1048576))
+(define ex-words (words-body 30))
+(define ex-letters (string-append "needle " (repeated "abcdefghijklmnopqrst " 40)))
+(define ex-astral (string-append "needle " (make-string 300 (integer->char #x1F600))))
+(define ex-240 (string-append "needle " (make-string 233 #\x)))
+(define ex-241 (string-append "needle " (make-string 234 #\x)))
+
+;; opening : String -> String     S's first 240 characters, or S
+(define (opening s) (if (> (string-length s) 240) (substring s 0 240) s))
+
+(test-equal "search: the excerpt is the newest body's opening 240 characters, always a string: of 65,536 and 65,537 bytes and of 1 MiB alike (no read cap); characters, not bytes, three-byte and astral; 240 whole and 241 cut; an empty body's \"\"; a match only in the title gives the body's opening words; the newest snapshot's, not an older one's (E1)"
+  (list (list 65536 65537 1048576) (list 240 #t)
+        (list (opening ex-64k) (opening ex-64k+1) (opening ex-1m) "" ex-words (opening ex-letters)
+              (opening ex-astral) ex-240 (opening ex-241) "the newest body, needle"))
   (attempt
    (lambda ()
      (with-store "fts-excerpt.db"
        (lambda (w r p)
          (w set-up!)
          (w (lambda (tx)
-              (insert-node! tx (nid 1) acct-a "note" "t" (sized-body "needle" 65536) "a/a" "{}" #f '() 10)
-              (insert-node! tx (nid 2) acct-a "note" "t" (sized-body "needle" 65537) "a/a" "{}" #f '() 20)
-              (insert-node! tx (nid 3) acct-a "note" "needle" "" "a/a" "{}" #f '() 30)
-              (insert-node! tx (nid 4) acct-a "note" "needle" (words-body 30) "a/a" "{}" #f '() 40)
-              (insert-node! tx (nid 5) acct-a "note" "t"
-                            (string-append "needle " (repeated "abcdefghijklmnopqrst " 40))
-                            "a/a" "{}" #f '() 50)))
+              (insert-node! tx (nid 1) acct-a "note" "t" ex-64k "a/a" "{}" #f '() 10)
+              (insert-node! tx (nid 2) acct-a "note" "t" ex-64k+1 "a/a" "{}" #f '() 20)
+              (insert-node! tx (nid 3) acct-a "note" "t" ex-1m "a/a" "{}" #f '() 30)
+              (insert-node! tx (nid 4) acct-a "note" "needle" "" "a/a" "{}" #f '() 40)
+              (insert-node! tx (nid 5) acct-a "note" "needle" ex-words "a/a" "{}" #f '() 50)
+              (insert-node! tx (nid 6) acct-a "note" "t" ex-letters "a/a" "{}" #f '() 60)
+              (insert-node! tx (nid 7) acct-a "note" "t" ex-astral "a/a" "{}" #f '() 70)
+              (insert-node! tx (nid 8) acct-a "note" "t" ex-240 "a/a" "{}" #f '() 80)
+              (insert-node! tx (nid 9) acct-a "note" "t" ex-241 "a/a" "{}" #f '() 90)
+              (insert-node! tx (nid 10) acct-a "note" "t" "an older body, needle" "a/a" "{}" #f '() 100)))
+         (w (lambda (tx) (write-node! tx (nid 10) acct-a 1 "t" "the newest body, needle" "a/a" "{}" 'keep "update" 110)))
          (let ((ex (ok-of (r (lambda (tx)
                                (map (lambda (p) (cons (bytevector-u8-ref (node-id (car p)) 0) (cdr p)))
-                                    (search-page tx acct-a (mt acct-a '("needle")) "active" #f 'any '() #f 10)))))))
-           (let ((of (lambda (k) (cdr (assv k ex)))))
-             (list (ok-of (r (lambda (tx) (map car (raw tx "SELECT octet_length(body) FROM revisions ORDER BY node LIMIT 2")))))
-                   (list (and (string? (of 1)) (starts? (of 1) "needle") #t)
-                         (<= (string-length (of 1)) 240))
-                   (of 2) (of 3) (of 4) (string-length (of 5))))))))))
+                                    (search-page tx acct-a (mt acct-a '("needle")) "active" #f 'any '() #f 20)))))))
+           (let ((of (lambda (k) (let ((e (and (list? ex) (assv k ex)))) (if e (cdr e) (list 'missing k))))))
+             (list (ok-of (r (lambda (tx) (map car (raw tx "SELECT octet_length(body) FROM revisions WHERE node IN (?, ?, ?) ORDER BY node"
+                                                        (nid 1) (nid 2) (nid 3))))))
+                   (let ((e (of 1)))
+                     (list (and (string? e) (string-length e))
+                           (and (string? e) (> (bytevector-length (string->utf8 e)) 240))))
+                   (map of (iota* 1 10))))))))))
+
+;; A NUL in a body: SQLite's substr reads text up to its first NUL, so the
+;; excerpt is the characters before it (slice 7b's build review saw
+;; snippet cut it short too).
+(test-equal "search: a body with a NUL gives as its excerpt the characters before the NUL, pinned: SQLite's substr stops there"
+  "ab"
+  (attempt
+   (lambda ()
+     (with-store "fts-excerpt-nul.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx) (insert-node! tx (nid 1) acct-a "note" "needle" "ab\x0;cd needle" "a/a" "{}" #f '() 10)))
+         (let ((page (ok-of (r (lambda (tx) (search-page tx acct-a (mt acct-a '("needle")) "active" #f 'any '() #f 10))))))
+           (if (and (list? page) (= 1 (length page))) (cdar page) page)))))))
+
+;; The cost (E1, traps.md): FTS5's snippet of one note of 65,400 bytes of
+;; "a a a ...", searched for a, took 2.3 s on SQLite 3.45.1 and 5.0 s on
+;; 3.53.1, the square of the row's 32,700 matches; with no snippet the
+;; search takes a few milliseconds. A second is far from both, so a slow
+;; CI runner passes and snippet put back fails.
+(test-equal "search: the cost: one note of 65,400 bytes of \"a a a ...\", searched for a, answers its page in under a second, where snippet took 2 to 5 (E1, traps.md)"
+  (list 1 240 #t)
+  (attempt
+   (lambda ()
+     (with-store "fts-cost.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx) (insert-node! tx (nid 1) acct-a "note" "t" (repeated "a " 32700) "a/a" "{}" #f '() 10)))
+         (let* ((t0 (real-time))
+                (page (ok-of (r (lambda (tx) (search-page tx acct-a (mt acct-a '("a")) "active" #f 'any '() #f 51)))))
+                (ms (- (real-time) t0)))
+           (display (string-append "search cost: one note of 65,400 bytes of a, q=a: " (number->string ms) " ms\n"))
+           (if (and (list? page) (= 1 (length page)) (string? (cdar page)))
+               (list 1 (string-length (cdar page)) (< ms 1000))
+               page)))))))
 
 ;;; The step's budget (R2, S8): bodies of e-acutes, two bytes each, so a
 ;;; count of characters is half a count of bytes.
@@ -3665,11 +3723,19 @@
   '()
   (map car (filter (lambda (s) (contains? (cdr s) " OR ")) node-store-statements)))
 
-;; excerpt-text : String     the excerpt's CASE, as the plan's review pins it (H3)
+;; FTS5's auxiliary functions cost the square of a row's matches, and no
+;; statement here can be interrupted (traps.md, E1).
+(test-equal "statements: none calls snippet, highlight or bm25"
+  '()
+  (map car (filter (lambda (s) (exists (lambda (f) (contains? (string-downcase (cdr s)) f)) '("snippet(" "highlight(" "bm25(")))
+                   node-store-statements)))
+
+;; excerpt-text : String
+;; The excerpt, as the owner decided it (E1): the newest body's opening 240
+;; characters, by one substr in a subquery on the snapshots' key.
 (define excerpt-text
-  (string-append "CASE WHEN (SELECT octet_length(r.body) FROM revisions r WHERE r.node = n.id"
-                 " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)) <= 65536"
-                 " THEN substr(snippet(nodes_fts, 2, '', '', '\x2026;', 24), 1, 240) END"))
+  (string-append "(SELECT substr(r.body, 1, 240) FROM revisions r WHERE r.node = n.id"
+                 " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
 
 ;; without : String String -> String     S with its first SUB taken out
 (define (without s sub)
@@ -3679,13 +3745,15 @@
             ((string=? (substring s i (+ i m)) sub) (string-append (substring s 0 i) (substring s (+ i m) n)))
             (else (loop (+ i 1)))))))
 
-(test-equal "statements: search-page names body only in the excerpt's CASE, which is there once, as decided; the index drives it, newest first, with the owner on nodes, the state, kind and parent as coalesce and CASE, ten tags and the cursor by num (B8, B11, H3)"
-  '(#t #f #t #t #t #t #t #t)
+(test-equal "statements: search-page names body only in the excerpt's substr, which is there once, as decided, with no snippet( nor highlight(; the index drives it, newest first, with the owner on nodes, the state, kind and parent as coalesce and CASE, ten tags and the cursor by num (B8, B11, E1)"
+  '(#t #f #f #f #t #t #t #t #t #t)
   (attempt
    (lambda ()
      (let ((s (statement-of 'search-page)))
        (list (contains? s excerpt-text)
              (contains? (without s excerpt-text) "body")
+             (contains? (string-downcase s) "snippet(")
+             (contains? (string-downcase s) "highlight(")
              (contains? s " FROM nodes_fts f CROSS JOIN nodes n WHERE nodes_fts MATCH ? AND n.num = f.rowid AND n.owner = ? AND n.state = ? AND n.state <> 'purged'")
              (contains? s " AND n.kind = coalesce(?, n.kind)")
              (contains? s " AND CASE ? WHEN 'any' THEN 1 WHEN 'top' THEN n.parent IS NULL ELSE n.parent = ? END")

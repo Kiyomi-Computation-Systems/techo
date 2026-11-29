@@ -64,8 +64,8 @@
 ;;;      slice 7b's: each answer of a search, each kind of term, each
 ;;;      filter and first page's after, each q refused, a node found by one
 ;;;      column alone, S7's partial overlap of tags, R5, S6, and the rare
-;;;      ones (a Contact by its words, an older snapshot's words, no
-;;;      excerpt, a step its budget stopped)
+;;;      ones (a Contact by its words, an older snapshot's words, a body
+;;;      over 64 KiB found, a step its budget stopped)
 ;;;   4. teeth: the oracle given a twisted rule disagrees with the handlers;
 ;;;      each tree, link, slice 6 and search twist on the first seeds whose
 ;;;      run reached what it bends
@@ -1160,8 +1160,8 @@
              (search-at st 'a '((word . "zebra") (word . "nebula")) #f #f '() #f)
              (search-at st 'a '((word . "kumquat")) #f #f '() #f))))
 
-(test-equal "oracle: a search's filters are the list's: the state asked, a kind, every tag; after a node, those made before it; after another account's node, none; each item the list's with its excerpt"
-  (list (map id-of '(87 83)) (list (id-of 82)) (list (id-of 81)) (list (id-of 80)) '() '() 'text 'absent)
+(test-equal "oracle: a search's filters are the list's: the state asked, a kind, every tag; after a node, those made before it; after another account's node, none; each item the list's with its excerpt, the newest body's opening characters (E1)"
+  (list (map id-of '(87 83)) (list (id-of 82)) (list (id-of 81)) (list (id-of 80)) '() '() "umber" 'absent)
   (append
    (map (lambda (e) (found as-planned searched e))
         (list (search-at st 'a '((word . "kumquat")) "trashed" #f '() #f)
@@ -1766,7 +1766,7 @@
 ;; search-q-aims : each q the plan refuses
 (define search-q-aims
   '(search-q-missing search-q-twice search-q-empty search-q-prefix-of-one search-q-two-prefixes search-q-eleven-terms
-    search-q-over-256 search-q-nul))
+    search-q-seventeen-words search-q-over-256 search-q-nul))
 
 ;; search-rule-aims : a node found by one column alone, each of three; S7's
 ;; partial overlap of tags; a phrase whose words are apart; R5's node
@@ -1777,18 +1777,20 @@
 
 ;; rare-search-aims : a Contact found by its words alone (the search
 ;; corpus holds each one's words besides); a node only an older snapshot
-;; holds the words of; a found node with no excerpt (a heavy crowd's); a
-;; step its 1 MiB budget stopped (S8, a heavy crowd's); S6 with a node
-;; found after the purged one (the hand world's oracle holds it besides)
+;; holds the words of; a found node whose body is over 64 KiB, its excerpt
+;; once null (a heavy crowd's); a step its 1 MiB budget stopped (S8, a
+;; heavy crowd's); S6 with a node found after the purged one (the hand
+;; world's oracle holds it besides)
 (define rare-search-aims
-  '(search-needs-props search-older-snapshot-only search-excerpt-null step-budget-stopped search-purge-rest-found))
+  '(search-needs-props search-older-snapshot-only search-excerpt-long step-budget-stopped search-purge-rest-found))
 
 ;; search-floors : (Listof (Pair (Listof Symbol) Natural))
 ;; Each group's floor is about half the fewest seen over three runs of
 ;; 300 (FIRST 1, 1001, 2001): an answer 42 (a parent's 404), a term 158
-;; (three terms), a filter 15 (after a purged node), a refused q 9, a
-;; rule 10 (a node found under a trashed folder); the rare ones 2 (a
-;; Contact by its words alone, an older snapshot's words).
+;; (three terms), a filter 15 (after a purged node), a refused q 7 (9
+;; before E2 made the refused qs nine: twice, FIRST 2001), a rule 10 (a
+;; node found under a trashed folder); the rare ones 2 (a Contact by its
+;; words alone, an older snapshot's words).
 (define search-floors
   (list (cons search-outcome-aims 20) (cons search-term-aims 80)
         (cons search-filter-aims 7) (cons search-q-aims 4)

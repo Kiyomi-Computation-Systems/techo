@@ -1,7 +1,7 @@
 # Slice 7b: search
 
 Date: 2026-11-27
-Status: the owner decided Q1 to Q7 on 2026-11-27 (below). Planned 2026-11-28
+Status: built and reviewed; E1 and E2 (the build review's) decided 2026-11-28 and replace R1's and H3's excerpt. Earlier: the owner decided Q1 to Q7 on 2026-11-27 (below). Planned 2026-11-28
 (from "The second probe" on); the owner decided R1 to R8 on 2026-11-28, each
 as recommended. Reviewed 2026-11-28 (the last section): where it and the
 text above disagree, the review wins. The owner decided H1 to H6 on 2026-11-28 and left R2 as it was. Not built. It follows [7a](2026-11-27-slice-7a-tags.md), merged as #23.
@@ -498,6 +498,51 @@ can drop later.
   model's newest-made-first. Heavy crowds (seeds ending in 54) pass the
   1 MiB budget. The suite takes 85 s, up from 57. Not in the model: S2, S3,
   S5, S9 and S10, which the store's and the routes' suites hold.
+
+### The review of the build (Opus, 2026-11-28)
+
+Read-only, 325k tokens, 26 minutes. Its probes are in
+`build/review-7b-build/`.
+
+- **Blocker, reproduced by the foreman on both versions:** the excerpt.
+  `snippet` costs the square of a row's matches (traps.md): 5 s for one
+  65 KiB note of one word, a page of 101 such notes minutes, inside every
+  cap. R1 and H3 bounded it by bytes; ADR-0013's amendment said the caps
+  bound a search. **E1, decided by the owner 2026-11-28:** the excerpt is
+  the newest body's opening 240 characters, always a string, until slice
+  7c can interrupt a read. No `snippet`. The 64 KiB rule and `null` go.
+- **A long phrase is not capped:** 125 words over a 1 MiB body, 246 ms a
+  note. The caps count terms, not words. **E2, decided by the owner
+  2026-11-28:** at most 16 words in a query, counted over all its terms as
+  the prefix floor counts letters and digits.
+- **Fixed at once:** the 21 code points of B9 now end a prefix's run, with a
+  test for each; a test that `a`, U+0301, `*` is refused (a mutant counting
+  Mn as a letter had survived); the guide's "accents do not matter", its
+  prefix rule and the index's size (two thirds to all of the text); the
+  constraints' sentence on a caught raise.
+- **Found sound, by probes:** no leak between accounts through `q`,
+  `after`, `parent`, `tag` or the excerpt; the index whole after 2,400
+  random jobs over every write; the purge promise on both versions;
+  migration 8 over a version-7 file with every Contact of the corpus.
+- **Notes kept:** a NUL in a body cuts its excerpt short; nothing checks for
+  SQLite 3.44 with FTS5 at the server's start; `words` relies on
+  `json_tree`'s document order; the routes' "no `q` in a 500" test cannot
+  force an FTS5 syntax error, since quoting leaves none to reach.
+
+- **E1 and E2 built** (Opus, 248k tokens, 46 minutes). The interface as it
+  now is, where it differs from "The interface, pinned":
+  - constants `query-cap` 256, `query-term-cap` 10, `query-word-cap` 16,
+    `query-prefix-cap` 1, `prefix-floor` 2, `excerpt-cap` 240;
+    `excerpt-read-cap` and `excerpt-tokens` are gone;
+  - `parse-query` refuses over 16 words, summed over the terms once repeats
+    are dropped; a term with no letter or digit counts none;
+  - `search-page` answers `(Listof (Pair Node String))`; the excerpt is
+    `substr` of the newest body, 1 to 240;
+  - a body with a NUL gives the characters before it, pinned by a test;
+  - no statement calls `snippet`, `highlight` or `bm25`: a test holds it,
+    and a cost test holds the trap's case under 1 s (0 to 2 ms; 2.4 and
+    5.1 s with `snippet` put back).
+  The model compares the excerpt whole; its suite takes about 69 s.
 
 ### Records to amend
 

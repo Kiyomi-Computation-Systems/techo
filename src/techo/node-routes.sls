@@ -48,7 +48,7 @@
 ;;;                                              the account's nodes the query finds, with
 ;;;                                              the list's filters and a kind; newest made
 ;;;                                              first, paged, no bodies, each item the
-;;;                                              list's and its excerpt (a string, or null)
+;;;                                              list's and its excerpt (a string)
 ;;;
 ;;; Every node in an answer has its parent after its state: the id, or
 ;;; null at the top level. A snapshot has none. A node's tags follow its
@@ -333,15 +333,15 @@
   ;; count stopped at 1,000 (H6).
   (define (tag-item->json row) (list (cons "tag" (car row)) (cons "count" (cdr row))))
 
-  ;; search-item->json : (Pair Node (U String #f)) -> Alist
+  ;; search-item->json : (Pair Node String) -> Alist
   ;; A search's item, of search-page's row: the node as the list shows it,
-  ;; without its body, and then excerpt, a string ("" for an empty body),
-  ;; or null where the store read none (a newest body over 64 KiB).
+  ;; without its body, and then excerpt, its newest body's opening 240
+  ;; characters (E1): a string, "" for an empty body.
   (define (search-item->json row)
     (append (node->json (car row) #f)
-            (list (cons "excerpt" (or (cdr row) 'null)))))
+            (list (cons "excerpt" (cdr row)))))
 
-  ;; search-item-next : (Pair Node (U String #f)) -> String
+  ;; search-item-next : (Pair Node String) -> String
   ;; The next of a page ending on ROW: its node's id, as the list's.
   (define (search-item-next row) (node-id->string (node-id (car row))))
 
@@ -1030,12 +1030,12 @@
 
     ;; GET /v1/search?q=&kind=&limit=&after=&state=&parent=&tag=
     ;; q is required, once: parse-query's terms (R8: 1 to 256 characters,
-    ;; no U+0000, 1 to 10 terms, at most one prefix, of 2 letters or
-    ;; digits); kind one kind (parse-kind); the rest the list's, as
-    ;; node-filters judges them. All on the loop's thread, q and kind
-    ;; first; any one refused is the 400, with no job (S9). The answer is
-    ;; the list's page, newest made first, each item with its excerpt; next
-    ;; is the last item's id, as the list's.
+    ;; no U+0000, 1 to 10 terms and 16 words, at most one prefix, of 2
+    ;; letters or digits); kind one kind (parse-kind); the rest the
+    ;; list's, as node-filters judges them. All on the loop's thread, q and
+    ;; kind first; any one refused is the 400, with no job (S9). The answer
+    ;; is the list's page, newest made first, each item with its excerpt;
+    ;; next is the last item's id, as the list's.
     (define (search-nodes req)
       (db-read-as read clock req
                   (lambda ()

@@ -97,7 +97,7 @@
   (import (rnrs)
           (only (chez-sqlite3) sql-null sql-null?)
           (only (techo doorway) tx-execute! tx-query tx-query-row)
-          (only (techo search) excerpt-read-cap excerpt-tokens excerpt-cap))
+          (only (techo search) excerpt-cap))
 
   ;;; Rows
 
@@ -255,13 +255,14 @@
                    " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
 
   ;; excerpt : String
-  ;; A search's excerpt of node n's newest body: FTS5's snippet of the body
-  ;; column (2), no marks, 24 tokens, cut to 240 characters; NULL when the
-  ;; body is over 65,536 bytes (slice 7b's R1 and H3).
+  ;; A search's excerpt of node n's newest body, as an SQL expression: its
+  ;; opening excerpt-cap characters, by substr (E1), so text, never NULL,
+  ;; "" for an empty body. substr reads the text only up to a NUL. No
+  ;; snippet nor highlight: their cost is the square of a row's matches
+  ;; (traps.md).
   (define excerpt
-    (string-append "CASE WHEN " newest-length " <= " (number->string excerpt-read-cap)
-                   " THEN substr(snippet(nodes_fts, 2, '', '', '\x2026;', "
-                   (number->string excerpt-tokens) "), 1, " (number->string excerpt-cap) ") END"))
+    (string-append "(SELECT substr(r.body, 1, " (number->string excerpt-cap) ") FROM revisions r WHERE r.node = n.id"
+                   " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
 
   ;; search-tag : String
   ;; One of a search's ten places for a tag: it passes when its tag is
@@ -568,8 +569,8 @@
      ;; of, ten places for tags (filter-tag-cap), each a CASE that passes
      ;; on NULL. The cursor is the num of AFTER's row, a purged one too; an
      ;; id that is no node of the owner gives NULL, and so no row (B11).
-     ;; The body is read only for the excerpt, and only when the newest is
-     ;; at most 64 KiB (H3).
+     ;; The body is read only for the excerpt: the newest's opening 240
+     ;; characters, by one substr (E1).
      (cons 'search-page
            (string-append "SELECT " node-small ", " excerpt
                           " FROM nodes_fts f CROSS JOIN nodes n"
@@ -1122,7 +1123,7 @@
 
   ;; search-page : Tx Bytevector String String (U String #f) (U 'any #f Bytevector)
   ;;               (Listof String) (U Bytevector #f) Natural
-  ;;               -> (Listof (Pair Node (U String #f)))
+  ;;               -> (Listof (Pair Node String))
   ;; owner match state kind parent tags after n -> up to N of the owner's
   ;; nodes that MATCH finds, newest made first (the index's order), each
   ;; with its excerpt. MATCH is the text FTS5 is handed, (techo search)'s
@@ -1133,7 +1134,7 @@
   ;; is on no node; AFTER the id of the last node of the page before: the
   ;; page starts below its row, a purged one too, and an id that is no node
   ;; of the owner gives '(). Each Node has body #f and its tags; the
-  ;; excerpt is a String, or #f for a newest body over 65,536 bytes. More
+  ;; excerpt is the newest body's opening 240 characters, a String (E1). More
   ;; than 10 tags is an assertion violation naming the count alone, before
   ;; any statement runs.
   (define (search-page tx owner match state kind parent tags after n)
@@ -1146,7 +1147,7 @@
                          (and counted (rarest-first counted))))))
         (if (not bound)
             '()
-            (map (lambda (r) (cons (row->node tx r #f) (col (vector-ref r 12))))
+            (map (lambda (r) (cons (row->node tx r #f) (vector-ref r 12)))
                  (apply tx-query tx (statement 'search-page)
                         (append (list match owner state (or kind sql-null)
                                       (cond ((eq? parent 'any) "any") ((not parent) "top") (else "of"))

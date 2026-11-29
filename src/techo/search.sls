@@ -2,15 +2,15 @@
 ;;; (techo search): slice 7b's search words, judged before any job. Pure: no
 ;;; database, no clock.
 ;;;
-;;;   the caps       256 characters, 10 terms, 1 prefix, a prefix of 2 letters
+;;;   the caps       256 characters, 10 terms, 16 words, 1 prefix, a prefix
+;;;                  of 2 letters; an excerpt's 240 characters
 ;;;   parse-query    a request's q: its terms, or 'invalid
 ;;;   match-text     the terms as FTS5's match, the owner inside it
 ;;;
 ;;; Nothing here raises, and no condition carries a query.
 (library (techo search)
-  (export query-cap query-term-cap query-prefix-cap prefix-floor
-          excerpt-read-cap excerpt-tokens excerpt-cap
-          parse-query match-text)
+  (export query-cap query-term-cap query-word-cap query-prefix-cap prefix-floor
+          excerpt-cap parse-query match-text)
   (import (rnrs))
 
   ;; query-cap : Natural
@@ -21,6 +21,12 @@
   ;; The most terms a q may hold, once repeats are dropped.
   (define query-term-cap 10)
 
+  ;; query-word-cap : Natural
+  ;; The most words a q may hold in all, once repeats are dropped: each
+  ;; term's runs of letters or digits, a phrase's every word, a prefix's
+  ;; too (E2). A term with no such run counts none.
+  (define query-word-cap 16)
+
   ;; query-prefix-cap : Natural
   ;; The most prefix terms a q may hold (until slice 7c).
   (define query-prefix-cap 1)
@@ -29,25 +35,25 @@
   ;; The fewest letters or digits a prefix's last run must hold.
   (define prefix-floor 2)
 
-  ;; excerpt-read-cap : Natural
-  ;; The most bytes of a newest body an excerpt is read from.
-  (define excerpt-read-cap 65536)
-
-  ;; excerpt-tokens : Natural
-  ;; The most tokens in an excerpt.
-  (define excerpt-tokens 24)
-
   ;; excerpt-cap : Natural
-  ;; The most characters in an excerpt.
+  ;; The characters of an excerpt: a newest body's opening ones (E1).
   (define excerpt-cap 240)
 
   ;; Term = (Pair (U 'word 'phrase 'prefix) String)
 
-  ;; letter-or-digit? : Char -> Boolean     general category L* or N*
+  ;; stripped-letter? : Char -> Boolean
+  ;; The 21 code points Chez's tables call letters and unicode61's strip as
+  ;; marks: b, U+19B0, * would reach the index as b* (B9).
+  (define (stripped-letter? c)
+    (let ((n (char->integer c)))
+      (or (<= #x19B0 n #x19C0) (= n #x19C8) (= n #x19C9) (= n #x1CF2) (= n #x1CF3))))
+
+  ;; letter-or-digit? : Char -> Boolean
+  ;; General category L* or N*, but for the stripped letters.
   (define (letter-or-digit? c)
     (and (memq (char-general-category c)
                '(Lu Ll Lt Lm Lo Nd Nl No))
-         #t))
+         (not (stripped-letter? c))))
 
   ;; last-run : String -> Natural
   ;; The length of the last run of letters-or-digits characters in S.
@@ -60,6 +66,15 @@
                    (run (- j 1))
                    (- i j))))
             (else (skip (- i 1))))))
+
+  ;; runs : String -> Natural
+  ;; How many runs of letters-or-digits characters S holds.
+  (define (runs s)
+    (let ((n (string-length s)))
+      (let loop ((i 0) (in? #f) (k 0))
+        (cond ((= i n) k)
+              ((letter-or-digit? (string-ref s i)) (loop (+ i 1) #t (if in? k (+ k 1))))
+              (else (loop (+ i 1) #f k))))))
 
   ;; has-nul? : String -> Boolean
   (define (has-nul? s)
@@ -110,12 +125,13 @@
   ;; parse-query : Any -> (U (Listof Term) 'invalid)
   ;; A request's q as terms, or 'invalid: no string; 0 or over query-cap
   ;; characters (counted before any is read); a U+0000; no term; over
-  ;; query-term-cap terms once repeats are dropped; over query-prefix-cap
-  ;; prefix terms; a prefix whose last run of letters or digits is under
-  ;; prefix-floor. Outside a phrase terms split on white space; a quote ends
-  ;; the word and opens a phrase to the next quote or the end; a word ending
-  ;; in * is a prefix; a * right after a phrase's closing quote makes it one.
-  ;; Never raises.
+  ;; query-term-cap terms once repeats are dropped; over query-word-cap
+  ;; words in all, a word a run of letters or digits, counted over those
+  ;; terms; over query-prefix-cap prefix terms; a prefix whose last run of
+  ;; letters or digits is under prefix-floor. Outside a phrase terms split
+  ;; on white space; a quote ends the word and opens a phrase to the next
+  ;; quote or the end; a word ending in * is a prefix; a * right after a
+  ;; phrase's closing quote makes it one. Never raises.
   (define (parse-query q)
     (if (and (string? q)
              (<= 1 (string-length q) query-cap)
@@ -124,6 +140,7 @@
                (prefixes (filter (lambda (t) (eq? (car t) 'prefix)) terms)))
           (if (and (pair? terms)
                    (<= (length terms) query-term-cap)
+                   (<= (fold-left (lambda (k t) (+ k (runs (cdr t)))) 0 terms) query-word-cap)
                    (<= (length prefixes) query-prefix-cap)
                    (for-all (lambda (t) (>= (last-run (cdr t)) prefix-floor)) prefixes))
               terms

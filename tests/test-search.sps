@@ -1,8 +1,9 @@
 #!r6rs
 ;;; The search suite: slice 7b's (techo search). All pure.
 ;;;
-;;;   the caps          256 and 257 characters, 10 and 11 terms, 1 and 2
-;;;                     prefixes, a prefix's floor 1 and 2
+;;;   the caps          256 and 257 characters, 10 and 11 terms, 16 and 17
+;;;                     words in all, 1 and 2 prefixes, a prefix's floor 1
+;;;                     and 2
 ;;;   the grammar       words, phrases, prefixes, repeats, separators, an
 ;;;                     unclosed phrase, a lone *, punctuation
 ;;;   match-text        its exact text, and a quote doubled
@@ -50,9 +51,8 @@
 ;;; The constants
 
 (test-equal "constants: the pinned numbers"
-  '(256 10 1 2 65536 24 240)
-  (list query-cap query-term-cap query-prefix-cap prefix-floor excerpt-read-cap
-        excerpt-tokens excerpt-cap))
+  '(256 10 16 1 2 240)
+  (list query-cap query-term-cap query-word-cap query-prefix-cap prefix-floor excerpt-cap))
 
 ;;; Words, phrases, prefixes
 
@@ -128,6 +128,21 @@
 (test-equal "a prefix of 1 beside other terms is refused" 'invalid (parse "work a*"))
 (test-equal "a prefix of one letter and a mark is refused (a, U+0903, *)" 'invalid
   (parse (string-append "a" (ch #x0903) "*")))
+;; A non-spacing mark (Mn) is no letter either: FTS5 reads a, U+0301, * as a*.
+(test-equal "a prefix of one letter and a non-spacing mark is refused (a, U+0301, *)" 'invalid
+  (parse (string-append "a" (ch #x0301) "*")))
+;; Twenty-one code points are letters to Chez and marks to unicode61 (B9):
+;; U+19B0 to U+19C0, U+19C8, U+19C9, U+1CF2 and U+1CF3. Each ends a run.
+(test-equal "a prefix of one letter and a code point unicode61 strips is refused, for each of the 21"
+  '()
+  (attempt (lambda ()
+             (filter (lambda (n) (not (eq? 'invalid (parse-query (string #\b (integer->char n) #\*)))))
+                     (append (let loop ((n #x19B0) (acc '())) (if (> n #x19C0) (reverse acc) (loop (+ n 1) (cons n acc))))
+                             '(#x19C8 #x19C9 #x1CF2 #x1CF3))))))
+(test-equal "their neighbours U+19C1 and U+19C7 are letters still"
+  (list (list (cons 'prefix (string #\b (integer->char #x19C1)))) (list (cons 'prefix (string #\b (integer->char #x19C7)))))
+  (attempt (lambda () (list (parse-query (string #\b (integer->char #x19C1) #\*))
+                            (parse-query (string #\b (integer->char #x19C7) #\*))))))
 (test-equal "a prefix of two letters and a mark is taken"
   (list (cons 'prefix (string-append "ab" (ch #x0903))))
   (parse (string-append "ab" (ch #x0903) "*")))
@@ -137,6 +152,47 @@
 (test-equal "a prefix of punctuation is refused" 'invalid (parse "--*"))
 (test-equal "a phrase prefix's last run counts" 'invalid (parse "\"ab c\"*"))
 (test-equal "a phrase prefix's last run, taken" '((prefix . "a bc")) (parse "\"a bc\"*"))
+
+;; The words in all (E2): each term's runs of letters or digits, by the
+;; prefix floor's own rule, summed over the terms once repeats are dropped.
+
+;; phrase-of : (Listof String) -> String     the words as one quoted phrase
+(define (phrase-of ws) (string-append dq (join ws " ") dq))
+
+;; v-words : Natural -> (Listof String)     v1 .. vN, apart from words-n's
+(define (v-words n) (map (lambda (w) (string-append "v" (substring w 1 (string-length w)))) (words-n n)))
+
+(test-equal "a phrase of 16 words is taken" (list (cons 'phrase (join (words-n 16) " ")))
+  (parse (phrase-of (words-n 16))))
+(test-equal "a phrase of 17 words is refused" 'invalid (parse (phrase-of (words-n 17))))
+(test-equal "a word and a phrase of 15 is 16 words, taken; of 16 is 17, refused" '(2 invalid)
+  (attempt (lambda () (list (length (parse-query (string-append "x " (phrase-of (words-n 15)))))
+                            (parse-query (string-append "x " (phrase-of (words-n 16))))))))
+(test-equal "ten terms that sum to 16 words are taken: nine words and a phrase of 7" 10
+  (attempt (lambda () (length (parse-query (string-append (join (words-n 9) " ") " " (phrase-of (v-words 7))))))))
+(test-equal "ten terms that sum to 17 words are refused: nine words and a phrase of 8" 'invalid
+  (parse (string-append (join (words-n 9) " ") " " (phrase-of (v-words 8)))))
+(test-equal "a word's runs count: one word of 16 runs is taken, of 17 refused" '(1 invalid)
+  (attempt (lambda () (list (length (parse-query (join (words-n 16) "-")))
+                            (parse-query (join (words-n 17) "-"))))))
+(test-equal "a prefix counts its runs: a phrase prefix of 16 words is taken, of 17 refused" '(prefix invalid)
+  (attempt (lambda () (list (caar (parse-query (string-append (phrase-of (words-n 16)) "*")))
+                            (parse-query (string-append (phrase-of (words-n 17)) "*"))))))
+(test-equal "a prefix beside a phrase: 15 and ab* is 16, taken; 16 and ab* is 17, refused" '(2 invalid)
+  (attempt (lambda () (list (length (parse-query (string-append (phrase-of (words-n 15)) " ab*")))
+                            (parse-query (string-append (phrase-of (words-n 16)) " ab*"))))))
+(test-equal "a term with no run counts zero: a phrase of 16, ++ and an emoji is taken" 3
+  (attempt (lambda () (length (parse-query (string-append (phrase-of (words-n 16)) " ++ " (ch #x1F600)))))))
+(test-equal "a repeat is dropped before the count: a phrase of 16 twice is taken" 1
+  (attempt (lambda () (length (parse-query (string-append (phrase-of (words-n 16)) " " (phrase-of (words-n 16))))))))
+(test-equal "a word and its prefix are two terms, so two words: 14, ab and ab* is 16, taken; 15 refused" '(3 invalid)
+  (attempt (lambda () (list (length (parse-query (string-append (phrase-of (words-n 14)) " ab ab*")))
+                            (parse-query (string-append (phrase-of (words-n 15)) " ab ab*"))))))
+(test-equal "a mark ends a run, as the floor's rule has it: a, U+0301, b is two words beside 15, refused; beside 14, taken" '(invalid 2)
+  (attempt (lambda () (list (parse-query (string-append (phrase-of (words-n 15)) " a" (ch #x0301) "b"))
+                            (length (parse-query (string-append (phrase-of (words-n 14)) " a" (ch #x0301) "b")))))))
+(test-equal "a run of CJK is one word: a phrase of 15 and 日本語 is taken" 2
+  (attempt (lambda () (length (parse-query (string-append (phrase-of (words-n 15)) " \x65E5;\x672C;\x8A9E;"))))))
 
 ;;; Not a string, and NUL
 
@@ -278,8 +334,8 @@
                (filter (lambda (name) (memq name taken)) (library-exports '(techo search)))))))
 
 (test-equal "names: exactly the pinned interface"
-  '(excerpt-cap excerpt-read-cap excerpt-tokens match-text parse-query prefix-floor
-    query-cap query-prefix-cap query-term-cap)
+  '(excerpt-cap match-text parse-query prefix-floor query-cap query-prefix-cap query-term-cap
+    query-word-cap)
   (attempt (lambda ()
              (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
                         (library-exports '(techo search))))))

@@ -6779,6 +6779,7 @@
   (list "" "state=active" "q" "q=" "q=a&q=b" "q=a&q=a" "q=a%00b" "q=%00"
         (string-append "q=" (make-string 257 #\a))
         "q=a+b+c+d+e+f+g+h+i+j+k" "q=ab*+cd*" "q=a*" "q=%22%22" "q=+" "q=%09" "q=*"
+        "q=%22a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q%22" "q=a+b+c+d+e+f+g+h+i+%22j+k+l+m+n+o+p+q%22"
         "q=a&kind=notes" "q=a&kind=Note" "q=a&kind=" "q=a&kind" "q=a&kind=note&kind=task"
         "q=a&kind=note&kind=note"
         "q=a&state=purged" "q=a&state=Active" "q=a&state=" "q=a&state=active&state=active"
@@ -6807,15 +6808,16 @@
               (append (status+code a) (list jobs)))))))))
  search-refused)
 
-(test-equal "search: q at its caps is taken, each 200 in a read job of its own: 256 characters, 10 terms, a prefix of 2 letters, one of 2 digits after a hyphen (R8, H2)"
-  '((200 1) (200 2) (200 3) (200 4))
+(test-equal "search: q at its caps is taken, each 200 in a read job of its own: 256 characters, 10 terms, a prefix of 2 letters, one of 2 digits after a hyphen, a phrase of 16 words, 10 terms of 16 words (R8, H2, E2)"
+  '((200 1) (200 2) (200 3) (200 4) (200 5) (200 6))
   (attempt
    (lambda ()
      (with-rig "search-caps.db"
        (lambda (g)
          (in-order (lambda (query) (let ((a (search-get g 1 query))) (list (answer-status a) ((rig-reads g)))))
                    (list (string-append "q=" (make-string 256 #\a)) "q=a+b+c+d+e+f+g+h+i+j" "q=ab*"
-                         "q=x-12*")))))))
+                         "q=x-12*" "q=%22a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p%22"
+                         "q=a+b+c+d+e+f+g+h+i+%22j+k+l+m+n+o+p%22")))))))
 
 (test-equal "order: search's 400 comes after the key's shape and before the job: no key 401 and no job; with an unknown key a NUL in q and a bad kind are each the 400 and no job; with a good query an unknown key is 401 in its job, and a parent that is no node 404 in its job"
   '((401 "unauthorized" 0) (400 "invalid_request" 0) (400 "invalid_request" 0)
@@ -6832,7 +6834,7 @@
                 (e (step (search-get g 1 (string-append "q=a&parent=" (nid-text 99))))))
            (list a b c d e)))))))
 
-(test-equal "search: an item is the list's item and then its excerpt, the body's words around the match; no body, no num; next null (R1)"
+(test-equal "search: an item is the list's item and then its excerpt, the body's opening words; no body, no num; next null (R1, E1)"
   (list 200 (list (append (item-json 1 "task" "t1" "text/markdown" 1 now0 now0)
                           (list (cons "excerpt" "a body that holds zqitem and no more"))))
         'null #f #f #t)
@@ -6849,9 +6851,11 @@
                          (map (lambda (j) (filter (lambda (m) (not (equal? (car m) "excerpt"))) j))
                               (items a))))))))))
 
-(test-equal "search: the excerpt is cut to 240 characters from a newest body of 65,536 bytes, and null for one of 65,537 (H3); \"\" for an empty body; a match in the title alone shows the body's opening words"
-  (list '(4 3 2 1)
-        (list "the opening words of a body" "" 'null (string-append "zqexcerpt " (make-string 230 #\x))))
+(test-equal "search: the excerpt is the newest body's opening 240 characters, never null: of 65,536 bytes and of 65,537 alike (E1); \"\" for an empty body; a match in the title alone, or deep in the body, shows the body's opening words, not the match"
+  (list '(5 4 3 2 1)
+        (list (string-append "the opening words " (make-string 222 #\y))
+              "the opening words of a body" ""
+              (string-append "zqexcerpt " (make-string 230 #\x)) (string-append "zqexcerpt " (make-string 230 #\x))))
   (attempt
    (lambda ()
      (with-rig "search-excerpt.db"
@@ -6860,6 +6864,7 @@
          (seed-text! g acct-a 2 "note" "t" (string-append "zqexcerpt " (make-string 65527 #\x)) #f '())
          (seed-text! g acct-a 3 "note" "zqexcerpt" "" #f '())
          (seed-text! g acct-a 4 "note" "zqexcerpt" "the opening words of a body" #f '())
+         (seed-text! g acct-a 5 "note" "t" (string-append "the opening words " (make-string 300 #\y) " zqexcerpt") #f '())
          (let ((a (search-get g 1 "q=zqexcerpt")))
            (list (item-ns a) (map (lambda (j) (member-of j "excerpt")) (items a)))))))))
 

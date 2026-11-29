@@ -562,6 +562,19 @@ it.
 - **Rule:** after seeding tables by hand, rebuild the index before anything
   forgets.
 
+## FTS5's `snippet` costs the square of a row's matches
+
+- **Seen:** one note of 65,400 bytes of `a a a ...`, searched for `a`, with
+  `snippet` of its body: 5.0 s on 3.53.1, 2.3 s on 3.45.1, for that one
+  row. The same search with no `snippet`: under 1 ms. 65,000 bytes of prose
+  and five common words: 370 ms a row (slice 7b's build review; reproduced
+  with `build/review-7b-build/snip64.sps`). A cap on the body's bytes does
+  not bound it, and ten terms that are one word to the tokenizer (`a A a.`)
+  make it a hundred times worse.
+- **Rule:** no `snippet` or `highlight` in a statement that nothing can
+  interrupt. The store's suite holds it: no statement names one, and the
+  case above answers in under 1 s.
+
 ## Chez may evaluate a call's arguments in any order
 
 - **Seen:** `(append (list (bump!)) (list (read-n)))` read the counter

@@ -109,10 +109,10 @@ Each release's changes. Dates are UTC.
   migration adds them: run `techo migrate` with the server stopped.
 - Search: `GET /v1/search?q=` finds your nodes by the words of their title,
   newest body, tags and a Contact's props, newest made first, each item with
-  an `excerpt`. It takes the list's `state`, `tag`, `parent` and paging, and
-  a `kind`. `q` is Techo's own: every word required, `"a phrase"`, one
-  `prefix*`; nothing in it is SQLite's syntax. A deleted node is gone from
-  search at once.
+  an `excerpt`, the body's opening 240 characters. It takes the list's
+  `state`, `tag`, `parent` and paging, and a `kind`. `q` is Techo's own:
+  every word required, `"a phrase"`, one `prefix*`; nothing in it is
+  SQLite's syntax. A deleted node is gone from search at once.
 - The eighth migration builds the search index: about 20 seconds for 200,000
   notes, and disk for the index and the `-wal`. Run `techo migrate` with the
   server stopped. Techo now needs SQLite 3.44 or later, with FTS5.
