@@ -25,7 +25,7 @@
 ;;; Nothing here raises, whatever it is given, and so no condition carries a
 ;;; request's text.
 (library (techo contact)
-  (export parse-contact-props)
+  (export parse-contact-props contact-words)
   (import (rnrs)
           (only (uri easy) uri-string?)
           (only (techo when) real-date?)
@@ -497,4 +497,38 @@
   (define (parse-contact-props x)
     (let ((r (contact x)))
       (if (fail? r) 'invalid r)))
+
+  ;;; The words (slice 7b)
+
+  ;; skipped-members : (Listof String)
+  ;; The members whose string is JSContact's own word, not the person's.
+  (define skipped-members '("kind" "grammaticalGender" "organizationId" "countryCode"))
+
+  ;; contact-words : Props -> String
+  ;; The test oracle for the SQL that fills nodes.words (never the store's
+  ;; source): every string value of the reader's value, in document order
+  ;; (depth first, as written), one space between, but not a string that is
+  ;; the direct value of a member in skipped-members, at any depth. "" when
+  ;; there is none. An object is an alist, an array a vector; a string
+  ;; inside an array is a word whatever the member that holds the array.
+  (define (contact-words props)
+    (let ((found
+           (let walk ((v props) (key #f) (acc '()))
+             ;; acc is the words so far, newest first
+             (cond
+               ((string? v) (if (and key (member key skipped-members)) acc (cons v acc)))
+               ((vector? v)
+                (let loop ((i 0) (acc acc))
+                  (if (= i (vector-length v))
+                      acc
+                      (loop (+ i 1) (walk (vector-ref v i) #f acc)))))
+               ((pair? v)
+                (let loop ((ms v) (acc acc))
+                  (if (null? ms) acc (loop (cdr ms) (walk (cdar ms) (caar ms) acc)))))
+               (else acc)))))
+      (if (null? found)
+          ""
+          (apply string-append
+                 (car (reverse found))
+                 (map (lambda (w) (string-append " " w)) (cdr (reverse found)))))))
 )

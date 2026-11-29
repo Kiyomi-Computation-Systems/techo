@@ -1,8 +1,9 @@
 #!r6rs
 ;;; (techo node-routes): the node routes, slice 4's (D3), slice 4b's
 ;;; lifecycle (L3, L6), slice 5a's tree (T3, T4, T7, T9), slice 5b's links
-;;; (K3), slice 6's props and a Task's three commands (P7, P10, P11), and
-;;; slice 7a's tags (G1 to G8). The imperative shell.
+;;; (K3), slice 6's props and a Task's three commands (P7, P10, P11),
+;;; slice 7a's tags (G1 to G8), and slice 7b's search (R1, R5, R8). The
+;;; imperative shell.
 ;;;
 ;;;   PUT    /v1/nodes/:id                       create, with If-None-Match: * (201), under
 ;;;                                              the JSON's parent when it names one;
@@ -43,6 +44,11 @@
 ;;;                                              200, {"renamed": N, "left": M}, no ETag
 ;;;   POST   /v1/tags/remove                     {"tag"}: a step, 200, {"removed": N,
 ;;;                                              "left": M}, no ETag
+;;;   GET    /v1/search?q=&kind=&state=&parent=&tag=
+;;;                                              the account's nodes the query finds, with
+;;;                                              the list's filters and a kind; newest made
+;;;                                              first, paged, no bodies, each item the
+;;;                                              list's and its excerpt (a string)
 ;;;
 ;;; Every node in an answer has its parent after its state: the id, or
 ;;; null at the top level. A snapshot has none. A node's tags follow its
@@ -65,9 +71,10 @@
 ;;;
 ;;;   1. the key's shape (401), by (techo auth) itself, with no job;
 ;;;   2. the path's id, the path's revision, a link's type and target,
-;;;      `limit`, `after`, `state`, `parent`, `tag`, `direction`, `type`
-;;;      (400); a link whose source is its own target, and a list's `after`
-;;;      of another type than its `type` (400);
+;;;      a search's `q` and `kind`, `limit`, `after`, `state`, `parent`,
+;;;      `tag`, `direction`, `type` (400); a link whose source is its own
+;;;      target, and a list's `after` of another type than its `type`
+;;;      (400);
 ;;;   3. the preconditions: 428 for none, 400 for a bad shape (and for
 ;;;      If-None-Match on any write but a create); a link and a tag's
 ;;;      command take none, and If-Match or If-None-Match on one is the 400,
@@ -90,9 +97,9 @@
 ;;;      404, 412, wrong_state, kind_fixed, then the props' refusal
 ;;;      (invalid_request for props only another kind takes, when a replace
 ;;;      named none; props_too_large; status_fixed). A transition's: 404,
-;;;      412, wrong_state, not_a_task, wrong_status. A list's with a
-;;;      parent: 404 for none. A tag's command's: the step, never 404 or
-;;;      412.
+;;;      412, wrong_state, not_a_task, wrong_status. A list's and a
+;;;      search's with a parent: 404 for none. A tag's command's: the
+;;;      step, never 404 or 412.
 ;;;
 ;;; A write with a body reads its time once the body has come, so a slow
 ;;; upload is stamped with when it arrived; a restore, a state change, a
@@ -157,10 +164,21 @@
 ;;; kind, title, body and content type, the props' Drafts (request-props'
 ;;; answer: a canonical text, or a Task's record of checked values), the
 ;;; tags' stored forms, a parent's id, the path's revision, the event, the
-;;; time, a link's type, target, direction and cursor. Never the request,
-;;; never the parsed JSON, never the props or the tags as read. Nothing
-;;; waits in a job: a body is read in its Reader, between its two jobs.
-;;; Nothing raised here carries a title, a body, props or a tag. The
+;;; time, a link's type, target, direction and cursor, a search's terms.
+;;; Never the request, never the parsed JSON, never the props or the tags
+;;; as read, never q as sent. Nothing waits in a job: a body is read in its
+;;; Reader, between its two jobs.
+;;;
+;;; A search (slice 7b) judges q by (techo search)'s parse-query, a kind
+;;; against node-kinds, and the list's own parameters by node-filters,
+;;; which the list uses too, all on the loop's thread. Its job reads a
+;;; parent as the list's does, then hands search-page match-text of the
+;;; key's own account, its hex, so no text of q is SQLite's syntax and no
+;;; search reaches another account. A node is found by its own state, not
+;;; its folder's (R5). An `after` that is no node of the account is an
+;;; empty page, as the store answers it (B11); a purged one pages on.
+;;;
+;;; Nothing raised here carries a title, a body, props, a tag or q. The
 ;;; database is reached only through db-read-as, db-write-as,
 ;;; db-write-with-body-as and (techo node-store).
 (library (techo node-routes)
@@ -174,7 +192,7 @@
           (only (techo store) account-id)
           (only (techo auth) make-plan db-read-as db-write-as db-write-with-body-as)
           (only (techo requests) query-one query-all take json-type? bad-request)
-          (only (techo nodes) request-cap parse-node-id node-id->string parse-revision etag
+          (only (techo nodes) node-kinds request-cap parse-node-id node-id->string parse-revision etag
                 precondition parse-content content-kind content-title content-body
                 content-content-type content-parent found found-for-create
                 write-event node-command node-state->string string->node-state parse-state-param
@@ -183,15 +201,16 @@
           (only (techo props) request-props draft-for props-command restore-props transition-props
                 stored-props->json)
           (only (techo tasks) task-command)
+          (only (techo search) parse-query match-text)
           (only (techo tags) request-tags filter-tags normalise-tag parse-rename-body
-                parse-remove-body json->tags tag-step-cap)
+                parse-remove-body json->tags tag-step-cap tag-step-bytes)
           (only (techo links) parse-link-type parse-type-param parse-direction parse-link-cursor
                 link-cursor link-command)
           (only (techo node-store) node-in-use? node-head props-of node-of-owner nodes-page
                 snapshot-exists? snapshot-of snapshots-page insert-node! write-node!
                 set-node-state! purge-node! move-node! ancestors has-children? count-children
                 children-heads link-of insert-link! delete-link! links-page
-                tags-page rename-tag! remove-tag!
+                tags-page rename-tag! remove-tag! search-page
                 node-id node-kind node-title node-body node-content-type node-props
                 node-revision node-created node-updated node-state node-parent node-tags
                 snapshot-revision snapshot-title snapshot-body snapshot-content-type
@@ -313,6 +332,18 @@
   ;; A tags list's item, of tags-page's row: tag, and count, the store's
   ;; count stopped at 1,000 (H6).
   (define (tag-item->json row) (list (cons "tag" (car row)) (cons "count" (cdr row))))
+
+  ;; search-item->json : (Pair Node String) -> Alist
+  ;; A search's item, of search-page's row: the node as the list shows it,
+  ;; without its body, and then excerpt, its newest body's opening 240
+  ;; characters (E1): a string, "" for an empty body.
+  (define (search-item->json row)
+    (append (node->json (car row) #f)
+            (list (cons "excerpt" (cdr row)))))
+
+  ;; search-item-next : (Pair Node String) -> String
+  ;; The next of a page ending on ROW: its node's id, as the list's.
+  (define (search-item-next row) (node-id->string (node-id (car row))))
 
   ;; retagged : String -> ((Pair Natural Natural) -> Res)
   ;; A tag's command's answer, of its step's (touched . left): 200,
@@ -625,9 +656,43 @@
   (define (nodes-work state parent tags after limit)
     (lambda (tx account key)
       (let ((owner (account-id account)))
-        (if (and (bytevector? parent) (not (node-head tx owner parent)))
-            (missing owner)
-            (nodes-page tx owner (node-state->string state) parent tags after (+ limit 1))))))
+        (parent-found! tx owner parent)
+        (nodes-page tx owner (node-state->string state) parent tags after (+ limit 1)))))
+
+  ;; parent-found! : Tx Bytevector (U 'any #f Bytevector) -> Void
+  ;; A list's or a search's PARENT, read before its page: an id that is no
+  ;; node of OWNER, or is purged, is the 404, not an empty page; 'any and
+  ;; the top level (#f) read nothing.
+  (define (parent-found! tx owner parent)
+    (when (and (bytevector? parent) (not (node-head tx owner parent)))
+      (missing owner)))
+
+  ;; hex-digits : String
+  (define hex-digits "0123456789abcdef")
+
+  ;; owner-hex : Bytevector -> String
+  ;; OWNER's bytes in lower-case hex, two digits each: the owner as the
+  ;; index's view writes it, lower(hex(owner)).
+  (define (owner-hex owner)
+    (apply string-append
+           (map (lambda (b) (string (string-ref hex-digits (div b 16)) (string-ref hex-digits (mod b 16))))
+                (bytevector->u8-list owner))))
+
+  ;; search-work : (Listof Term) Symbol (U String #f) (U 'any #f Bytevector) (Listof String)
+  ;;               (U Bytevector #f) Natural -> Work
+  ;; A search for TERMS, parse-query's answer judged before the job, in
+  ;; STATE, of KIND (#f: any), under PARENT and with TAGS as the list's,
+  ;; after AFTER, LIMIT + 1 rows. The parent first, as the list's; then
+  ;; search-page with match-text of the key's own account's hex, which the
+  ;; store names again on nodes: the match is the key's owner's, never one
+  ;; the request names (S2). Each row is a node without its body and its
+  ;; excerpt.
+  (define (search-work terms state kind parent tags after limit)
+    (lambda (tx account key)
+      (let ((owner (account-id account)))
+        (parent-found! tx owner parent)
+        (search-page tx owner (match-text (owner-hex owner) terms) (node-state->string state) kind
+                     parent tags after (+ limit 1)))))
 
   ;; tags-work : (U String #f) Natural -> Work
   ;; The account's tags after AFTER, a stored form (#f: from the first),
@@ -638,20 +703,22 @@
 
   ;; rename-work : (Pair String String) Natural -> Work
   ;; One step of renaming FROM to TO, the pair's stored forms judged before
-  ;; the job, on at most tag-step-cap of the account's nodes, at NOW:
+  ;; the job, on at most tag-step-cap of the account's nodes, and past the
+  ;; first only while their newest bodies come to tag-step-bytes, at NOW:
   ;; (renamed . left). The store's step takes a node in each state of
   ;; retag-states and raises only with counts.
   (define (rename-work names now)
     (let ((from (car names)) (to (cdr names)))
       (lambda (tx account key)
-        (rename-tag! tx (account-id account) from to tag-step-cap now))))
+        (rename-tag! tx (account-id account) from to tag-step-cap tag-step-bytes now))))
 
   ;; remove-work : String Natural -> Work
   ;; One step of taking TAG, a stored form, off at most tag-step-cap of the
-  ;; account's nodes, at NOW: (removed . left).
+  ;; account's nodes, bounded by tag-step-bytes as a rename is, at NOW:
+  ;; (removed . left).
   (define (remove-work tag now)
     (lambda (tx account key)
-      (remove-tag! tx (account-id account) tag tag-step-cap now)))
+      (remove-tag! tx (account-id account) tag tag-step-cap tag-step-bytes now)))
 
   ;; revisions-work : Bytevector (U Natural #f) Natural -> Work
   ;; The node first: a missing one is the 404, not an empty page. Answers
@@ -686,6 +753,14 @@
              (head (node-head tx owner id))
              (s (and head (snapshot-of tx owner id n))))
         (if s (cons (cadr head) s) (missing owner)))))
+
+  ;;; The list's filters
+
+  ;; Filters : what a list of nodes and a search share, judged on the
+  ;; loop's thread (node-filters): the page's limit, after (a node's id,
+  ;; or #f), the state's symbol, the parent (parse-parent-param's) and the
+  ;; tags (filter-tags' stored forms). Plain data.
+  (define-record-type filters (fields limit after state parent tags))
 
   ;;; The PUT's upload
 
@@ -753,6 +828,37 @@
     (define (query-after req parse)
       (let ((a (query-one req "after")))
         (if a (parse a) #f)))
+
+    ;; node-filters : Req -> (U Filters 'invalid)
+    ;; The list's ?limit=, ?after=, ?state=, ?parent= and ?tag=, which a
+    ;; search takes too. limit and after as every list's (after a node's
+    ;; id); state one of active, archived and trashed, active when not
+    ;; given; parent a node's id, or null for the top level, every node
+    ;; when not given; tag, repeated, names tags a node must carry, every
+    ;; one: at most tag-filter-cap as sent, each folded as a stored tag is
+    ;; (filter-tags), once the others have passed. 'invalid for any one
+    ;; refused, or (but tag) given twice.
+    (define (node-filters req)
+      (let ((limit (parse-limit (query-one req "limit")))
+            (after (query-after req parse-node-id))
+            (state (parse-state-param (query-one req "state")))
+            (parent (parse-parent-param (query-one req "parent"))))
+        (if (or (eq? limit 'invalid) (eq? after 'invalid) (eq? state 'invalid)
+                (eq? parent 'invalid))
+            'invalid
+            (let ((tags (filter-tags (query-all req "tag"))))
+              (if (eq? tags 'invalid)
+                  'invalid
+                  (make-filters limit after state parent tags))))))
+
+    ;; parse-kind : (U String #f 'invalid) -> (U String #f 'invalid)
+    ;; A search's ?kind=, as query-one gives it: not given (#f) is any
+    ;; kind; one of node-kinds, exactly as written there, is itself.
+    ;; 'invalid for anything else: another case, "", a kind given twice.
+    (define (parse-kind x)
+      (cond ((not x) #f)
+            ((and (string? x) (member x node-kinds)) x)
+            (else 'invalid)))
 
     ;; put-content : Req Bytevector Precondition -> (U Res Upload)
     ;; The body wrap-json-body read, judged here on the loop's thread (the
@@ -907,29 +1013,44 @@
                           (make-plan (node-work id) (lambda (n) (node-answer 200 n))))))))
 
     ;; GET /v1/nodes?limit=&after=&state=&parent=&tag=
-    ;; state is one of active, archived and trashed, active when not given;
-    ;; parent is a node's id, or null for the top level, every node when not
-    ;; given; tag, repeated, names tags a node must carry, every one: at
-    ;; most tag-filter-cap as sent, each folded as a stored tag is
-    ;; (filter-tags). Each is judged in that order, on the loop's thread;
-    ;; any one refused is the 400, with no job.
+    ;; The query as node-filters judges it, on the loop's thread; refused,
+    ;; it is the 400, with no job.
     (define (list-nodes req)
       (db-read-as read clock req
                   (lambda ()
-                    (let ((limit (parse-limit (query-one req "limit")))
-                          (after (query-after req parse-node-id))
-                          (state (parse-state-param (query-one req "state")))
-                          (parent (parse-parent-param (query-one req "parent"))))
-                      (if (or (eq? limit 'invalid) (eq? after 'invalid) (eq? state 'invalid)
-                              (eq? parent 'invalid))
+                    (let ((f (node-filters req)))
+                      (if (eq? f 'invalid)
                           (bad-request)
-                          (let ((tags (filter-tags (query-all req "tag"))))
-                            (if (eq? tags 'invalid)
+                          (let ((limit (filters-limit f)))
+                            (make-plan (nodes-work (filters-state f) (filters-parent f) (filters-tags f)
+                                                   (filters-after f) limit)
+                                       (page-answer limit
+                                                    (lambda (n) (node->json n #f))
+                                                    (lambda (n) (node-id->string (node-id n)))))))))))
+
+    ;; GET /v1/search?q=&kind=&limit=&after=&state=&parent=&tag=
+    ;; q is required, once: parse-query's terms (R8: 1 to 256 characters,
+    ;; no U+0000, 1 to 10 terms and 16 words, at most one prefix, of 2
+    ;; letters or digits); kind one kind (parse-kind); the rest the
+    ;; list's, as node-filters judges them. All on the loop's thread, q and
+    ;; kind first; any one refused is the 400, with no job (S9). The answer
+    ;; is the list's page, newest made first, each item with its excerpt;
+    ;; next is the last item's id, as the list's.
+    (define (search-nodes req)
+      (db-read-as read clock req
+                  (lambda ()
+                    (let ((terms (parse-query (query-one req "q")))
+                          (kind (parse-kind (query-one req "kind"))))
+                      (if (or (eq? terms 'invalid) (eq? kind 'invalid))
+                          (bad-request)
+                          (let ((f (node-filters req)))
+                            (if (eq? f 'invalid)
                                 (bad-request)
-                                (make-plan (nodes-work state parent tags after limit)
-                                           (page-answer limit
-                                                        (lambda (n) (node->json n #f))
-                                                        (lambda (n) (node-id->string (node-id n))))))))))))
+                                (let ((limit (filters-limit f)))
+                                  (make-plan (search-work terms (filters-state f) kind (filters-parent f)
+                                                          (filters-tags f) (filters-after f) limit)
+                                             (page-answer limit search-item->json
+                                                          search-item-next))))))))))
 
     ;; GET /v1/nodes/:id/revisions?limit=&after=
     (define (list-revisions req)
@@ -1070,5 +1191,6 @@
                  (DELETE (link-change 'unlink)))
           (route "/v1/tags" (GET list-tags))
           (route "/v1/tags/rename" (POST (retagger parse-rename-body rename-work "renamed")))
-          (route "/v1/tags/remove" (POST (retagger parse-remove-body remove-work "removed")))))
+          (route "/v1/tags/remove" (POST (retagger parse-remove-body remove-work "removed")))
+          (route "/v1/search" (GET search-nodes))))
 )

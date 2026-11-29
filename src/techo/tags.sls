@@ -2,7 +2,7 @@
 ;;; (techo tags): slice 7a's tags, judged before any job. Pure: no
 ;;; database, no circuit, no clock.
 ;;;
-;;;   the caps            50 a node, 64 folded, 256 sent, 500 a step, 10 a filter
+;;;   the caps            50 a node, 64 folded, 256 sent, 500 a step or 1 MiB of bodies, 10 a filter
 ;;;   normalise-tag       a sent tag's stored form, or 'invalid
 ;;;   request-tags        a PUT's tags member: the stored forms, sorted, distinct
 ;;;   filter-tags         the list's ?tag= values
@@ -38,7 +38,8 @@
 ;;; Nothing here raises but tags->json and json->tags, and their raises are
 ;;; assertion violations with no irritant: no raise carries a tag.
 (library (techo tags)
-  (export tag-cap tag-length-cap tag-raw-cap tag-step-cap tag-filter-cap
+  (export tag-cap tag-length-cap tag-raw-cap tag-step-cap tag-step-bytes
+          tag-filter-cap
           normalise-tag request-tags filter-tags tags->json json->tags
           parse-rename-body parse-remove-body)
   (import (rnrs)
@@ -65,6 +66,11 @@
   ;; tag-step-cap : Natural
   ;; The most nodes one step of a rename or a removal touches (G8).
   (define tag-step-cap 500)
+
+  ;; tag-step-bytes : Natural
+  ;; The most bytes of newest bodies one step reads to index its nodes again
+  ;; (slice 7b's R2). A step always takes one node.
+  (define tag-step-bytes 1048576)
 
   ;; tag-filter-cap : Natural
   ;; The most ?tag= values a list takes, counted as sent (G6).

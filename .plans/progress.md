@@ -70,12 +70,19 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 7a: tags.** [Built](2026-11-27-slice-7a-tags.md) on `slice-7a-tags`:
-the owner decided S1 and G1 to G8 on 2026-11-27, and F1 to F6 on 2026-11-28
-after the build's review. PR #23; run on the Mac (below). Not merged.
+**Slice 7c: interrupting a read at its deadline** (ADR-0013, item 14; R4).
+The [spike](research/2026-11-28-slice-7c-interrupt.md) is done: no sibling has
+to change. Not planned. Then slice 8, which starts from
+[issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
 
-**Slice 7b: search.** [Decided](2026-11-27-slice-7b-search.md), Q1 to Q7, with
-its measurements. Not planned further.
+**Slice 7b is merged** (#24, 2026-11-28): `GET /v1/search`, the search index
+kept by the store, migration 8, `techo search rebuild`
+([the plan](2026-11-27-slice-7b-search.md); ADR-0002 to ADR-0005, ADR-0012
+and ADR-0013, amended 2026-11-28). A person can now find a note by its words.
+
+**Slice 7a is merged** (#23, `4228626`, 2026-11-28): tags, their stored form,
+the filter, the list, rename and removal in steps, migration 7
+([the plan](2026-11-27-slice-7a-tags.md)).
 
 **Slice 6 is merged** (#22, `f6021e1`): props by kind, the When, three task
 commands, four codes, no migration
@@ -115,9 +122,21 @@ error for an expired cursor. Its acceptance cases are in the issue.
 changed since d53e83c. Its docs say to bound a password before verify: Techo's
 bound, 1024 bytes, is under its 64 KiB cap, so nothing changes.
 
+**CI stays on SQLite 3.45.1** (owner, 2026-11-28), older than the container's
+3.53 and the Mac's 3.54: it found slice 7a's sorted filter, which the newer
+two hid. Run the store suite on a 3.45.1 before a slice's first push
+(`build/ci-sqlite/`, traps.md).
+
 **Watch for:** the Akku index gaining chez-http-server 0.12.0 and a chez-websocket
 that admits it. That ends the server's submodule (ADR-0011, amended 2026-11-23).
 Nothing fails when it happens.
+
+**Run on the owner's Mac, 2026-11-28, before slice 7b's merge,** by the
+helper session, at `2f0075a` and again at `5d9ede9`: macOS 26.7.1, Homebrew
+SQLite 3.54.1. `make test` ran 44 and passed 44 both times, and
+`make check-suites` passed. At `2f0075a`, `techo search rebuild` printed
+"the search index is rebuilt: 0 nodes" and its exits were 0, 2 and 1 as
+pinned.
 
 **Run on the owner's Mac, 2026-11-28, before slice 7a's merge,** at `8db1085`,
 by the Mac helper session (SQLite 3.54.1, libsodium 1.0.22, both Homebrew's):
@@ -201,8 +220,9 @@ Task `DONE`.
 | 5a | The tree and move | merged, #19 | |
 | 5b | Links | merged, #20 | |
 | 6 | Kinds and props; task transitions | merged, #22 | |
-| 7a | Tags | built, on `slice-7a-tags` | |
-| 7b | Search | decided, not planned | 7a |
+| 7a | Tags | merged, #23 | |
+| 7b | Search | merged, #24 | |
+| 7c | Interrupting a read at its deadline | spiked, not planned | |
 | 8 | The change feed | not planned | |
 | 9 | Docker image and backup | not planned | |
 
@@ -240,7 +260,38 @@ From [outline.md](outline.md) §14, each for the slice named:
 
 ## Close-outs
 
-### Slice 7a: tags (PR #23, 2026-11-28)
+### Slice 7b: search (merged 2026-11-28, #24)
+
+- **Built:** a pure library, `(techo search)`, the query's parser; migration
+  8, `nodes.words`, the view `nodes_text` and the FTS5 index `nodes_fts`; the
+  store keeps the index around each change, with no trigger; `GET /v1/search`;
+  `techo search rebuild` in `(techo search-rebuild)`. Two new suites: 44.
+- **Answered:** words, phrases and one prefix a query, newest first, no rank;
+  the owner inside the match; at most 10 terms and 16 words; an excerpt that
+  is the body's opening 240 characters (Q1 to Q7, R1 to R8, H1 to H6, E1, E2).
+- **Moved on:** interrupting a read, an excerpt of the match, more than one
+  prefix: slice 7c. Noted, not built: nothing checks for SQLite 3.44 or FTS5
+  as the server starts; `words` relies on `json_tree`'s order.
+- **What the reviews caught that the builders could not:**
+  - the plan's: ten prefixes cost ten single ones; Contact words needed four
+    members left out; a rebuild beside a server;
+  - the build's: FTS5's `snippet` costs the square of a row's matches, so one
+    64 KiB note held a search 5 s (the plan's own flaw); a long phrase was one
+    term; a letter and a stripped mark passed as a 2-letter prefix; two
+    overclaims in the guide. Sound: account isolation, the index over 2,400
+    random jobs, the purge promise, migration 8 over old data.
+- **Run on the owner's Mac before the merge:** see "Run on the owner's Mac"
+  above.
+- **Agents:** seven, about 2.4M tokens: the plan's review (Opus, 441k, 36
+  min), the parser (Sonnet, 75k, 3 min), the store (Opus, 425k, 54 min), the
+  route (Opus, 404k, 53 min), the model (Opus, 499k, 62 min), the build's
+  review (Opus, 325k, 26 min), E1 and E2 (Opus, 248k, 46 min).
+- **Learned:** a cap has to bound every function the statement calls, not
+  only its rows. And the foreman's own edits need the checks an agent's get:
+  two decision records were overwritten by their amendments in one push, and
+  only a later read found it.
+
+### Slice 7a: tags (merged 2026-11-28, #23)
 
 - **Built:** two pure libraries, `(techo chars)` and `(techo tags)`; migration
   7, `node_tags` and `revisions.tags`; four routes (`?tag=` on the list,

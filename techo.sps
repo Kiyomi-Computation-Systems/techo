@@ -7,8 +7,9 @@
 ;;;
 ;;; Exit status: 0 when a command ends well, 2 for a command line or an
 ;;; environment that is refused, 1 for a database that a command refuses or
-;;; cannot use (ADR-0012), and for a `user` command that is refused. Refusals go to standard error, and
-;;; nothing listens before the environment and the database are accepted.
+;;; cannot use (ADR-0012), and for a `user` or `search` command that is
+;;; refused. Refusals go to standard error, and nothing listens before the
+;;; environment and the database are accepted.
 ;;; Without libsodium every command, `help` and `version` too, ends before
 ;;; its first line with chez-sodium's own message and status 255: this
 ;;; program imports its verbs (slice 3's plan, "Smaller choices").
@@ -24,6 +25,7 @@
         (techo serve)
         (only (techo hasher) hasher-open! hasher-stop!)
         (only (techo users) user-add-command! user-password-command!)
+        (only (techo search-rebuild) search-rebuild-command!)
         (only (techo wiring) id-source sodium-hasher program-login-kit program-app
               program-server program-user-kit)
         (techo version))
@@ -134,6 +136,8 @@
   (cond ((eq? command 'serve) (serve!))
         ((eq? command 'migrate) (migrate-command!))
         ((eq? command 'version) (say (current-output-port) "techo " techo-version))
+        ((eq? command 'search-rebuild)
+         (exit (search-rebuild-command! (config-db-path (config!)) migrations)))
         ((eq? (car command) 'user-add)
          (exit (user-add-command! (user-kit!) (cadr command) (caddr command))))
         ((eq? (car command) 'user-password)

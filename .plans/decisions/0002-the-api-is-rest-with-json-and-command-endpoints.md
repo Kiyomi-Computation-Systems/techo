@@ -132,3 +132,40 @@ Plan: [slice 7a](../2026-11-27-slice-7a-tags.md)
    most 500 nodes, and answers how many it changed and how many are left.
    The client repeats it until none is left.
 4. **A tag in a query must be percent-encoded.** A `+` there is a space.
+
+## Amendment, 2026-11-28: search
+
+Status: accepted (owner, 2026-11-28, as slice 7b's R1, R6, R8, H2, H3 and H4)
+Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
+
+1. **`GET /v1/search?q=`** takes the list's `state`, `kind`, `tag`, `parent`,
+   `limit` and `after`, and answers `{"items": [...], "next": id or null}`.
+   An item is the list's item and an `excerpt`.
+2. **Its order is newest made first,** not by id. `after` is still the last
+   item's id: the server reads that node's place from it, purged or not.
+3. **The query is techo's own:** words, all required; `"a phrase"`;
+   `prefix*`. SQLite's syntax never passes through, so no query is a syntax
+   error.
+4. **`q` is 1 to 256 characters and at most 10 terms,** with no U+0000. A
+   prefix is at least 2 letters or digits, and a query has at most one, until
+   slice 7c. Past any of these: 400.
+5. **`q` is not folded.** A full-width query misses a tag.
+6. **An excerpt** is plain text from the body, at most 24 words and 240
+   characters, with no marks; `null` for a body over 64 KiB.
+
+## Amendment, 2026-11-28: the excerpt, and a cap on words
+
+Status: accepted (owner, 2026-11-28, as slice 7b's E1 and E2, after the build's review)
+Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
+
+1. **An excerpt is the newest body's opening 240 characters,** always a
+   string. This replaces point 6 of the amendment above. FTS5's `snippet`
+   cost 5 s for one note of 65 KiB of one word, and nothing can interrupt a
+   read yet.
+2. **A query holds at most 16 words in all,** beside its 10 terms: a phrase
+   is one term however long.
+
+**Consequences**
+
+- An excerpt does not show where the match is. One that does can come back
+  in the same member once slice 7c can interrupt a read.

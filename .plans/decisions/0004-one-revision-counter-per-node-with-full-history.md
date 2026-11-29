@@ -176,3 +176,27 @@ Plan: [slice 7a](../2026-11-27-slice-7a-tags.md)
 5. **`revisions.tags` is behind `body`,** added by `ALTER TABLE`. This is the
    one large column that is not its table's last. The column behind it is
    read only with the body: 0.015 ms more behind 1 MiB.
+
+## Amendment, 2026-11-28: the search index
+
+Status: accepted (owner, 2026-11-28, as slice 7b's R2, R3, R7 and H5)
+Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
+
+1. **No trigger keeps the index.** The store forgets a node before a change
+   and learns it after, in the change's transaction. This replaces "with its
+   trigger on `revisions`" above.
+2. **The index's rowid is `nodes.num`.** It stays inside the database.
+3. **A purge also forgets the node and sets `nodes.words` to `''`.**
+4. **Purged words are gone from search at once.** Their bytes may stay in
+   the index's pages until `techo search rebuild`, and in the `-wal` until a
+   checkpoint. The promise that no byte remains holds for a rebuild run with
+   the server stopped.
+5. **A rename or removal step stops at 500 nodes or 1 MiB of newest bodies,**
+   whichever comes first, and always takes one node. It reads each body to
+   index it again.
+
+**Consequences**
+
+- A step of 500 small nodes holds the writer about 155 ms, against 43 to 68
+  without the index. The cap is not in the API, so it can drop.
+- A replace of a 690 KiB body: 77 ms, against 24.

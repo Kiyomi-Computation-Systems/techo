@@ -121,9 +121,9 @@
 
 ;;; The caps
 
-(test-equal "caps: 50 a node, 64 folded, 256 sent, 500 a step, 10 a filter"
-  '(50 64 256 500 10)
-  (attempt (lambda () (list tag-cap tag-length-cap tag-raw-cap tag-step-cap tag-filter-cap))))
+(test-equal "caps: 50 a node, 64 folded, 256 sent, 500 a step or 1 MiB of bodies, 10 a filter"
+  '(50 64 256 500 1048576 10)
+  (attempt (lambda () (list tag-cap tag-length-cap tag-raw-cap tag-step-cap tag-step-bytes tag-filter-cap))))
 
 ;;; The owner's examples (G3) and the plan's answers
 
@@ -928,7 +928,7 @@
 
 (test-equal "names: exactly the pinned interface"
   '(filter-tags json->tags normalise-tag parse-remove-body parse-rename-body request-tags
-    tag-cap tag-filter-cap tag-length-cap tag-raw-cap tag-step-cap tags->json)
+    tag-cap tag-filter-cap tag-length-cap tag-raw-cap tag-step-bytes tag-step-cap tags->json)
   (attempt (lambda ()
              (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
                         (library-exports '(techo tags))))))

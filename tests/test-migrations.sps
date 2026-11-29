@@ -862,10 +862,10 @@
 (test-equal "shipped list: the list equals its recorded copy"
   (read-datum "tests/shipped-migrations.scm")
   migrations)
-(test-equal "shipped list: the copy is one datum, a list of seven migrations, versions 1 to 7"
-  '(1 2 3 4 5 6 7)
+(test-equal "shipped list: the copy is one datum, a list of eight migrations, versions 1 to 8"
+  '(1 2 3 4 5 6 7 8)
   (let ((r (read-datum "tests/shipped-migrations.scm")))
-    (if (and (list? r) (= (length r) 7)) (map car r) r)))
+    (if (and (list? r) (= (length r) 8)) (map car r) r)))
 (test-equal "shipped list: migration 1 is the one that sets the id"
   '(1 "techo's database" ("PRAGMA application_id = 1952801640"))
   (car migrations))
@@ -920,6 +920,33 @@
               "CREATE INDEX node_tags_node ON node_tags(owner, node)"
               "ALTER TABLE revisions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array')"))
   (let ((m (if (> (length migrations) 6) (list-ref migrations 6) '(7 "none" ())))) (list (cadr m) (caddr m))))
+;; Slice 7b's five statements, pinned by its plan's review: the column; a
+;; Contact's words by json_tree in an UPDATE (a view may not call it:
+;; traps.md), but the members that are JSContact's own words (H1); the
+;; view, a purged node having no snapshot and so no row; the index over it,
+;; the tokenizer named here and nowhere else; and its first fill.
+(test-equal "shipped list: migration 8 is five statements, named search: the words column, its fill for Contacts, the view, the index and its rebuild"
+  (list "search"
+        (list "ALTER TABLE nodes ADD COLUMN words TEXT NOT NULL DEFAULT ''"
+              "UPDATE nodes SET words = coalesce((SELECT group_concat(value, ' ') FROM json_tree(nodes.props) WHERE type = 'text' AND coalesce(key, '') NOT IN ('kind', 'grammaticalGender', 'organizationId', 'countryCode')), '') WHERE kind = 'contact' AND state <> 'purged'"
+              "CREATE VIEW nodes_text AS SELECT n.num AS num, lower(hex(n.owner)) AS owner, n.title AS title, r.body AS body, coalesce((SELECT group_concat(t.tag, ' ' ORDER BY t.tag) FROM node_tags t WHERE t.owner = n.owner AND t.node = n.id), '') AS tags, n.words AS props FROM nodes n JOIN revisions r ON r.node = n.id AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)"
+              "CREATE VIRTUAL TABLE nodes_fts USING fts5(owner, title, body, tags, props, content='nodes_text', content_rowid='num', tokenize='unicode61')"
+              "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"))
+  (let ((m (if (> (length migrations) 7) (list-ref migrations 7) '(8 "none" ())))) (list (cadr m) (caddr m))))
+;; holds? : String String -> Boolean     NEEDLE is somewhere in HAY
+(define (holds? hay needle)
+  (let ((n (string-length needle)) (h (string-length hay)))
+    (let loop ((i 0))
+      (cond ((> (+ i n) h) #f)
+            ((string=? (substring hay i (+ i n)) needle) #t)
+            (else (loop (+ i 1)))))))
+(test-equal "shipped list: the tokenizer is named once in the whole list, in migration 8's index"
+  '(1 #t)
+  (attempt
+   (lambda ()
+     (let ((all (apply append (map caddr migrations))))
+       (list (length (filter (lambda (s) (holds? s "tokenize")) all))
+             (holds? (list-ref (caddr (list-ref migrations 7)) 3) "tokenize='unicode61'"))))))
 (test-equal "shipped list: the id is `tech`"
   #x74656368
   techo-application-id)

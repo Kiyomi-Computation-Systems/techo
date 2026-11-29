@@ -75,4 +75,10 @@
   PRIMARY KEY (owner, tag, node)
 ) STRICT, WITHOUT ROWID"
      "CREATE INDEX node_tags_node ON node_tags(owner, node)"
-     "ALTER TABLE revisions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array')")))
+     "ALTER TABLE revisions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array')"))
+ (8 "search"
+    ("ALTER TABLE nodes ADD COLUMN words TEXT NOT NULL DEFAULT ''"
+     "UPDATE nodes SET words = coalesce((SELECT group_concat(value, ' ') FROM json_tree(nodes.props) WHERE type = 'text' AND coalesce(key, '') NOT IN ('kind', 'grammaticalGender', 'organizationId', 'countryCode')), '') WHERE kind = 'contact' AND state <> 'purged'"
+     "CREATE VIEW nodes_text AS SELECT n.num AS num, lower(hex(n.owner)) AS owner, n.title AS title, r.body AS body, coalesce((SELECT group_concat(t.tag, ' ' ORDER BY t.tag) FROM node_tags t WHERE t.owner = n.owner AND t.node = n.id), '') AS tags, n.words AS props FROM nodes n JOIN revisions r ON r.node = n.id AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)"
+     "CREATE VIRTUAL TABLE nodes_fts USING fts5(owner, title, body, tags, props, content='nodes_text', content_rowid='num', tokenize='unicode61')"
+     "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')")))

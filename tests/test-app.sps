@@ -904,8 +904,10 @@
                     (import-specs path)))
           sources))
 
-(test-equal "imports: only (techo node-routes) imports (techo node-store)"
-  '("src/techo/node-routes.sls")
+;; The routes, and the `search rebuild` command, whose SQL is the store's
+;; (slice 7b).
+(test-equal "imports: only (techo node-routes) and (techo search-rebuild) import (techo node-store)"
+  '("src/techo/node-routes.sls" "src/techo/search-rebuild.sls")
   (attempt (lambda () (importers-of '(techo node-store)))))
 
 (test-equal "imports: only (techo app) imports (techo node-routes)"

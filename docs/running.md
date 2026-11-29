@@ -9,6 +9,9 @@ bytes. Without it, every command (`migrate`, `serve`, even `version`) stops at
 the start with the library's own message and a non-zero status. Install the
 package, then run it again.
 
+SQLite 3.44 or later, built with FTS5, its full-text search. Most builds
+have it.
+
 ## Prepare the database
 
 ```sh
@@ -292,6 +295,8 @@ Three files live side by side: the database, `-wal` and `-shm`.
 
 - **Deleting a node does not shrink the database file.** The space is wiped and
   used again by later writes.
+- **The search index takes room too:** from two thirds to all of the size of your
+  nodes' text.
 - **The `-wal` file can grow for a moment** by the size of a deleted node's
   history, then shrinks back to 16 MiB. Keep that much room free: a node with
   200 MiB of history needs 200 MiB more while it is deleted.
@@ -302,8 +307,10 @@ Three files live side by side: the database, `-wal` and `-shm`.
   and 360 MB of `-wal` for 1 million, 6 s and 500 MB for 3 million. Every
   account's writes wait meanwhile. Past 10 seconds the answer is a `504`, and
   the delete still finishes.
-- A deleted node's text is overwritten in the database file at once. It can
-  stay in the `-wal` until the next write, and it stays in any backup you took.
+- A deleted node's text is overwritten in the database file at once, but for
+  its words in the search index: they stay until
+  [a rebuild](#the-search-index) with the server stopped. The text can stay
+  in the `-wal` until the next write, and it stays in any backup you took.
 
 ## Check it
 
@@ -366,9 +373,48 @@ database moved: the file is at version 3 and this server expects 2; a newer tech
 
 The cure: stop the old server and start the new one. No data is lost.
 
+**Upgrading to search (migration 8)** builds the search index from every
+node: about 20 seconds for 200,000 notes. It needs free disk for the index,
+up to the size of your nodes' text, and as much again for the
+`-wal`, which grows until the migration ends.
+
 **Restoring a backup is different.** The server cannot see a file swapped
 under it, and keeps writing to the old one. Always stop the server before a
 restore.
+
+## The search index
+
+[Search](api.md#search) reads an index inside the database file. Every
+write keeps it up to date. To build it again from the nodes:
+
+```sh
+TECHO_DB_PATH=/var/lib/techo/techo.db make run ARGS='search rebuild'
+```
+
+```
+the search index is rebuilt: 1204 nodes
+```
+
+Run it:
+
+- **to wipe a deleted node's words from the file.** A deleted node is gone
+  from search at once, but its words' bytes can stay in the index's part of
+  the file. **Stop the server first:** only then does the rebuild leave none.
+- **after upgrading SQLite** to a version that splits text into words
+  another way: the old index would go wrong at the next change. If you are
+  not sure, rebuild. It is always safe.
+- if search misses a node it should find, or answers `500`.
+
+It may run while the server runs. Searches answer from the old index until
+it is done. Writes wait for it, and those that wait too long get a `503`:
+send them again. It takes about as long as the upgrade did, and needs the
+same room.
+
+| Status | Meaning |
+|---|---|
+| `0` | Done. It says how many nodes it indexed. |
+| `1` | Refused, with a line on standard error: the database is missing, not migrated, not writable, busy, or migrated under it. |
+| `2` | The command line or a setting is wrong. |
 
 ## When a request fails
 
@@ -405,5 +451,6 @@ wrong setting: the server's own error is printed, and the status is 1.
 | `techo serve` | Runs the server. |
 | `techo user add --username NAME --email EMAIL` | Makes an account. The password is read from standard input. |
 | `techo user password --email EMAIL` | Sets a password and revokes the account's keys. |
+| `techo search rebuild` | Builds the search index again. See [the search index](#the-search-index). |
 | `techo version` | Prints the version. |
 | `techo help` | Lists the commands. |

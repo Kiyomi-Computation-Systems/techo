@@ -228,6 +228,7 @@ Your **active** nodes, in id order, **without their bodies**. [Paged](#paging).
   [folders](#folders).
 - `?tag=work` lists the nodes that carry a tag, and `&tag=` again those that
   carry every one. See [tags](#tags).
+- To find nodes by their words, [search](#search).
 
 ### `GET /v1/nodes/{id}/revisions`
 
@@ -296,8 +297,11 @@ nothing else. It cannot be undone.
   second for 200 MiB. Other writes wait meanwhile.
 - It does not reach your backups. Its times, and the fact that it existed, stay
   in the database.
-- The text is wiped from the database file at once. A copy can stay in the
-  `-wal` file beside it until the next write.
+- It is gone from [search](#search) at once.
+- The text is wiped from the database file at once, but for the search
+  index: its words can stay there until `techo search rebuild` runs with the
+  server stopped (see [the search index](running.md#the-search-index)). A
+  copy can stay in the `-wal` file beside it until the next write.
 
 **If an answer never arrives,** send it again. For the four `POST`s a `412` then
 means the first try may have got through: read the node. For the `DELETE` a
@@ -651,6 +655,10 @@ A member in **bold** must be there in each entry. A `name` needs its
 - A date may be partial: a year alone, a year and a month, or a month and a
   day with no year. 29 February with no year is a date.
 - **The contact's full name is the node's `title`.** Props hold its parts.
+- **[Search](#search) finds a Contact by its words:** every string in its
+  props, in order: names, emails, phone numbers, addresses, labels, links,
+  pronouns. Not the strings of `kind`, `grammaticalGender`, `organizationId`
+  and `countryCode`, nor a map's ids.
 
 **Where Techo is stricter than JSContact, or checks less:**
 
@@ -809,7 +817,9 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
 {"removed":12,"left":0}
 ```
 
-- Each call changes at most 500 nodes. **Call it again until `left` is `0`.**
+- Each call changes at most 500 nodes, and fewer when their bodies are
+  large: it stops once their bodies pass 1 MiB in all, but always changes
+  one. **Call it again until `left` is `0`.**
 - A rename onto a tag that exists merges them: a node with both keeps one.
 - It changes nodes in every state, trashed ones too.
 - No `If-Match`: it names no one node. `If-Match` or `If-None-Match` is a
@@ -825,6 +835,82 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
   - restoring a revision made before it, even the newest, brings the old tag
     back.
 - `left` can grow between calls, if someone adds the tag meanwhile.
+
+### Search
+
+`GET /v1/search?q=` finds your nodes by their words.
+
+```sh
+curl -H "Authorization: Bearer $KEY" \
+  'http://127.0.0.1:8080/v1/search?q=apples%20%22green%20pears%22'
+```
+
+```json
+{"items":[{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
+ "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":["errands"],
+ "revision":2,"created":1795515226123,"updated":1795515300000,
+ "excerpt":"* apples\n* green pears"}],"next":null}
+```
+
+**What it searches:** a node's title, its body (the newest revision only),
+its tags, and a [Contact's words](#a-contact).
+
+**The query, `q`:**
+
+- Words, split at spaces. **Every word must be there:** `apples pears`
+  finds the nodes that hold both.
+- `"a phrase"` finds the words side by side, in order. A quote with no end
+  runs to the end of `q`.
+- `prefix*` finds the words that begin with it: `app*` finds `apple` and
+  `application`. **One prefix a query,** ending in 2 letters or digits or more: `co-o*` is
+  refused.
+- Nothing else is special. `AND`, `OR`, `NOT`, `-`, `:` and brackets are
+  plain text. No `q` is a syntax error.
+- Capitals and most accents do not matter: `cafe` finds `Café`. A letter
+  that is not a plain letter with a mark is itself: `strasse` misses
+  `Straße`.
+- A word is letters and digits. Punctuation splits words: `c++` is searched
+  as `c`, and `work-space` as the phrase `"work space"`. A term with no
+  letter or digit, such as `++` or an emoji, is left out: alone, it finds
+  nothing.
+- Text with no spaces, such as Japanese, is found only by a run between
+  spaces or punctuation, or by a prefix: `日本*`.
+- **`q` is not folded as a tag is.** Full-width `ｗｏｒｋ` does not find the
+  tag `work`. Type `work`.
+- 1 to 256 characters, at most 10 terms, and **at most 16 words in all**:
+  a phrase of five words counts five, `work-space` two. A term given twice
+  counts once.
+- **Percent-encode `q`.** `+` means a space there: send `+` as `%2B`, `"` as
+  `%22`, a space as `%20`.
+- A short prefix, such as `ab*`, reads every word that begins with it. On a
+  large account it can take a second or more.
+
+**The rest of the query** is the [list's](#get-v1nodes):
+
+- `state`: `active` unless you ask; `archived` or `trashed` instead. **A node
+  is found by its own state,** not its folder's: a Note in a trashed Project
+  is found as active.
+- `kind`: one of the five. Without it, every kind.
+- `tag`: the nodes that carry every tag named, as in
+  [nodes by tag](#nodes-by-tag).
+- `parent`: one node's children, or `null` for the top level.
+- `limit` and `after`: [paging](#paging).
+
+**The answer:** the list's items, **newest made first**, each with an
+`excerpt`: **the body's opening 240 characters**, plain text, whatever
+the body's size. It is the start of the body, not the place of the match.
+`""` for an empty body.
+
+**A deleted node is gone from search at once.** A node deleted between two
+pages does not stop the paging: send its id as `after`, and the next page
+starts where it was.
+
+What can go wrong: a `400` `invalid_request` for `q` missing, given twice,
+empty, past its caps, holding U+0000, with nothing to search for (only
+spaces, `""`), with two prefixes, or a prefix of under 2 letters or digits;
+for a `kind` that is not one of the five, or given twice; for a `state`,
+`parent`, `tag`, `limit` or `after` the list refuses. A `parent` that is no
+node of yours is a `404`.
 
 ### What can go wrong with a node
 
@@ -851,6 +937,7 @@ A `400` `invalid_request` is one of:
 
 - a bad id, revision, `limit`, `after`, `state`, `parent`, `tag`, `direction`
   or link type, or a link from a node to itself;
+- a bad `q` or `kind` in a [search](#search);
 - more than 10 `tag`s in a list's query;
 - a bad `If-Match` or `If-None-Match`: both at once, `If-None-Match` that is not
   `*`, `If-None-Match` on a restore, a change of state, a move or a `DELETE`,
@@ -900,8 +987,8 @@ other key. To replace a key's secret, use that key.
 
 ## Paging
 
-`GET /v1/keys`, `GET /v1/nodes`, a node's revisions, a node's links and
-`GET /v1/tags` take:
+`GET /v1/keys`, `GET /v1/nodes`, a node's revisions, a node's links,
+`GET /v1/tags` and `GET /v1/search` take:
 
 - `limit`: how many, 1 or more. Default `50`. Over `100` counts as `100`. Anything
   else is a `400`.
@@ -911,7 +998,9 @@ other key. To replace a key's secret, use that key.
 revisions both are revision numbers, and the page starts below `after`. For a
 node's links both are a type and an id, as `mentions:<id>`. For the tags both
 are a tag, so **percent-encode `next` as `after`**, `+` as `%2B`. Sent as it
-is, `c++` reads as `c`, and you get the same page back, forever.
+is, `c++` reads as `c`, and you get the same page back, forever. A search's
+page is newest made first, and `next` is still the last node's id: an
+`after` that is no node of yours gives an empty page.
 
 ## Times
 

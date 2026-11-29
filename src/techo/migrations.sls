@@ -155,7 +155,23 @@
   PRIMARY KEY (owner, tag, node)
 ) STRICT, WITHOUT ROWID"
                       "CREATE INDEX node_tags_node ON node_tags(owner, node)"
-                      "ALTER TABLE revisions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array')"))))
+                      "ALTER TABLE revisions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags) AND json_type(tags) = 'array')"))
+          ;; Slice 7b. A Contact's words, worked out by json_tree here and
+          ;; by the same expression in the store, kept in a column: a view
+          ;; that calls a table function breaks the index's rebuild and its
+          ;; integrity check (traps.md). The members that are JSContact's
+          ;; own words are left out (H1). The view is the index's content,
+          ;; one row a node with a snapshot (a purged node has none), its
+          ;; rowid `num` (ADR-0004); the owner in hex is a column every
+          ;; match names. The tokenizer is named here and nowhere else (Q3).
+          ;; The rebuild reads every node's newest body, in this
+          ;; migration's one transaction.
+          (list 8 "search"
+                (list "ALTER TABLE nodes ADD COLUMN words TEXT NOT NULL DEFAULT ''"
+                      "UPDATE nodes SET words = coalesce((SELECT group_concat(value, ' ') FROM json_tree(nodes.props) WHERE type = 'text' AND coalesce(key, '') NOT IN ('kind', 'grammaticalGender', 'organizationId', 'countryCode')), '') WHERE kind = 'contact' AND state <> 'purged'"
+                      "CREATE VIEW nodes_text AS SELECT n.num AS num, lower(hex(n.owner)) AS owner, n.title AS title, r.body AS body, coalesce((SELECT group_concat(t.tag, ' ' ORDER BY t.tag) FROM node_tags t WHERE t.owner = n.owner AND t.node = n.id), '') AS tags, n.words AS props FROM nodes n JOIN revisions r ON r.node = n.id AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)"
+                      "CREATE VIRTUAL TABLE nodes_fts USING fts5(owner, title, body, tags, props, content='nodes_text', content_rowid='num', tokenize='unicode61')"
+                      "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"))))
 
   ;; latest-version : (Listof Migration) -> Natural
   (define (latest-version ms)

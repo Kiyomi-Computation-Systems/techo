@@ -269,12 +269,15 @@
   (make-file! p '("PRAGMA application_id = 42" "CREATE TABLE t (x)" "INSERT INTO t VALUES (1)")))
 
 ;; The shipped schema, as the file's facts count it: accounts, api_keys, the
-;; index, and the automatic indexes of the primary and unique keys, and migration 5's index.
+;; index, and the automatic indexes of the primary and unique keys, and migration 5's index;
+;; migration 8 adds six: the view, the index and its four tables.
 (define shipped-latest (latest-version migrations))
-(define shipped-objects 19)
+(define shipped-objects 25)
 ;; A version no shipped migration reaches: what "a file from a newer Techo" holds.
 (define ahead-version (+ shipped-latest 1))
-(define shipped-tables '("accounts" "api_keys" "changes" "links" "node_tags" "nodes" "revisions"))
+(define shipped-tables '("accounts" "api_keys" "changes" "links" "node_tags" "nodes"
+                         "nodes_fts" "nodes_fts_config" "nodes_fts_data" "nodes_fts_docsize" "nodes_fts_idx"
+                         "revisions"))
 
 ;; applied-lines : (Listof Natural) -> (Listof String)
 ;; The lines `techo migrate` prints for the versions it applied.
@@ -2104,6 +2107,75 @@
         (call! kb "tg:b-by-work" 'get "/v1/nodes?tag=work" '() #f)
         (call! kb "tg:b-by-jp" 'get "/v1/nodes?tag=%E6%97%A5%E6%9C%AC" '() #f)))))
 
+;; --- search over the wire (slice 7b): the observing -------------------------
+
+(define nd-sr-a "search pw of the first")
+(define nd-sr-b "search pw of the second")
+(define (sr-id n)
+  (string-append "0190b3a4-5c6d-7e8f-9a0b-0000000300" (if (< n 16) "0" "") (string-downcase (number->string n 16))))
+
+;; sr-doc : String String String -> String     a note's JSON: TITLE, BODY and TAGS (JSON text)
+(define (sr-doc title body tags)
+  (string-append "{\"kind\":\"note\",\"title\":\"" title "\",\"body\":\"" body
+                 "\",\"content_type\":\"text/plain\",\"tags\":" tags "}"))
+
+;; observe-search! : String -> Void
+;; One note made, found by search, found again after `techo search
+;; rebuild` run beside the server, purged, found no more; then, with the
+;; server stopped, the rebuild that leaves no byte of its words in the
+;; file (H5, R3); and the command's own refusals.
+(define (observe-search! dir)
+  (define db (string-append dir "/search.db"))
+  (define env (list (string-append "TECHO_DB_PATH=" db)))
+  (define (add! name pw user)
+    (id-of-added (run-cli-in dir name (string-append pw "\n") '() env
+                             (list "user" "add" "--username" user "--email" (string-append user "@example.com")))))
+  (obs-set! "sr:migrate" (car (run-cli-in dir "srmigrate" "" '() env '("migrate"))))
+  (obs-set! "sr:a-id" (add! "sr-add-a" nd-sr-a "searcha"))
+  (obs-set! "sr:b-id" (add! "sr-add-b" nd-sr-b "searchb"))
+  (obs-set! "sr:cmd-bare" (cli! dir "sr-bare" "" '() env '("search")))
+  (obs-set! "sr:cmd-unknown" (cli! dir "sr-unknown" "" '() env '("search" "index")))
+  (obs-set! "sr:cmd-extra" (cli! dir "sr-extra" "" '() env '("search" "rebuild" "--force")))
+  (obs-set! "sr:cmd-missing" (cli! dir "sr-missing" "" '()
+                                   (list (string-append "TECHO_DB_PATH=" dir "/no-search.db"))
+                                   '("search" "rebuild")))
+  (with-server dir "srsrv" db #f
+    (lambda (port)
+      (define (key-of email pw)
+        (let* ((r (hcall port 'post "/v1/login" "application/json" (login-json email pw "search") '()))
+               (k (jget (lg-json r) "key")))
+          (if (string? k) k "techo_missing")))
+      (let* ((ka (key-of "searcha@example.com" nd-sr-a))
+             (kb (key-of "searchb@example.com" nd-sr-b))
+             (path (lambda (id) (string-append "/v1/nodes/" id))))
+        (define (call! key name method target headers body)
+          (obs-set! name (attempt (lambda ()
+                                    (hcall port method target (and body "application/json") (or body "")
+                                           (append (if key (bearer key) '()) headers))))))
+        (define (g! name target) (call! ka name 'get target '() #f))
+        (call! ka "sr:create" 'put (path (sr-id 1)) nd-create
+               (sr-doc "Zqwire plan" "the zqwire body and vexwirepurged" "[\"zqwiretag\"]"))
+        (call! kb "sr:b-create" 'put (path (sr-id 2)) nd-create
+               (sr-doc "Zqwire plan" "the zqwire body" "[\"zqwiretag\"]"))
+        (g! "sr:find" "/v1/search?q=zqwire")
+        (g! "sr:find-title" "/v1/search?q=Plan")
+        (g! "sr:find-tag" "/v1/search?q=zqwiretag&tag=zqwiretag")
+        (call! kb "sr:b-find" 'get "/v1/search?q=vexwirepurged" '() #f)
+        (g! "sr:nul" "/v1/search?q=zqwire%00")
+        (call! #f "sr:no-key" 'get "/v1/search?q=zqwire" '() #f)
+        (obs-set! "sr:rebuild-beside" (cli! dir "sr-rebuild-beside" "" '() env '("search" "rebuild")))
+        (g! "sr:find-beside" "/v1/search?q=vexwirepurged")
+        (call! ka "sr:trash" 'post (string-append (path (sr-id 1)) "/trash") (nd-match 1) #f)
+        (call! ka "sr:purge" 'delete (path (sr-id 1)) (nd-match 2) #f)
+        (g! "sr:find-purged" "/v1/search?q=vexwirepurged")
+        (g! "sr:find-purged-trashed" "/v1/search?q=vexwirepurged&state=trashed"))))
+  ;; Terms are stored by prefix: the word is looked for without its first letter.
+  (obs-set! "sr:bytes-before" (bytes-contain? (bv-or-empty db) (string->utf8 "exwirepurged")))
+  (obs-set! "sr:rebuild" (cli! dir "sr-rebuild" "" '() env '("search" "rebuild")))
+  (obs-set! "sr:bytes-after" (list (bytes-contain? (bv-or-empty db) (string->utf8 "exwirepurged"))
+                                   (bytes-contain? (bv-or-empty (string-append db "-wal"))
+                                                   (string->utf8 "exwirepurged")))))
+
 ;; leftovers : String -> (Listof Boolean)
 ;; Whether DB's `-wal` and `-shm` exist.
 (define (leftovers db)
@@ -2151,6 +2223,7 @@
     (observe "links-run" (observe-links! dir))
     (observe "props-run" (observe-props! dir))
     (observe "tags-run" (observe-tags! dir))
+    (observe "search-run" (observe-search! dir))
     ;; The command line.
     (set! cli-version (attempt (lambda () (run-cli dir "version" '() '() '("version")))))
     (set! cli-none (attempt (lambda () (run-cli dir "none" '() '() '()))))
@@ -4108,6 +4181,68 @@
   (list (lg-st "tg:b-tags") (tg-pairs "tg:b-tags")
         (lg-st "tg:b-by-work") (tg-ids "tg:b-by-work") (lg-st "tg:b-by-jp") (tg-ids "tg:b-by-jp")))
 
+
+;; --- search, over real HTTP and the command line (slice 7b) -----------------
+
+(define (sr-ids k) (let ((is (jitems (nd-j k)))) (if (list? is) (map (lambda (i) (jget i "id")) is) is)))
+
+(test-equal "search: the run's setup worked: migrated, two accounts, the server stopped with 0 and raised nothing"
+  '(0 #t #t 0 unobserved #f)
+  (list (obs "sr:migrate")
+        (and (string? (obs "sr:a-id")) (= 36 (string-length (obs "sr:a-id"))))
+        (and (string? (obs "sr:b-id")) (not (equal? (obs "sr:a-id") (obs "sr:b-id"))))
+        (obs "srsrv:exit") (obs "srsrv:raised")
+        (let ((r (obs "search-run"))) (and (pair? r) (eq? (car r) 'raised)))))
+
+(test-equal "search: a note made with a word in its body is found by it, by a word of its title in another case, by its tag; each item with its excerpt; each account finds only its own"
+  (list 201 201 (list 200 (list (sr-id 1)) "the zqwire body and vexwirepurged" 'null)
+        (list 200 (list (sr-id 1))) (list 200 (list (sr-id 1))) (list 200 '()))
+  (list (lg-st "sr:create") (lg-st "sr:b-create")
+        (list (lg-st "sr:find") (sr-ids "sr:find")
+              (let ((is (jitems (nd-j "sr:find")))) (if (pair? is) (jget (car is) "excerpt") is))
+              (jget (nd-j "sr:find") "next"))
+        (list (lg-st "sr:find-title") (sr-ids "sr:find-title"))
+        (list (lg-st "sr:find-tag") (sr-ids "sr:find-tag"))
+        (list (lg-st "sr:b-find") (sr-ids "sr:b-find"))))
+
+(test-equal "search: a NUL in q is 400 invalid_request; no key is 401"
+  (list (pw-problem 400 "invalid_request") (pw-problem 401 "unauthorized"))
+  (list (pw-got "sr:nul") (pw-got "sr:no-key")))
+
+(test-equal "search rebuild beside the running server: exit 0 and its line, nothing on standard error; the server's search still finds the node (H5)"
+  (list (list 0 "the search index is rebuilt: 2 nodes\n" "") (list 200 (list (sr-id 1))))
+  (list (obs "sr:rebuild-beside") (list (lg-st "sr:find-beside") (sr-ids "sr:find-beside"))))
+
+(test-equal "search: once the node is purged it is found in no state, at once (R3)"
+  (list 200 204 (list 200 '()) (list 200 '()))
+  (list (lg-st "sr:trash") (lg-st "sr:purge")
+        (list (lg-st "sr:find-purged") (sr-ids "sr:find-purged"))
+        (list (lg-st "sr:find-purged-trashed") (sr-ids "sr:find-purged-trashed"))))
+
+(test-equal "search rebuild with the server stopped: exit 0, one node left; the file held the purged word's bytes before it and holds none after, nor does a -wal (R3, S5)"
+  (list #t (list 0 "the search index is rebuilt: 1 node\n" "") '(#f #f))
+  (list (obs "sr:bytes-before") (obs "sr:rebuild") (obs "sr:bytes-after")))
+
+(test-equal "search rebuild: a wrong word after search exits 2, saying what was wrong, with the usage on standard error; a missing file exits 1 with check-db's line"
+  (list (list 2 "" #t #t) (list 2 "" #t #t) (list 2 "" #t #t)
+        (list 1 "" "techo: the database file is missing: run `techo migrate`\n"))
+  (let ((two (lambda (k word)
+               (let ((r (obs k)))
+                 (if (and (pair? r) (integer? (car r)))
+                     (list (car r) (cadr r) (contains? (caddr r) word) (contains? (caddr r) usage-text))
+                     r)))))
+    (list (two "sr:cmd-bare" "no search command given")
+          (two "sr:cmd-unknown" "unknown search command: index")
+          (two "sr:cmd-extra" "unexpected argument after search rebuild: --force")
+          (obs "sr:cmd-missing"))))
+
+(test-equal "search: the server's log holds no word of any q, and no query string; each search is a request line on /v1/search"
+  (list #f #f 9)
+  (let ((o (obs "srsrv:out")))
+    (if (string? o)
+        (list (contains? o "zqwire") (exists (lambda (l) (contains? l "?")) (request-lines o))
+              (length (filter (lambda (l) (equal? (field-of l "path") "/v1/search")) (request-lines o))))
+        o)))
 
 (test-end "integration")
 
