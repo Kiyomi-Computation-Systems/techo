@@ -74,7 +74,8 @@ close-out under **Close-outs**, newest first.
 [Planned](2026-11-28-slice-7c-interrupt.md) and reviewed 2026-11-29, on
 `slice-7c-interrupt`: O1, O2, D1 to D6 and E1 to E4 decided, the
 [spike](research/2026-11-28-slice-7c-interrupt.md) measured, the records
-amended (task 0). Not built. Then slice 8, which starts from
+amended (task 0). **Built 2026-11-29** (the plan's last section), in
+[#25](https://github.com/Kiyomi-Computation-Systems/techo/pull/25), not merged. Then slice 8, which starts from
 [issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
 
 **Slice 7b is merged** (#24, `c0add41`, 2026-11-28): `GET /v1/search`, the search index
@@ -224,7 +225,7 @@ Task `DONE`.
 | 6 | Kinds and props; task transitions | merged, #22 | |
 | 7a | Tags | merged, #23 | |
 | 7b | Search | merged, #24 | |
-| 7c | Stopping a read at its deadline or its client's close | planned, on `slice-7c-interrupt` | |
+| 7c | Stopping a read at its deadline or its client's close | built, on `slice-7c-interrupt` (#25) | |
 | 8 | The change feed | not planned | |
 | 9 | Docker image and backup | not planned | |
 

@@ -2245,7 +2245,10 @@
 
 ;; canceller-run : -> List
 ;; One reader, and a thread that cancels each read's cell the moment it
-;; sees it running, with no pause; and the watchdogs given no pause either,
+;; sees it running, with no pause. On one CPU that thread rarely gets its
+;; turn while a job runs (4 cancels in 500, the build review), so each job
+;; also cancels its own cell after its fifth statement: a second cancel
+;; does nothing. The watchdogs are given no pause either,
 ;; so each interrupts without a break until its read is done. At 20 µs a
 ;; build that finishes after the ROLLBACK closed no connection in 500 reads;
 ;; with no pause it closes the reader within ten (slice 7c, task 2's
@@ -2268,6 +2271,7 @@
                     (let loop ((i 0))
                       (when (< i 10)
                         (tx-query-row tx "SELECT count(*) FROM notes")
+                        (when (= i 4) (db-cell-step! current 'cancel))
                         (loop (+ i 1))))
                     'read)))
         (fork-thread

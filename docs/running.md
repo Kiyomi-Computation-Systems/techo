@@ -421,7 +421,7 @@ same room.
 | Status | What it means | Retry? |
 |---|---|---|
 | `503` with `Retry-After` | Techo did not do it: it is busy, stopping, or the database moved (above). | Yes, later. |
-| `504` | It took too long. A read was stopped. A write was not: it may or may not have happened, the log line says `504`, and the write can still land after it. | Yes: a write is safe to send again. |
+| `504` | It took too long. A read in progress was stopped. A write was not: it may or may not have happened, the log line says `504`, and the write can still land after it. | Yes: a write is safe to send again. |
 | `500` | Something broke. A write may or may not have happened. | Yes, once; then look at the log. |
 
 If the log says `database unavailable: a connection was closed after a failed
@@ -430,7 +430,8 @@ rollback`, restart Techo.
 **A read stops when nobody waits for it.** At its `504`, or when its client
 hangs up, Techo interrupts the read and its thread is free within
 milliseconds. A prefix search can run on for up to half a second, measured with
-200,000 notes, before the interrupt reaches it. A write is never stopped.
+200,000 notes, before the interrupt reaches it; a read waiting for a lock
+waits it out. A write is never stopped.
 No log line is added.
 
 ## Settings
@@ -440,7 +441,7 @@ Every setting is an environment variable. There is no configuration file.
 | Variable | Needed | What it is |
 |---|---|---|
 | `TECHO_DB_PATH` | yes | Where the database file lives. An absolute path to a file. |
-| `TECHO_DB_READERS` | no | How many threads read the database: 1 to 16. Default `2`. One more thread always writes. A read holds its thread only while someone waits for its answer. |
+| `TECHO_DB_READERS` | no | How many threads read the database: 1 to 16. Default `2`. One more thread always writes. A read is stopped once nobody waits for its answer ([above](#when-a-request-fails)). |
 | `CHEZ_HTTP_HOST` | no | The address to listen on. Default `127.0.0.1`. |
 | `CHEZ_HTTP_PORT` | no | The port. Default `8080`. `0` picks a free one, and the `listening` line says which. |
 | `TECHO_BEHIND_PROXY` | no | How many proxies sit in front and add to `X-Forwarded-For`: `0` to `8`. Default `0`. [Read this section first](#behind-a-proxy) if you run one. |

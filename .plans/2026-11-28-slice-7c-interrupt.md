@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 Status: planned and reviewed 2026-11-29 (the last section: where it and the
-text above disagree, the review wins); not built. The owner decided O1 and O2 on
+text above disagree, the review wins); built 2026-11-29 ("The build", at the end). The owner decided O1 and O2 on
 2026-11-28, D1 to D6 and E1 to E4 on 2026-11-29 (below and in the review).
 Nothing is open. It follows
 [7b](2026-11-27-slice-7b-search.md), merged as #24.
@@ -70,7 +70,9 @@ Two rules come from traps the spike hit (both in [traps.md](traps.md)):
 
 ## What it bounds, and what it does not
 
-- A word or phrase search stops within 0.3 ms of the interrupt.
+- A word or phrase search stops within 0.3 ms of the interrupt, measured
+  with the opening excerpt. With `highlight` the build review measured 5 ms
+  at p99 and 8.6 ms at most.
 - A prefix search stops within 139 ms at 50,000 notes and 444 ms at 200,000.
   That stretch is inside FTS5 and grows with the server's data, every
   account's (the review, below).
@@ -108,7 +110,7 @@ Two rules come from traps the spike hit (both in [traps.md](traps.md)):
 - SQLite clears the flag as a statement starts. From the handle's check to
   that clear is 155 µs before the search statement (29 µs on 3.45.1).
 - A deadline landing there lets the statement run whole. It happened to 58
-  of 8,695 deadlines on a 14 ms read. On a real slow read the chance is the
+  of 8,636 deadlines on a 14 ms read. On a real slow read the chance is the
   window over the read's length, about 1 in 20,000 for 3 s.
 - **What a slip costs:** the read runs to its end, as every read does today,
   bounded by the caps (3.4 s at 200,000 notes). Its answer is dropped.
@@ -255,3 +257,40 @@ Measured for D4: an ordinary page of 101 results costs 1.0 to 1.6 ms more
 A real English corpus; macOS; more than two readers; a full queue; a reset
 connection or a proxy; timing on a slow CI runner.
 
+## The build (2026-11-29)
+
+Tasks 0 to 4 are built. CI and a Mac run (45 of 45 suites each; the doorway
+suite ten more times on the Mac) passed at `01c3f60`.
+
+**Changed from the plan:**
+
+- `tests/doorway-child.sps` takes `CHILD_NO_COLLECT=1` for the suite's count
+  of read threads: Chez's collector starts threads of its own (traps.md).
+- The seams are `make-db-cell`'s three arguments (interrupter, thread
+  starter, pause) and `db-read`'s cell maker. `db-cell-step!` is the one
+  procedure that takes a transition.
+
+**The build's review** (read-only, Opus) found no blocker. Fixed: the
+non-stop canceller test failed every time on one CPU, so each job now also
+cancels its own cell; two read-cell tests that could not fail are gone; a
+constraint, a trap's rule and the guide's wording.
+
+**Listed in the review above, not built:**
+
+- A test of a close while the read is queued. The deadline's version exists,
+  and circuit removes a queued ticket the same way for both.
+- A test of the log line. No log line changed.
+- The "interrupt never reaches another job" detector as a product-level
+  suite. Unit tests hold it; the review's probe saw 0 hits in 400, and 300
+  in 400 on a planted bug.
+
+**Known, left:**
+
+- No test holds the watchdog's default 1 ms pause: a watchdog that spins
+  passes every suite.
+- "A thread starter that raises" rests on a 20 ms nap being long enough for
+  the reader to reach its statement.
+- `running?` in `job-perform!` is set after the start step. An asynchronous
+  raise between the two would leave the cell running. The product has none.
+- One CPU: the non-stop canceller cannot catch a finish after the ROLLBACK
+  there. The cell's unit tests do.

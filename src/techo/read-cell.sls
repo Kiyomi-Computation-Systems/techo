@@ -76,7 +76,7 @@
                   (machine-step read-cell-machine (cons state #f) (cons event #f))))
       (values (car next) (car command))))
 
-  ;; read-cell-phase : Symbol -> Symbol
+  ;; read-cell-phase : Symbol -> (U Symbol #f)
   ;; waiting, running or done. #f for what is no state.
   (define (read-cell-phase state)
     (case state

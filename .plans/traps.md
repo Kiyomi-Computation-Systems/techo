@@ -574,9 +574,10 @@ it.
 - **And `highlight`:** the square too, 80 times less: 66 ms for that note,
   4 ms at 16 KiB. An interrupt stops neither inside one row (slice 7c's
   spike, `research/2026-11-28-slice-7c-interrupt/hl.sps`).
-- **Rule:** no `snippet` or `highlight` in a statement that nothing can
-  interrupt. The store's suite holds it: no statement names one, and the
-  case above answers in under 1 s.
+- **Rule:** no `snippet` at all. `highlight` only on a body under a byte
+  cap, because an interrupt does not bound it: the excerpt's is 16 KiB. The
+  store's suite holds it: only `search-page` names `highlight`, no statement
+  names `snippet`, and the case above answers in under 1 s.
 
 ## Chez may evaluate a call's arguments in any order
 

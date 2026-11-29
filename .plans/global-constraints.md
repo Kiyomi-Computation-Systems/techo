@@ -112,8 +112,8 @@ disagree, the record wins and this file gets fixed.
   review). The `search rebuild` command's SQL is there too.
 - **A list never selects a body.** A test holds it on the statements' text and
   plans: the answers cannot show it (slice 4's closing review).
-- **Search reads a body only for its excerpt,** the newest body's opening
-  240 characters (Search, below).
+- **Search reads a body only for its excerpt,** 240 characters of the newest
+  body (Search, below).
 - **A node's kind never changes** (ADR-0003, amended).
 - **A body is kept once, in its snapshot.** A node's row holds none (ADR-0004,
   amended).

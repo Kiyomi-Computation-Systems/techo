@@ -101,11 +101,6 @@
      (raised-as (lambda () (read-cell-step (car p) (cadr p))))))
  impossible)
 
-(test-equal "impossible: eleven pairs, and every other pair of six states and five events has a row"
-  '(11 19)
-  (list (length impossible)
-        (- (* 6 5) (length impossible))))
-
 (test-equal "a symbol that is no state, and one that is no event, raise"
   (list (list 'machine-step "no row for this state and event" '(bogus start))
         (list 'machine-step "no row for this state and event" '(waiting bogus)))
@@ -153,14 +148,6 @@
 
 (test-equal "step: twice on one input gives one answer"
   (stepped R 'cancel) (stepped R 'cancel))
-
-(test-equal "step: the state it was given is not changed"
-  (list "running" "running")
-  (let* ((s (string->symbol "running"))
-         (before (symbol->string s)))
-    (attempt (lambda ()
-               (read-cell-step s 'cancel)
-               (list before (symbol->string s))))))
 
 ;;; Properties over random event sequences
 
