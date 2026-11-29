@@ -1,0 +1,10 @@
+SQLite 3.53.1
+  (291.88 292.79 302.54 #(1 5000000))  SELECT coalesce(min(seq), 0), coalesce(max(seq), 0) FROM changes WHERE owner = ?
+  (0.11 0.01 0.11 #(1))  SELECT coalesce(min(seq), 0) FROM changes WHERE owner = ?
+  (0.03 0.01 0.03 #(5000000))  SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?
+  (0.03 0.01 0.03 #(1 5000000))  SELECT (SELECT min(seq) FROM changes WHERE owner = ?1), (SELECT max(seq) FROM changes WHERE owner = ?1)
+SQLite 3.45.1
+  (285.81 285.81 289.17 #(1 5000000))  SELECT coalesce(min(seq), 0), coalesce(max(seq), 0) FROM changes WHERE owner = ?
+  (0.11 0.01 0.11 #(1))  SELECT coalesce(min(seq), 0) FROM changes WHERE owner = ?
+  (0.02 0.01 0.02 #(5000000))  SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?
+  (0.04 0.01 0.04 #(1 5000000))  SELECT (SELECT min(seq) FROM changes WHERE owner = ?1), (SELECT max(seq) FROM changes WHERE owner = ?1)

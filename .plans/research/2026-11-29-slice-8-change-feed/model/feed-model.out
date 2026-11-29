@@ -1,0 +1,82 @@
+fixed cases (each shape):
+  A: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (trash purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+  A-target: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (trash purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+  A-naive: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (trash purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+  A-purge-out: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (trash purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+  B: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (trash purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+  B-head: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (trash purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+  C: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 1 cursor 4 covered #f X-held-at #f)
+  C-plain: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 1 cursor 4 covered #f X-held-at #f)
+  C-now: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 1 cursor 4 covered #f X-held-at #f)
+  D: empty account (0 #t); behind the scan (5 10 15 20 30 held?) (#t #t #t #t #t); listed then purged ((7 8) #f (purge) #f #t)
+      covered at the target, pages of 2: (target 4 pages 2 cursor 5 covered #t X-held-at 3)
+random runs: 1000 a shape and setting; 400 writes before the start cursor, list page 20, feed page 10
+churn 0 writes between requests (0 to 0), crashes #f
+  shape        covered  converged graph-ok | replay: GETs  wasted link-GETs pages | scan: GETs link-GETs | ac1  ac2  crash | active rows
+  A               1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.6      36.6 |    0    0     0 |   36.6  397.6
+  A-target        1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.4      36.4 |    0    0     0 |   36.4  397.1
+  A-naive         1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.4      36.4 |    0    0     0 |   36.4  398.6
+  A-purge-out     1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.3      36.3 |    0    0     0 |   36.3  397.0
+  B               1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.1      36.1 |    0    0     0 |   36.1  398.3
+  B-head          1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.5      36.5 |    0    0     0 |   36.5  398.2
+  C               1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.3      36.3 |    0    0     0 |   36.3  397.2
+  C-plain         1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.6      36.6 |    0    0     0 |   36.6  398.2
+  C-now           1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.3      36.3 |    0    0     0 |   36.3  397.6
+  D               1000      1000     1000 |          0.0    0.0      0.0   61.0 |      36.2      36.2 |    0    0     0 |   36.2  397.7
+churn 1 writes between requests (0 to 1), crashes #f
+  shape        covered  converged graph-ok | replay: GETs  wasted link-GETs pages | scan: GETs link-GETs | ac1  ac2  crash | active rows
+  A               1000      1000     1000 |         28.5    2.1     19.5   62.1 |      36.8      36.1 |  956   14     0 |   41.1  453.9
+  A-target        1000      1000     1000 |         28.5    2.2     10.2   62.2 |      37.3      36.8 |  968   15     0 |   41.4  453.2
+  A-naive         1000      1000        8 |         28.4    2.0     10.3   62.2 |      37.5      37.0 |  949   23     0 |   42.0  452.8
+  A-purge-out     1000      1000      854 |         28.4    2.1     19.5   62.2 |      37.5      37.0 |  955   23     0 |   41.9  454.9
+  B               1000      1000     1000 |         23.9    0.0     19.5   62.1 |      37.1      36.5 |  953   21     0 |   41.7  452.4
+  B-head          1000      1000     1000 |         17.5    0.0     19.1   62.1 |      37.0      36.4 |  945   18     0 |   41.3  453.6
+  C                989      1000     1000 |         28.6    2.2     34.7   62.2 |      36.9      36.3 |  958   20     0 |   41.6  452.1
+  C-plain          970      1000      857 |         28.5    2.2     18.3   62.1 |      36.9      36.3 |  956   20     0 |   41.3  453.3
+  C-now            978      1000     1000 |         26.6    0.0     44.7   62.1 |      37.0      36.4 |  965   23     0 |   41.5  454.0
+  D                347        64      519 |         24.0    0.0     17.9   61.9 |      36.9      36.3 |  958   21     0 |   41.3  454.6
+churn 3 writes between requests (0 to 3), crashes #f
+  shape        covered  converged graph-ok | replay: GETs  wasted link-GETs pages | scan: GETs link-GETs | ac1  ac2  crash | active rows
+  A               1000      1000     1000 |         80.3    6.3     58.4   62.6 |      38.4      36.9 | 1000  131     0 |   51.9  568.3
+  A-target        1000      1000     1000 |         80.1    6.2     30.1   62.6 |      38.4      37.0 |  999  136     0 |   51.9  567.5
+  A-naive         1000      1000        0 |         79.7    6.1     30.1   62.7 |      38.2      36.7 |  997  118     0 |   51.7  567.4
+  A-purge-out     1000      1000      684 |         79.3    6.2     58.2   62.6 |      38.2      36.6 | 1000  128     0 |   51.3  567.4
+  B               1000      1000     1000 |         67.3    0.0     56.8   62.7 |      38.2      36.7 | 1000  139     0 |   51.6  566.3
+  B-head          1000      1000     1000 |         50.3    0.0     57.4   62.7 |      38.7      37.2 | 1000  135     0 |   52.1  566.7
+  C                705      1000     1000 |         79.9    4.7     95.9   62.7 |      39.0      37.5 | 1000  136     0 |   52.2  568.5
+  C-plain          703      1000      515 |         80.2    4.6     50.0   62.7 |      38.6      37.1 | 1000  132     0 |   52.1  567.6
+  C-now            702      1000     1000 |         75.2    0.0    124.8   62.6 |      37.8      36.3 | 1000  111     0 |   51.3  567.3
+  D                175        39      300 |         68.2    0.0     51.1   62.6 |      38.7      37.3 | 1000   94     0 |   52.3  569.0
+churn 8 writes between requests (0 to 8), crashes #f
+  shape        covered  converged graph-ok | replay: GETs  wasted link-GETs pages | scan: GETs link-GETs | ac1  ac2  crash | active rows
+  A               1000      1000     1000 |        169.8   16.8    151.1   63.0 |      41.7      38.5 | 1000  443     0 |   79.5  866.3
+  A-target        1000      1000     1000 |        170.2   16.2     73.8   63.0 |      41.5      38.4 | 1000  442     0 |   79.6  863.8
+  A-naive         1000      1000        0 |        170.7   16.1     74.3   63.0 |      41.6      38.4 | 1000  466     0 |   80.1  867.9
+  A-purge-out     1000      1000      515 |        170.8   16.6    151.4   63.0 |      41.7      38.5 | 1000  474     0 |   79.4  864.0
+  B               1000      1000     1000 |        153.9    0.0    144.1   63.0 |      41.8      38.7 | 1000  440     0 |   79.6  866.3
+  B-head          1000      1000     1000 |        114.5    0.0    144.2   63.0 |      41.6      38.4 | 1000  433     0 |   79.9  863.4
+  C                 49      1000     1000 |        192.7    7.5    230.5   62.9 |      41.9      38.7 | 1000  455     0 |   80.2  870.3
+  C-plain           42      1000      214 |        191.5    7.5    118.9   62.9 |      41.7      38.6 | 1000  451     0 |   79.9  865.3
+  C-now             32      1000     1000 |        185.3    0.0    304.1   62.9 |      42.1      39.0 | 1000  433     0 |   80.0  868.8
+  D                 80        31      192 |        159.5    0.0    131.6   62.9 |      41.7      38.5 | 1000  451     0 |   79.4  863.8
+churn 3 writes between requests (0 to 3), crashes #t
+  shape        covered  converged graph-ok | replay: GETs  wasted link-GETs pages | scan: GETs link-GETs | ac1  ac2  crash | active rows
+  A               1000      1000     1000 |         80.2    5.9     61.0   62.9 |      38.7      37.2 | 1000  105   999 |   52.7  568.4
+  A-target        1000      1000     1000 |         79.7    6.3     30.1   62.8 |      38.2      36.7 |  999  118  1000 |   51.6  566.9
+  A-naive         1000      1000        1 |         80.0    6.0     30.3   62.9 |      38.4      36.9 | 1000  122  1000 |   52.2  567.5
+  A-purge-out     1000      1000      679 |         79.5    6.2     60.3   62.9 |      38.5      37.0 | 1000  112   999 |   52.0  566.9
+  B               1000      1000     1000 |         68.2    0.0     59.1   62.8 |      38.7      37.2 |  999  125   998 |   52.2  567.4
+  B-head          1000      1000     1000 |         50.0    0.0     58.7   62.8 |      37.8      36.3 |  999  127   999 |   51.6  566.5
+  C                614      1000     1000 |         79.1    4.4     96.4   62.9 |      38.2      36.8 | 1000  120  1000 |   51.8  566.7
+  C-plain          637      1000      476 |         79.1    4.6     51.0   62.9 |      38.5      37.0 | 1000  113  1000 |   52.2  565.7
+  C-now            619      1000     1000 |         75.4    0.0    126.2   62.9 |      38.9      37.4 | 1000  122  1000 |   52.4  566.9
+  D                173        39      315 |         67.4    0.0     52.9   62.7 |      38.3      36.9 |  999  120  1000 |   51.8  567.3

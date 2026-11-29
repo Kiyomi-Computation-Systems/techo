@@ -70,7 +70,9 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 8: the change feed,** not planned. It starts from
+**Slice 8: the change feed,** [planned](2026-11-29-slice-8-change-feed.md) and reviewed
+2026-11-29, on `slice-8-change-feed`; F1 to F8 and E1 to E4 decided, the
+[spike](research/2026-11-29-slice-8-change-feed.md) measured. Not built. It starts from
 [issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
 
 **Slice 7c is merged** (#25, 2026-11-29): a read is stopped at its request's
@@ -235,7 +237,7 @@ Task `DONE`.
 | 7a | Tags | merged, #23 | |
 | 7b | Search | merged, #24 | |
 | 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
-| 8 | The change feed | not planned | |
+| 8 | The change feed | planned, on `slice-8-change-feed` | |
 | 9 | Docker image and backup | not planned | |
 
 ## Sibling projects

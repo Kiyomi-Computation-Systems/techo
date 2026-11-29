@@ -1,0 +1,6 @@
+ADD COLUMN target BLOB with a CHECK: 493.42 ms
+ADD COLUMN type TEXT: 508.92 ms
+pages before 326435 after 326435
+a check on old rows still holds: #(0)
+5,000 link rows with target and type: 96 pages
+5,000 rows by today's insert-change, the new columns NULL: 68 pages

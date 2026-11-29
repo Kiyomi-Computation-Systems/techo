@@ -1,0 +1,23 @@
+SQLite 3.53.1
+A's rows 5000000
+rename step t7 -> t7x (median min max ms, of 5): (71.49 69.64 88.79)
+  nodes it touched: (500 . 3500)
+  its change rows alone (retag-changes, 500 rows): (1.44 1.44 1.49)
+bulk move of 1,000 children (children-heads + move-node! each): (61.88 61.37 71.78)
+  its 1,000 change rows alone (insert-change!): (11.16 11.13 11.19)
+  the same 1,000 on account B (10k rows): (11.48 11.07 11.61)
+one replace (write-node!), median of 21: (0.28 0.26 0.7)
+  its change row alone (insert-change), median of 21: (0.01 0.01 0.02)
+500 change rows on A grew the file by 7 pages of 4096
+== 3.45.1
+SQLite 3.45.1
+A's rows 5000000
+rename step t7 -> t7x (median min max ms, of 5): (68.21 67.36 71.96)
+  nodes it touched: (500 . 3500)
+  its change rows alone (retag-changes, 500 rows): (1.37 1.35 1.43)
+bulk move of 1,000 children (children-heads + move-node! each): (60.79 60.07 70.76)
+  its 1,000 change rows alone (insert-change!): (11.46 10.91 11.62)
+  the same 1,000 on account B (10k rows): (10.49 10.33 10.94)
+one replace (write-node!), median of 21: (0.25 0.24 0.66)
+  its change row alone (insert-change), median of 21: (0.01 0.01 0.02)
+500 change rows on A grew the file by 7 pages of 4096

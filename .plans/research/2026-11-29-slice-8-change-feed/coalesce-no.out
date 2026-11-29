@@ -1,0 +1,10 @@
+no new index; plan (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING PRIMARY KEY (owner=? AND seq>?))
+  B 10k coalesced 100 after start: 172.32 ms, 100 rows
+  B 10k coalesced 100 after middle: 101.2 ms, 100 rows
+  B 10k coalesced 100 after end: 0.62 ms, 98 rows
+  C 1M coalesced 100 after start: > 20 s (interrupted)
+  C 1M coalesced 100 after middle: > 20 s (interrupted)
+  C 1M coalesced 100 after end: 0.7 ms, 99 rows
+  A 5M coalesced 100 after start: > 20 s (interrupted)
+  A 5M coalesced 100 after middle: > 20 s (interrupted)
+  A 5M coalesced 100 after end: 0.7 ms, 100 rows
