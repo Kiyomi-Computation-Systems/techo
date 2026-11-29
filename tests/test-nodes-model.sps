@@ -1160,7 +1160,7 @@
              (search-at st 'a '((word . "zebra") (word . "nebula")) #f #f '() #f)
              (search-at st 'a '((word . "kumquat")) #f #f '() #f))))
 
-(test-equal "oracle: a search's filters are the list's: the state asked, a kind, every tag; after a node, those made before it; after another account's node, none; each item the list's with its excerpt, the newest body's opening characters (E1)"
+(test-equal "oracle: a search's filters are the list's: the state asked, a kind, every tag; after a node, those made before it; after another account's node, none; each item the list's with its excerpt, the body's opening when the match is not in it (D4)"
   (list (map id-of '(87 83)) (list (id-of 82)) (list (id-of 81)) (list (id-of 80)) '() '() "umber" 'absent)
   (append
    (map (lambda (e) (found as-planned searched e))
@@ -1203,6 +1203,43 @@
              (map (lambda (i) (member-of i "id")) (expectation-items (expect as-planned w (search-at st 'a '((word . "kumquat")) "trashed" #f '() 87))))
              (map (lambda (i) (member-of i "id")) (expectation-items (expect as-planned w (search-at st 'a '((word . "kumquat")) "trashed" #f '() 83)))))))))
 
+;; The passage (slice 7c's D4, E1): a's 90 to 93, each made with a long
+;; body of search words. Where each match is, counted from 1, beside it;
+;; each expected passage is written by its start, worked out by hand.
+(define (copies s k) (apply string-append (vector->list (make-vector k s))))
+(define b90 (string-append (copies "ivory " 30) "zebra " (copies "ivory " 30)))              ; zebra 181 of 366
+(define b91 (string-append (copies "ivory " 60) "zebra"))                                    ; zebra 361 of 365
+(define b92 (string-append (copies "ivory " 2731) "zebra"))                                  ; 16,391 bytes
+(define b93 (string-append (copies "ivory " 30) "zebra umber zebra violet " (copies "ivory " 50)))  ; zebra 181, umber 187, the phrase 193, of 505
+(define passages
+  (attempt
+   (lambda ()
+     (walk-world hand
+                 (map (lambda (n b) (text-put (+ sat (- n 90)) 'a n 'create "note" "t" b #f 'absent))
+                      '(90 91 92 93) (list b90 b91 b92 b93))))))
+
+;; excerpts : Twist World Event -> Any     each item's id and excerpt, or the refusal
+(define (excerpts twist w e)
+  (attempt (lambda ()
+             (let ((x (expect twist w e)))
+               (if (= (expectation-status x) 200)
+                   (map (lambda (i) (cons (member-of i "id") (member-of i "excerpt"))) (expectation-items x))
+                   (list (expectation-status x) (expectation-code x)))))))
+
+(test-equal "oracle: an excerpt is 240 characters of the newest body from 80 before its first match, moved back to fill 240 near the end; the opening over 16,384 bytes; a phrase's from its instance; two terms' from the first in the body's order; a prefix's from the word it begins (D4, E1, E3)"
+  (list (list (cons (id-of 93) (substring b93 100 340)) (cons (id-of 92) (substring b92 0 240))
+              (cons (id-of 91) (substring b91 125 365)) (cons (id-of 90) (substring b90 100 340)))
+        (list (cons (id-of 93) (substring b93 112 352)))
+        (list (cons (id-of 93) (substring b93 106 346)))
+        (list (cons (id-of 93) (substring b93 100 340)) (cons (id-of 92) (substring b92 0 240))
+              (cons (id-of 91) (substring b91 125 365)) (cons (id-of 90) (substring b90 100 340)))
+        (list 16391 "ivory zebra ivory"))
+  (list (excerpts as-planned passages (search-at st 'a '((word . "zebra")) #f #f '() #f))
+        (excerpts as-planned passages (search-at st 'a '((phrase . "zebra violet")) #f #f '() #f))
+        (excerpts as-planned passages (search-at st 'a '((word . "violet") (word . "umber")) #f #f '() #f))
+        (excerpts as-planned passages (search-at st 'a '((prefix . "zeb")) #f #f '() #f))
+        (list (bytevector-length (string->utf8 b92)) (substring b90 174 191))))
+
 ;; Twisted rules of search, for the oracle and for the teeth below. A
 ;; search's twist sees no cell, the decision (search), no situation.
 
@@ -1212,10 +1249,16 @@
 ;; search-reads-old-snapshots : a search reads every snapshot's title and body.
 (define (search-reads-old-snapshots cell decision s) (if (equal? decision '(search)) '(search any-snapshot) decision))
 
-(test-equal "oracle: each search twist changes the answer it bends: LYNX on 80's tags not found; 85's old title zebra found"
-  (list '() (map id-of '(85 82 81 80)))
+;; search-excerpt-opening : every excerpt is its body's opening, as before D4.
+(define (search-excerpt-opening cell decision s) (if (equal? decision '(search)) '(search excerpt-opening) decision))
+
+(test-equal "oracle: each search twist changes the answer it bends: LYNX on 80's tags not found; 85's old title zebra found; 90's to 93's excerpts their openings"
+  (list '() (map id-of '(85 82 81 80))
+        (list (cons (id-of 93) (substring b93 0 240)) (cons (id-of 92) (substring b92 0 240))
+              (cons (id-of 91) (substring b91 0 240)) (cons (id-of 90) (substring b90 0 240))))
   (list (found search-ignores-tags searched (search-at st 'a '((word . "lynx")) #f #f '() #f))
-        (found search-reads-old-snapshots searched (search-at st 'a '((word . "zebra")) #f #f '() #f))))
+        (found search-reads-old-snapshots searched (search-at st 'a '((word . "zebra")) #f #f '() #f))
+        (excerpts search-excerpt-opening passages (search-at st 'a '((word . "zebra")) #f #f '() #f))))
 
 (test-equal "oracle: a step stops at its budget: past the first, while the newest bodies come to 1 MiB; a first body over the budget is taken alone (R2)"
   '((("left" . 1) ("renamed" . 2)) (("left" . 2) ("renamed" . 1)))
@@ -1778,11 +1821,14 @@
 ;; rare-search-aims : a Contact found by its words alone (the search
 ;; corpus holds each one's words besides); a node only an older snapshot
 ;; holds the words of; a found node whose body is over 64 KiB, its excerpt
-;; once null (a heavy crowd's); a step its 1 MiB budget stopped (S8, a
-;; heavy crowd's); S6 with a node found after the purged one (the hand
-;; world's oracle holds it besides)
+;; once null (a heavy crowd's); a found node whose excerpt starts past its
+;; body's first character (D4: only a heavy crowd's bodies are long
+;; enough); a step its 1 MiB budget stopped (S8, a heavy crowd's); S6 with
+;; a node found after the purged one (the hand world's oracle holds it
+;; besides)
 (define rare-search-aims
-  '(search-needs-props search-older-snapshot-only search-excerpt-long step-budget-stopped search-purge-rest-found))
+  '(search-needs-props search-older-snapshot-only search-excerpt-long search-excerpt-passage step-budget-stopped
+    search-purge-rest-found))
 
 ;; search-floors : (Listof (Pair (Listof Symbol) Natural))
 ;; Each group's floor is about half the fewest seen over three runs of
@@ -2084,7 +2130,11 @@
 
   (test-equal "teeth: a rule that searches older snapshots too disagrees with the handlers' items"
     #t
-    (bites? search-reads-old-snapshots '(search-older-snapshot-only) '("GET /v1/search" "the items: the model has"))))
+    (bites? search-reads-old-snapshots '(search-older-snapshot-only) '("GET /v1/search" "the items: the model has")))
+
+  (test-equal "teeth: a rule whose excerpt is always the body's opening disagrees with the handlers' items (D4)"
+    #t
+    (bites? search-excerpt-opening '(search-excerpt-passage) '("GET /v1/search" "the items: the model has"))))
 
 (unless (raised? store) (close-test-store! store))
 

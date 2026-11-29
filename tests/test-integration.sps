@@ -2114,6 +2114,15 @@
 (define (sr-id n)
   (string-append "0190b3a4-5c6d-7e8f-9a0b-0000000300" (if (< n 16) "0" "") (string-downcase (number->string n 16))))
 
+;; sr-body : String
+;; The first account's note's body: 35 "filler " (245 characters), the
+;; words searched for, then 35 " filler". zqwire is at 250 of 523, so its
+;; excerpt is the body's characters 170 to 409 (D4).
+(define sr-body
+  (string-append (apply string-append (vector->list (make-vector 35 "filler ")))
+                 "the zqwire body and vexwirepurged"
+                 (apply string-append (vector->list (make-vector 35 " filler")))))
+
 ;; sr-doc : String String String -> String     a note's JSON: TITLE, BODY and TAGS (JSON text)
 (define (sr-doc title body tags)
   (string-append "{\"kind\":\"note\",\"title\":\"" title "\",\"body\":\"" body
@@ -2154,7 +2163,7 @@
                                            (append (if key (bearer key) '()) headers))))))
         (define (g! name target) (call! ka name 'get target '() #f))
         (call! ka "sr:create" 'put (path (sr-id 1)) nd-create
-               (sr-doc "Zqwire plan" "the zqwire body and vexwirepurged" "[\"zqwiretag\"]"))
+               (sr-doc "Zqwire plan" sr-body "[\"zqwiretag\"]"))
         (call! kb "sr:b-create" 'put (path (sr-id 2)) nd-create
                (sr-doc "Zqwire plan" "the zqwire body" "[\"zqwiretag\"]"))
         (g! "sr:find" "/v1/search?q=zqwire")
@@ -4194,12 +4203,14 @@
         (obs "srsrv:exit") (obs "srsrv:raised")
         (let ((r (obs "search-run"))) (and (pair? r) (eq? (car r) 'raised)))))
 
-(test-equal "search: a note made with a word in its body is found by it, by a word of its title in another case, by its tag; each item with its excerpt; each account finds only its own"
-  (list 201 201 (list 200 (list (sr-id 1)) "the zqwire body and vexwirepurged" 'null)
+(test-equal "search: a note made with a word in its body is found by it, by a word of its title in another case, by its tag; each item with its excerpt, the body's 240 characters from 80 before the word (D4); each account finds only its own"
+  (list 201 201 (list 200 (list (sr-id 1)) (list 523 (substring sr-body 169 409) "filler the zqwire body") 'null)
         (list 200 (list (sr-id 1))) (list 200 (list (sr-id 1))) (list 200 '()))
   (list (lg-st "sr:create") (lg-st "sr:b-create")
         (list (lg-st "sr:find") (sr-ids "sr:find")
-              (let ((is (jitems (nd-j "sr:find")))) (if (pair? is) (jget (car is) "excerpt") is))
+              (list (string-length sr-body)
+                    (let ((is (jitems (nd-j "sr:find")))) (if (pair? is) (jget (car is) "excerpt") is))
+                    (substring sr-body 238 260))
               (jget (nd-j "sr:find") "next"))
         (list (lg-st "sr:find-title") (sr-ids "sr:find-title"))
         (list (lg-st "sr:find-tag") (sr-ids "sr:find-tag"))

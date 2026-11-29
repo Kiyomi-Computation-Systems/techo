@@ -6851,9 +6851,10 @@
                          (map (lambda (j) (filter (lambda (m) (not (equal? (car m) "excerpt"))) j))
                               (items a))))))))))
 
-(test-equal "search: the excerpt is the newest body's opening 240 characters, never null: of 65,536 bytes and of 65,537 alike (E1); \"\" for an empty body; a match in the title alone, or deep in the body, shows the body's opening words, not the match"
-  (list '(5 4 3 2 1)
-        (list (string-append "the opening words " (make-string 222 #\y))
+(test-equal "search: the excerpt is 240 characters of the newest body around its match, never null: deep in a body, from 80 before it and moved back to fill 240 at the end (D4, E1); the opening for a body over 16,384 bytes, of 16,411 and of 65,536 and 65,537 alike, and for a match in the title alone; \"\" for an empty body"
+  (list '(6 5 4 3 2 1)
+        (list (make-string 240 #\y)
+              (string-append (make-string 230 #\y) " zqexcerpt")
               "the opening words of a body" ""
               (string-append "zqexcerpt " (make-string 230 #\x)) (string-append "zqexcerpt " (make-string 230 #\x))))
   (attempt
@@ -6865,6 +6866,7 @@
          (seed-text! g acct-a 3 "note" "zqexcerpt" "" #f '())
          (seed-text! g acct-a 4 "note" "zqexcerpt" "the opening words of a body" #f '())
          (seed-text! g acct-a 5 "note" "t" (string-append "the opening words " (make-string 300 #\y) " zqexcerpt") #f '())
+         (seed-text! g acct-a 6 "note" "t" (string-append (make-string 300 #\y) " zqexcerpt " (make-string 16100 #\z)) #f '())
          (let ((a (search-get g 1 "q=zqexcerpt")))
            (list (item-ns a) (map (lambda (j) (member-of j "excerpt")) (items a)))))))))
 

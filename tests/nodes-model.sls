@@ -138,9 +138,12 @@
 ;;; column, a prefix the start of a word), newest made first (nodes.num,
 ;;; the order the world made them in), after the first page's after (a
 ;;; purged node's place too, B11; none after another account's), each the
-;;; list's item with an excerpt: the first 240 characters of its newest
-;;; body, compared whole (E1). A search-purge (S6) pages a search once,
-;;; purges its last item's node, then pages on after it.
+;;; list's item with an excerpt, compared whole (D4): 240 characters of
+;;; its newest body from 80 before the first piece that begins an instance
+;;; of any term, moved back to fill 240 near the end; the opening when no
+;;; piece does, or the body is over 16,384 bytes or holds U+0001. A
+;;; search-purge (S6) pages a search once, purges its last item's node,
+;;; then pages on after it.
 ;;;
 ;;; A Twist stands between the decision and its performance. The run uses
 ;;; `as-planned`, which changes nothing; the suite's teeth pass a twisted
@@ -222,8 +225,9 @@
 ;;; Notes' bodies are search words, about 2,300 bytes each and two of
 ;;; 70,000, so a step stops at its 1 MiB budget with fewer than 500 touched,
 ;;; its searches find every Note (S7: as the filter lists them) and two
-;;; whose bodies are over 64 KiB, each excerpt cut to 240 characters as any
-;;; other is; then 4 to 9 requests, as its tables are large to read after
+;;; whose bodies are over 64 KiB, whose excerpts are their openings, as
+;;; any body's over 16 KiB is, the others' the passage around their first
+;;; zebra; then 4 to 9 requests, as its tables are large to read after
 ;;; each.
 ;;;
 ;;; No sequence reaches a bulk move's cap of 1,000 children: the route
@@ -2369,7 +2373,8 @@
   ;; SearchRule = (Listof Symbol)
   ;; The rule a search is decided by: '() as planned; a twist's names a
   ;; column left out (no-title, no-body, no-tags, no-props), or every
-  ;; older snapshot's title and body searched too (any-snapshot).
+  ;; older snapshot's title and body searched too (any-snapshot), or an
+  ;; excerpt that is always the body's opening (excerpt-opening).
   ;; searched : SearchRule MNode -> (Listof Terms)     the columns RULE searches
   (define (searched rule n)
     (append (map cdr (filter (lambda (c) (not (memq (sym "no-" (car c)) rule)))
@@ -2421,15 +2426,79 @@
               from)))
 
   ;; excerpt-chars-most : Natural     E1: an excerpt's 240 characters
+  ;; excerpt-lead-chars : Natural     D4: the characters shown before the match
+  ;; excerpt-body-bytes : Natural     D4, E3: the most bytes a body may hold to show its match
   (define excerpt-chars-most 240)
+  (define excerpt-lead-chars 80)
+  (define excerpt-body-bytes 16384)
 
-  ;; excerpt-of : MNode -> String
-  ;; What a search's item holds as its excerpt, by the model: the first
-  ;; 240 characters of N's newest body, the whole of a shorter one (E1).
-  ;; No body the run writes holds a U+0000, where SQLite's substr stops.
-  (define (excerpt-of n)
-    (let ((b (msnap-body (node-top n))))
-      (if (> (string-length b) excerpt-chars-most) (substring b 0 excerpt-chars-most) b)))
+  ;; pieces-at : String -> (Listof (Pair Natural (U String #f)))
+  ;; S as text-terms reads it, each piece with the place of its first
+  ;; character, counted from 1: the search word it is, or #f.
+  (define (pieces-at s)
+    (let ((n (string-length s)))
+      (let loop ((i 0) (acc '()))
+        (cond ((= i n) (reverse acc))
+              ((char=? (string-ref s i) #\space) (loop (+ i 1) acc))
+              (else (let find ((j i))
+                      (if (and (< j n) (not (char=? (string-ref s j) #\space)))
+                          (find (+ j 1))
+                          (let ((p (substring s i j)))
+                            (loop j (cons (cons (+ i 1) (and (search-word? p) p)) acc))))))))))
+
+  ;; term-at? : Term Terms -> Boolean
+  ;; Whether an instance of T begins at COL's first piece, as term-found?
+  ;; reads a column: a word, the piece; a phrase, its words side by side
+  ;; from there; a prefix, a search word it begins.
+  (define (term-at? t col)
+    (and (pair? col)
+         (case (car t)
+           ((word) (equal? (cdr t) (car col)))
+           ((phrase) (run-at? (spaced (cdr t)) col))
+           (else (and (car col) (string-prefix? (cdr t) (car col)) #t)))))
+
+  ;; first-match : String (Listof Term) -> (U Natural #f)
+  ;; Where in BODY, counted in characters from 1, the first instance of
+  ;; any of TERMS begins, in the body's order, not the query's; #f for
+  ;; none. The run writes search words only between spaces, so a piece is
+  ;; a token and its place the tokenizer's: no second tokenizer.
+  (define (first-match body terms)
+    (let ((ps (pieces-at body)))
+      (let loop ((ps ps) (col (map cdr ps)))
+        (cond ((null? ps) #f)
+              ((exists (lambda (t) (term-at? t col)) terms) (caar ps))
+              (else (loop (cdr ps) (cdr col)))))))
+
+  ;; holds-soh? : String -> Boolean     whether S holds U+0001
+  (define (holds-soh? s)
+    (let ((n (string-length s)))
+      (let loop ((i 0)) (and (< i n) (or (char=? (string-ref s i) #\x1) (loop (+ i 1)))))))
+
+  ;; excerpt-start : SearchRule (Listof Term) MNode -> Natural
+  ;; Where N's excerpt starts in its newest body, counted from 1 (D4, E1
+  ;; to E4): 1, the opening, for a body over excerpt-body-bytes bytes, one
+  ;; holding U+0001, or one no term matches; else excerpt-lead-chars
+  ;; before the first match, moved back to fill excerpt-chars-most, never
+  ;; before 1. A rule with excerpt-opening has the opening always (a twist).
+  (define (excerpt-start rule terms n)
+    (let* ((b (msnap-body (node-top n)))
+           (at (and (not (memq 'excerpt-opening rule))
+                    (<= (utf8-bytes b) excerpt-body-bytes)
+                    (not (holds-soh? b))
+                    (first-match b terms))))
+      (if at
+          (max 1 (min (- at excerpt-lead-chars) (- (string-length b) (- excerpt-chars-most 1))))
+          1)))
+
+  ;; excerpt-of : SearchRule (Listof Term) MNode -> String
+  ;; What a search's item holds as its excerpt, by the model: up to
+  ;; excerpt-chars-most characters of N's newest body from excerpt-start,
+  ;; the whole of a body of 240 or fewer. No body the run writes holds a
+  ;; U+0000, where SQLite's substr stops.
+  (define (excerpt-of rule terms n)
+    (let* ((b (msnap-body (node-top n)))
+           (from (- (excerpt-start rule terms n) 1)))
+      (substring b from (min (string-length b) (+ from excerpt-chars-most)))))
 
   ;; excerpt-seen : Any -> Any
   ;; An answer's excerpt as the model compares it: a string of at most 240
@@ -2439,8 +2508,8 @@
           ((string? v) (list 'characters (string-length v)))
           (else (list 'not-a-string v))))
 
-  ;; search-item-json : MNode -> Alist     the list's item, and its excerpt (R1, E1)
-  (define (search-item-json n) (sorted (cons (cons "excerpt" (excerpt-of n)) (node-json n #f))))
+  ;; search-item-json : SearchRule (Listof Term) MNode -> Alist     the list's item, and its excerpt (R1, D4)
+  (define (search-item-json rule terms n) (sorted (cons (cons "excerpt" (excerpt-of rule terms n)) (node-json n #f))))
 
   ;; search-terms-of : SearchQuery -> (U (Listof Term) 'invalid)
   ;; The terms the generator built, or the 400 of a q the plan refuses (by
@@ -2476,7 +2545,9 @@
         (refused w '() 404 "not_found" "a search's ?parent= that is no live node of the account's is 404, in the job"
                  no-situation))
        (else
-        (read-answer w #f (map search-item-json (search-hits rule w tag s k p tags terms (search-spec-after spec))) #f
+        (read-answer w #f (map (lambda (n) (search-item-json rule terms n))
+                               (search-hits rule w tag s k p tags terms (search-spec-after spec)))
+                     #f
                      "a search finds the account's nodes in the state asked, by their own state, whose newest title, body, tags or words hold every term, newest made first")))))
 
   ;; expect-search-purge : Twist World Event -> Expectation
@@ -7093,6 +7164,7 @@
   ;;   search-older-snapshot-only    a node only an older snapshot's title or body would find
   ;;   search-found-under-trashed    R5: an active or archived node found under a trashed folder
   ;;   search-excerpt-long           a node found whose newest body is over 64 KiB (E1)
+  ;;   search-excerpt-passage        a node found whose excerpt starts past its body's first character (D4)
   ;;   search-purge-rest-found       S6: a node found after the purged one
   (define (search-aims w e x o)
     (if (not (memq (event-kind e) '(search search-purge)))
@@ -7146,6 +7218,7 @@
                   '(search-found-under-trashed)
                   '())
               (if (exists (lambda (n) (> (utf8-bytes (msnap-body (node-top n))) 65536)) hits) '(search-excerpt-long) '())
+              (if (exists (lambda (n) (> (excerpt-start '() terms n) 1)) hits) '(search-excerpt-passage) '())
               (if (and (eq? (event-kind e) 'search-purge)
                        (> (length (expectation-items x)) (event-limit e)))
                   '(search-purge-rest-found)

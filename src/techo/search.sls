@@ -3,14 +3,15 @@
 ;;; database, no clock.
 ;;;
 ;;;   the caps       256 characters, 10 terms, 16 words, 1 prefix, a prefix
-;;;                  of 2 letters; an excerpt's 240 characters
+;;;                  of 2 letters; an excerpt's 240 characters, 80 before
+;;;                  the match, from a body of at most 16,384 bytes
 ;;;   parse-query    a request's q: its terms, or 'invalid
 ;;;   match-text     the terms as FTS5's match, the owner inside it
 ;;;
 ;;; Nothing here raises, and no condition carries a query.
 (library (techo search)
   (export query-cap query-term-cap query-word-cap query-prefix-cap prefix-floor
-          excerpt-cap parse-query match-text)
+          excerpt-cap excerpt-lead excerpt-body-cap parse-query match-text)
   (import (rnrs))
 
   ;; query-cap : Natural
@@ -28,7 +29,8 @@
   (define query-word-cap 16)
 
   ;; query-prefix-cap : Natural
-  ;; The most prefix terms a q may hold (until slice 7c).
+  ;; The most prefix terms a q may hold. No end date (slice 7c's D5): a
+  ;; prefix costs by the whole server's data.
   (define query-prefix-cap 1)
 
   ;; prefix-floor : Natural
@@ -36,8 +38,21 @@
   (define prefix-floor 2)
 
   ;; excerpt-cap : Natural
-  ;; The characters of an excerpt: a newest body's opening ones (E1).
+  ;; The most characters of an excerpt, a newest body's own text (E1, D4).
   (define excerpt-cap 240)
+
+  ;; excerpt-lead : Natural
+  ;; The characters an excerpt shows before the body's first match, fewer
+  ;; when the match is near the start, more when it is near the end: the
+  ;; excerpt is moved back to fill excerpt-cap (slice 7c's D4, E1).
+  (define excerpt-lead 80)
+
+  ;; excerpt-body-cap : Natural
+  ;; The most bytes of UTF-8 a body may hold for its excerpt to show the
+  ;; match; a longer one shows its opening. Bytes, not characters: FTS5's
+  ;; highlight, which finds the match, costs by them, the square of a row's
+  ;; matches, and no interrupt stops it inside one row (slice 7c's D4, E3).
+  (define excerpt-body-cap 16384)
 
   ;; Term = (Pair (U 'word 'phrase 'prefix) String)
 

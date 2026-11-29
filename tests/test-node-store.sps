@@ -3431,7 +3431,7 @@
 ;; opening : String -> String     S's first 240 characters, or S
 (define (opening s) (if (> (string-length s) 240) (substring s 0 240) s))
 
-(test-equal "search: the excerpt is the newest body's opening 240 characters, always a string: of 65,536 and 65,537 bytes and of 1 MiB alike (no read cap); characters, not bytes, three-byte and astral; 240 whole and 241 cut; an empty body's \"\"; a match only in the title gives the body's opening words; the newest snapshot's, not an older one's (E1)"
+(test-equal "search: an excerpt is always a string of at most 240 characters, not bytes, three-byte and astral; a match at the body's start gives its opening, of 65,536 and 65,537 bytes and of 1 MiB alike; 240 whole and 241 cut; an empty body's \"\"; a match only in the title gives the body's opening words; the newest snapshot's, not an older one's (E1, D4)"
   (list (list 65536 65537 1048576) (list 240 #t)
         (list (opening ex-64k) (opening ex-64k+1) (opening ex-1m) "" ex-words (opening ex-letters)
               (opening ex-astral) ex-240 (opening ex-241) "the newest body, needle"))
@@ -3482,8 +3482,8 @@
 ;; 3.53.1, the square of the row's 32,700 matches; with no snippet the
 ;; search takes a few milliseconds. A second is far from both, so a slow
 ;; CI runner passes and snippet put back fails.
-(test-equal "search: the cost: one note of 65,400 bytes of \"a a a ...\", searched for a, answers its page in under a second, where snippet took 2 to 5 (E1, traps.md)"
-  (list 1 240 #t)
+(test-equal "search: the cost: the old blocker's note, one of 65,400 bytes of \"a a a ...\", searched for a, answers its page in under a second, with its opening: it is over the cap, where snippet took 2 to 5 (E1, D4, traps.md)"
+  (list 1 (repeated "a " 120) #t)
   (attempt
    (lambda ()
      (with-store "fts-cost.db"
@@ -3495,8 +3495,254 @@
                 (ms (- (real-time) t0)))
            (display (string-append "search cost: one note of 65,400 bytes of a, q=a: " (number->string ms) " ms\n"))
            (if (and (list? page) (= 1 (length page)) (string? (cdar page)))
-               (list 1 (string-length (cdar page)) (< ms 1000))
+               (list 1 (cdar page) (< ms 1000))
                page)))))))
+
+;;; The passage around the match (slice 7c's D4 and E1 to E4; ADR-0002,
+;;; amended 2026-11-29): 240 characters of the newest body from 80 before
+;;; its first match, moved back to fill 240 near the end; the opening when
+;;; the body has no match, is over 16,384 bytes, or holds U+0001. Each
+;;; expected passage is written by its start, worked out by hand from how
+;;; its body is built (a lorem is six characters), never by a second
+;;; finder of matches.
+
+;; lorems : Natural -> String     K copies of "lorem ": 6K characters
+(define (lorems k) (repeated "lorem " k))
+
+;; window : String Natural -> String
+;; S's characters from START (counted from 1) on, at most 240 of them.
+(define (window s start)
+  (substring s (- start 1) (min (string-length s) (+ start 239))))
+
+;; jp : String     "日本 ": three characters, seven bytes
+(define jp "\x65E5;\x672C; ")
+
+;; astral : String     an astral character and a space: two characters, five bytes
+(define astral (string (integer->char #x1F600) #\space))
+
+;; soh : String     U+0001, the mark the excerpt finds a match by
+(define soh (string (integer->char 1)))
+
+;; filled : String Natural -> String
+;; HEAD, then jp as often as it fits, then x's: exactly BYTES bytes of
+;; UTF-8, under half as many characters.
+(define (filled head bytes)
+  (let ((left (- bytes (bytevector-length (string->utf8 head)))))
+    (string-append head (repeated jp (div left 7)) (make-string (mod left 7) #\x))))
+
+;; ascii-filled : String Natural -> String
+;; HEAD (ASCII), then lorems, then x's: exactly BYTES bytes, as many characters.
+(define (ascii-filled head bytes)
+  (let ((left (- bytes (string-length head))))
+    (string-append head (lorems (div left 6)) (make-string (mod left 6) #\x))))
+
+;; pa-notes : (Listof (List Natural String String (Listof String)))
+;; A's notes, made in this order: number, title, body, tags. Where the
+;; match is, counted from 1, beside each.
+(define pa-notes
+  (list
+   (list 1 "t" (string-append (lorems 50) "zqmid " (lorems 50)) '())                    ; 301
+   (list 2 "t" (string-append "zqstart " (lorems 100)) '())                             ; 1
+   (list 3 "t" (string-append (lorems 100) "zqend lorem lorem") '())                    ; 601 of 617
+   (list 4 "t" (string-append (make-string 150 #\x) " zqshort " (make-string 41 #\x)) '())  ; 152 of 200
+   (list 5 "t" (string-append (make-string 235 #\x) " zqlen") '())                      ; 237 of 241
+   (list 6 "t" (ascii-filled (string-append (lorems 1000) "zqcap ") 16384) '())         ; 6001
+   (list 7 "t" (ascii-filled (string-append (lorems 1000) "zqcap ") 16385) '())         ; 6001
+   (list 8 "t" (filled (string-append (repeated jp 100) "zqcap ") 16384) '())           ; 301
+   (list 9 "t" (filled (string-append (repeated jp 100) "zqcap ") 16385) '())           ; 301
+   (list 10 "t" (string-append (lorems 30) soh " " (lorems 20) "zqsoh " (lorems 50)) '())  ; U+0001 181, 303
+   (list 11 "t" (string-append (lorems 50) "zqsoh " soh " " (lorems 50)) '())           ; 301, U+0001 307
+   (list 12 "zqtitle" (lorems 100) '())
+   (list 13 "t" (lorems 100) '("zqtag"))
+   (list 14 "t" (string-append (lorems 50) "zqphr one zqphr two " (lorems 50)) '())     ; the phrase 311
+   (list 15 "t" (string-append (lorems 50) "zqprefixed " (lorems 50)) '())              ; 301
+   (list 16 "t" (string-append (lorems 50) "zqalpha " (lorems 50) "zqbeta " (lorems 50)) '())  ; 301, 609
+   (list 17 "t" (string-append (repeated jp 100) "zqjp \x6771;\x4EAC;\x30BF;\x30EF;\x30FC; " (repeated jp 100)) '())  ; 301, 306
+   (list 18 "t" (string-append (repeated astral 150) "zqastral " (repeated astral 100)) '())  ; 301
+   (list 19 "t" (string-append (hex acct-a) " " (lorems 50) "zqhex " (lorems 50)) '())  ; 334
+   (list 20 "t" (string-append (lorems 50) "zqnew " (lorems 50)) '())                   ; 301, replaced
+   (list 21 "t" (string-append (make-string 234 #\x) " zqlen") '())                    ; 236 of 240
+   (list 22 "t" (string-append (repeated jp 200) "zqjpend " jp jp) '())))               ; 601 of 614 characters, 1,422 bytes
+
+;; pa-newest : String     node 20's body after its replace: zqnew at 601 of 906
+(define pa-newest (string-append (repeated "ipsum " 100) "zqnew " (lorems 50)))
+
+;; pa-body : Natural -> String     note N's body as made
+(define (pa-body n) (caddr (assv n pa-notes)))
+
+;; prefix-mt : Bytevector String -> String     the match text of PREFIX* in OWNER's nodes
+(define (prefix-mt owner prefix)
+  (string-append "owner : \"" (hex owner) "\" AND {title body tags props} : (\"" prefix "\"*)"))
+
+;; pa-queries : (Listof (Pair String String))     a label and its match text
+(define pa-queries
+  (list (cons "zqmid" (mt acct-a '("zqmid"))) (cons "zqstart" (mt acct-a '("zqstart")))
+        (cons "zqend" (mt acct-a '("zqend"))) (cons "zqshort" (mt acct-a '("zqshort")))
+        (cons "zqlen" (mt acct-a '("zqlen"))) (cons "zqcap" (mt acct-a '("zqcap")))
+        (cons "zqsoh" (mt acct-a '("zqsoh"))) (cons "zqtitle" (mt acct-a '("zqtitle")))
+        (cons "zqtag" (mt acct-a '("zqtag"))) (cons "zqphr two" (mt acct-a '("zqphr two")))
+        (cons "zqpre*" (prefix-mt acct-a "zqpre")) (cons "zqbeta zqalpha" (mt acct-a '("zqbeta" "zqalpha")))
+        (cons "zqjp" (mt acct-a '("zqjp"))) (cons "tokyo" (mt acct-a '("\x6771;\x4EAC;\x30BF;\x30EF;\x30FC;")))
+        (cons "zqastral" (mt acct-a '("zqastral"))) (cons "zqhex" (mt acct-a '("zqhex")))
+        (cons "zqnew" (mt acct-a '("zqnew"))) (cons "zqjpend" (mt acct-a '("zqjpend")))))
+
+;; pa-seen : (U (Listof (Pair String (Listof (Pair Natural String)))) (List 'raised String))
+;; Each query's page: its nodes' numbers, newest made first, each with its
+;; excerpt. The notes are made through the store, then node 20 replaced.
+(define pa-seen
+  (attempt
+   (lambda ()
+     (with-store "fts-passage.db"
+       (lambda (w r p)
+         (w set-up!)
+         (w (lambda (tx)
+              (for-each (lambda (n) (insert-node! tx (nid (car n)) acct-a "note" (cadr n) (caddr n) "a/a" "{}" #f (cadddr n)
+                                                  (* 10 (car n))))
+                        pa-notes)))
+         (w (lambda (tx) (write-node! tx (nid 20) acct-a 1 "t" pa-newest "a/a" "{}" 'keep "update" 300)))
+         (ok-of (r (lambda (tx)
+                     (map (lambda (q)
+                            (cons (car q)
+                                  (map (lambda (p) (cons (bytevector-u8-ref (node-id (car p)) 0) (cdr p)))
+                                       (search-page tx acct-a (cdr q) "active" #f 'any '() #f 30))))
+                          pa-queries)))))))))
+
+;; seen : String -> Any     the page of the query LABEL, or what came instead
+(define (seen label)
+  (let ((e (and (list? pa-seen) (assoc label pa-seen)))) (if e (cdr e) (list 'missing label pa-seen))))
+
+(test-equal "search: a match in the middle of the body: the excerpt is 240 characters from 80 before it (D4)"
+  (list (cons 1 (window (pa-body 1) 221)) 240 "lorem zqmid lorem")
+  (let ((s (seen "zqmid")))
+    (if (and (pair? s) (pair? (car s)) (string? (cdar s)))
+        (list (car s) (string-length (cdar s)) (substring (cdar s) 74 91))
+        s)))
+
+(test-equal "search: a match at the very start of the body: the excerpt is its opening 240 characters (D4)"
+  (list (cons 2 (window (pa-body 2) 1)))
+  (seen "zqstart"))
+
+(test-equal "search: a match near the end of a long body: the window moves back, 240 characters ending at the body's end (E1); a body of 241 characters starts at its second, one of 240 is whole"
+  (list (list (cons 3 (window (pa-body 3) 378)) 240 "zqend lorem lorem")
+        (list (cons 21 (pa-body 21)) (cons 5 (window (pa-body 5) 2))))
+  (list (let ((s (seen "zqend")))
+          (if (and (pair? s) (pair? (car s)) (string? (cdar s)))
+              (list (car s) (string-length (cdar s)) (substring (cdar s) 223 240))
+              s))
+        (seen "zqlen")))
+
+;; The foreman's, after a mutant that filled by the body's bytes passed
+;; every test but the statement's pinned text.
+(test-equal "search: near the end of a three-byte body the window is filled by characters, not bytes: 240 characters from the 375th of 614 (E1)"
+  (list (cons 22 (window (pa-body 22) 375)) 240)
+  (let ((s (seen "zqjpend")))
+    (if (and (pair? s) (pair? (car s)) (string? (cdar s)))
+        (list (car s) (string-length (cdar s)))
+        s)))
+
+(test-equal "search: a body shorter than 240 characters is its own excerpt, whole, its match 152nd of 200 (D4)"
+  (list (list (cons 4 (pa-body 4))) 200)
+  (list (seen "zqshort") (string-length (pa-body 4))))
+
+(test-equal "search: the cap is 16,384 bytes, not characters: at exactly 16,384 bytes the passage, at 16,385 the opening; alike when three-byte characters make it far fewer characters (E3)"
+  (list (cons 9 (repeated jp 80)) (cons 8 (window (pa-body 8) 221))
+        (cons 7 (lorems 40)) (cons 6 (window (pa-body 6) 5921))
+        (list 16384 16385 16384 16385) (list 16384 16385 7028 7029))
+  (list (let ((s (seen "zqcap"))) (if (and (list? s) (= 4 (length s))) (list-ref s 0) s))
+        (let ((s (seen "zqcap"))) (if (and (list? s) (= 4 (length s))) (list-ref s 1) s))
+        (let ((s (seen "zqcap"))) (if (and (list? s) (= 4 (length s))) (list-ref s 2) s))
+        (let ((s (seen "zqcap"))) (if (and (list? s) (= 4 (length s))) (list-ref s 3) s))
+        (map (lambda (n) (bytevector-length (string->utf8 (pa-body n)))) '(6 7 8 9))
+        (map (lambda (n) (string-length (pa-body n))) '(6 7 8 9))))
+
+(test-equal "search: a body holding U+0001 gets its opening, the mark before the match and after it alike (E4)"
+  (list (cons 11 (window (pa-body 11) 1)) (cons 10 (window (pa-body 10) 1)))
+  (seen "zqsoh"))
+
+(test-equal "search: a match only in the title, or only in a tag, gives the body's opening (D4)"
+  (list (list (cons 12 (lorems 40))) (list (cons 13 (lorems 40))))
+  (list (seen "zqtitle") (seen "zqtag")))
+
+(test-equal "search: a phrase's excerpt starts 80 before the phrase, not before its first word's earlier place (D4)"
+  (list (cons 14 (window (pa-body 14) 231)))
+  (seen "zqphr two"))
+
+(test-equal "search: a prefix's excerpt starts 80 before the word it begins (D4)"
+  (list (cons 15 (window (pa-body 15) 221)))
+  (seen "zqpre*"))
+
+(test-equal "search: two terms: the excerpt starts 80 before the first match in the body's order, not the query's (D4)"
+  (list (cons 16 (window (pa-body 16) 221)))
+  (seen "zqbeta zqalpha"))
+
+(test-equal "search: positions count characters, not bytes: three-byte text before the match, and a Japanese word as the match; astral characters before it (D4)"
+  (list (list (cons 17 (window (pa-body 17) 221))) (list (cons 17 (window (pa-body 17) 226)))
+        (list (cons 18 (window (pa-body 18) 221))))
+  (list (seen "zqjp") (seen "tokyo") (seen "zqastral")))
+
+(test-equal "search: the owner's hex in the body is no match: the owner's term is the owner column's alone (D4)"
+  (list (cons 19 (window (pa-body 19) 254)))
+  (seen "zqhex"))
+
+(test-equal "search: after a replace the excerpt is the newest body's passage, not the older one's (D4)"
+  (list (list (cons 20 (window pa-newest 521))) #f)
+  (list (seen "zqnew") (equal? (window pa-newest 521) (window (pa-body 20) 221))))
+
+;; The cost (D4, traps.md): highlight costs the square of a row's matches,
+;; and an interrupt stops nothing inside one row, so it runs only on a
+;; body of at most 16,384 bytes. Measured here on 3.53.1 and 3.45.1: a page
+;; of 101 notes of 65,400 bytes of "a a a ..." costs 6 ms with its
+;; openings and 4.7 to 4.9 s with highlight on every row; a second is far
+;; from both. The worst page under the cap, 101 notes at 16,384 bytes
+;; searched for ten spellings of a, cost 0.46 to 0.49 s; five seconds
+;; leaves a CI runner ten times slower room, and snippet there (80 times
+;; highlight) would break it.
+
+;; ten-a : (Listof String)     ten terms the tokenizer reads each as a
+(define ten-a '("a" "A" "a." ".a" "(a" "a)" "a," "a;" "a:" "-a"))
+
+;; timed-page : R Bytevector String Natural -> (Pair Natural Any)
+;; How many ms the search MATCH took, LIMIT a page, and its excerpts.
+(define (timed-page r owner match limit)
+  (let* ((t0 (real-time))
+         (page (ok-of (r (lambda (tx) (search-page tx owner match "active" #f 'any '() #f limit)))))
+         (ms (- (real-time) t0)))
+    (cons ms (if (list? page) (map cdr page) page))))
+
+(test-equal "search: the cost: a page of 101 notes each of 65,400 bytes of \"a a a ...\", searched for a, answers in under a second, each with its opening: highlight never runs over the cap, where on every row it took 4.7 to 4.9 s (D4, traps.md)"
+  (list 101 #t #t)
+  (attempt
+   (lambda ()
+     (with-store "fts-cost-page.db"
+       (lambda (w r p)
+         (w set-up!)
+         (let ((body (repeated "a " 32700)))
+           (w (lambda (tx) (for-each (lambda (k) (insert-node! tx (nid k) acct-a "note" "t" body "a/a" "{}" #f '() (* 10 k)))
+                                     (iota* 1 101))))
+           (let ((got (timed-page r acct-a (mt acct-a '("a")) 101)))
+             (display (string-append "search cost: 101 notes of 65,400 bytes of a, q=a: " (number->string (car got)) " ms\n"))
+             (if (list? (cdr got))
+                 (list (length (cdr got)) (for-all (lambda (e) (equal? e (repeated "a " 120))) (cdr got)) (< (car got) 1000))
+                 got))))))))
+
+(test-equal "search: the cost: the worst page under the cap, 101 notes of exactly 16,384 bytes, 50 b's then \"a a a ...\", searched for ten spellings of a, answers in under 5 s, each with its passage from 21 (D4: 0.46 to 0.49 s measured)"
+  (list 101 #t #t)
+  (attempt
+   (lambda ()
+     (with-store "fts-cost-cap.db"
+       (lambda (w r p)
+         (w set-up!)
+         (let ((body (string-append (repeated "b " 50) (repeated "a " 8142))))
+           (w (lambda (tx) (for-each (lambda (k) (insert-node! tx (nid k) acct-a "note" "t" body "a/a" "{}" #f '() (* 10 k)))
+                                     (iota* 1 101))))
+           (let ((got (timed-page r acct-a (mt acct-a ten-a) 101)))
+             (display (string-append "search cost: 101 notes of 16,384 bytes, ten spellings of a: " (number->string (car got)) " ms\n"))
+             (if (list? (cdr got))
+                 (list (length (cdr got))
+                       (and (= 16384 (bytevector-length (string->utf8 body)))
+                            (for-all (lambda (e) (equal? e (window body 21))) (cdr got)))
+                       (< (car got) 5000))
+                 got))))))))
 
 ;;; The step's budget (R2, S8): bodies of e-acutes, two bytes each, so a
 ;;; count of characters is half a count of bytes.
@@ -3723,19 +3969,32 @@
   '()
   (map car (filter (lambda (s) (contains? (cdr s) " OR ")) node-store-statements)))
 
-;; FTS5's auxiliary functions cost the square of a row's matches, and no
-;; statement here can be interrupted (traps.md, E1).
-(test-equal "statements: none calls snippet, highlight or bm25"
-  '()
-  (map car (filter (lambda (s) (exists (lambda (f) (contains? (string-downcase (cdr s)) f)) '("snippet(" "highlight(" "bm25(")))
-                   node-store-statements)))
+;; FTS5's auxiliary functions cost the square of a row's matches (traps.md,
+;; E1). Only a read is interrupted, and an interrupt stops none inside one
+;; row: highlight is search's alone, under the excerpt's cap (D4).
+(test-equal "statements: none calls snippet or bm25; only search-page calls highlight (D4)"
+  '(() (search-page))
+  (list (map car (filter (lambda (s) (exists (lambda (f) (contains? (string-downcase (cdr s)) f)) '("snippet(" "bm25(")))
+                         node-store-statements))
+        (map car (filter (lambda (s) (contains? (string-downcase (cdr s)) "highlight(")) node-store-statements))))
 
 ;; excerpt-text : String
-;; The excerpt, as the owner decided it (E1): the newest body's opening 240
-;; characters, by one substr in a subquery on the snapshots' key.
+;; The excerpt, as the owner decided it (D4, E1 to E4): one substr of the
+;; newest body, in a subquery on the snapshots' key, from 1 when the body
+;; is over 16,384 bytes or holds U+0001; else from 80 before the first
+;; U+0001 that highlight puts before a match in column 2 (body), moved
+;; back to fill 240, and never before 1 (no match: instr's 0). highlight
+;; is in the last branch, so a body over the cap never reaches it.
 (define excerpt-text
-  (string-append "(SELECT substr(r.body, 1, 240) FROM revisions r WHERE r.node = n.id"
+  (string-append "(SELECT substr(r.body, CASE WHEN octet_length(r.body) > 16384 THEN 1"
+                 " WHEN instr(r.body, char(1)) > 0 THEN 1"
+                 " ELSE max(1, min(instr(highlight(nodes_fts, 2, char(1), ''), char(1)) - 80, length(r.body) - 239)) END, 240)"
+                 " FROM revisions r WHERE r.node = n.id"
                  " AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id))"))
+
+;; occurrences : String String -> Natural     how many times SUB is in S, apart
+(define (occurrences s sub)
+  (let loop ((t s) (k 0)) (if (contains? t sub) (loop (without t sub) (+ k 1)) k)))
 
 ;; without : String String -> String     S with its first SUB taken out
 (define (without s sub)
@@ -3745,7 +4004,7 @@
             ((string=? (substring s i (+ i m)) sub) (string-append (substring s 0 i) (substring s (+ i m) n)))
             (else (loop (+ i 1)))))))
 
-(test-equal "statements: search-page names body only in the excerpt's substr, which is there once, as decided, with no snippet( nor highlight(; the index drives it, newest first, with the owner on nodes, the state, kind and parent as coalesce and CASE, ten tags and the cursor by num (B8, B11, E1)"
+(test-equal "statements: search-page names body only in the excerpt, which is there once, as decided, with no snippet( and highlight( only in it; the index drives it, newest first, with the owner on nodes, the state, kind and parent as coalesce and CASE, ten tags and the cursor by num (B8, B11, E1, D4)"
   '(#t #f #f #f #t #t #t #t #t #t)
   (attempt
    (lambda ()
@@ -3753,7 +4012,7 @@
        (list (contains? s excerpt-text)
              (contains? (without s excerpt-text) "body")
              (contains? (string-downcase s) "snippet(")
-             (contains? (string-downcase s) "highlight(")
+             (contains? (string-downcase (without s excerpt-text)) "highlight(")
              (contains? s " FROM nodes_fts f CROSS JOIN nodes n WHERE nodes_fts MATCH ? AND n.num = f.rowid AND n.owner = ? AND n.state = ? AND n.state <> 'purged'")
              (contains? s " AND n.kind = coalesce(?, n.kind)")
              (contains? s " AND CASE ? WHEN 'any' THEN 1 WHEN 'top' THEN n.parent IS NULL ELSE n.parent = ? END")
@@ -3763,6 +4022,29 @@
                          k)))
              (contains? s " AND f.rowid < CASE WHEN ? IS NULL THEN 9223372036854775807 ELSE (SELECT a.num FROM nodes a WHERE a.owner = ? AND a.id = ?) END")
              (contains? s " ORDER BY f.rowid DESC LIMIT ?"))))))
+
+;; Over the cap, highlight must not run: its cost is the square of the
+;; row's matches. SQLite evaluates a CASE's branches in order and stops at
+;; the first that holds, so highlight is called once, in the last branch,
+;; after both of the opening's tests (D4).
+(test-equal "statements: search-page calls highlight once, in the excerpt's last branch, after the cap in bytes and U+0001 are judged (D4)"
+  '(1 #t)
+  (attempt
+   (lambda ()
+     (let* ((s (string-downcase (statement-of 'search-page)))
+            (lead "case when octet_length(r.body) > 16384 then 1 when instr(r.body, char(1)) > 0 then 1 else max(1, min(instr(highlight("))
+       (list (occurrences s "highlight(")
+             (contains? s lead))))))
+
+;; The excerpt's highlight names the body by its column's number in
+;; nodes_fts, which migration 8 declares.
+(test-equal "statements: the index's column 2 is body, the column the excerpt's highlight names (D4)"
+  '(("owner" 0) ("title" 1) ("body" 2) ("tags" 3) ("props" 4))
+  (attempt
+   (lambda ()
+     (with-store "fts-columns.db"
+       (lambda (w r p)
+         (ok-of (r (lambda (tx) (raw tx "SELECT name, cid FROM pragma_table_info('nodes_fts') ORDER BY cid")))))))))
 
 (define search-plan-file (attempt (lambda () (fresh "plan-search.db"))))
 
