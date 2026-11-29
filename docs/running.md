@@ -295,6 +295,8 @@ Three files live side by side: the database, `-wal` and `-shm`.
 
 - **Deleting a node does not shrink the database file.** The space is wiped and
   used again by later writes.
+- **Every change is kept** for the feed: about 60 bytes each, 58 MiB a
+  million. Nothing removes them.
 - **The search index takes room too:** from two thirds to all of the size of your
   nodes' text.
 - **The `-wal` file can grow for a moment** by the size of a deleted node's
@@ -378,9 +380,25 @@ node: about 20 seconds for 200,000 notes. It needs free disk for the index,
 up to the size of your nodes' text, and as much again for the
 `-wal`, which grows until the migration ends.
 
+**Upgrading to the change feed (migration 9)** adds two columns to the
+log of changes: about half a second for 6 million changes. Links made
+before it show in [the feed](api.md#changes) with `link: null`.
+
 **Restoring a backup is different.** The server cannot see a file swapped
 under it, and keeps writing to the old one. Always stop the server before a
 restore.
+
+**A restore and syncing clients.** A client that follows
+[the feed](api.md#changes) holds a cursor. After a restore, a cursor that
+points past the backup gets a `410`, and the client syncs again from the
+start. Two cases get no `410`:
+
+- a backup taken after the client's last page and before it finished reading
+  that page's bodies;
+- a backup taken while the client was doing its first read of the nodes.
+
+Such a client can keep a body the server no longer has. After a restore,
+tell your clients to sync again from the start.
 
 ## The search index
 

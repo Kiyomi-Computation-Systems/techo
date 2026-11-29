@@ -2185,6 +2185,95 @@
                                    (bytes-contain? (bv-or-empty (string-append db "-wal"))
                                                    (string->utf8 "exwirepurged")))))
 
+;; --- the change feed over the wire (slice 8): the observing -----------------
+
+(define nd-fd-a "feed pw of the first")
+(define nd-fd-b "feed pw of the second")
+(define (fd-id n)
+  (string-append "0190b3a4-5c6d-7e8f-9a0b-0000000400" (if (< n 16) "0" "") (string-downcase (number->string n 16))))
+
+;; fd-doc : String -> String     a note's JSON, titled TITLE
+(define (fd-doc title)
+  (string-append "{\"kind\":\"note\",\"title\":\"" title "\",\"body\":\"b\",\"content_type\":\"text/plain\"}"))
+
+;; fd-zero : String     the cursor before any change, 48 zeros, written here
+(define fd-zero (make-string 48 #\0))
+
+;; observe-feed! : String -> Void
+;; The issue's four acceptance cases (#21), as a client meets them over
+;; the wire: (1) a node made, one untrashed and one unarchived, each behind
+;; a list page the scan has read, then found by the replay from the start
+;; cursor; (2) a node listed, then purged before its body is fetched: its
+;; GET is 404 and the replay gives its items, the purge's among them, with
+;; node null; (3) a client that "crashes" after reading a page, its
+;; checkpoint lost, reads it again from its prior cursor and sees the same
+;; items, though another device wrote between; (4) an empty account gets
+;; the zero cursor and seq 0, then sees its first create. Then a cursor
+;; ahead of the newest (410), a malformed one (400), and no key (401).
+(define (observe-feed! dir)
+  (define db (string-append dir "/feed.db"))
+  (define env (list (string-append "TECHO_DB_PATH=" db)))
+  (define (add! name pw user)
+    (id-of-added (run-cli-in dir name (string-append pw "\n") '() env
+                             (list "user" "add" "--username" user "--email" (string-append user "@example.com")))))
+  (obs-set! "fd:migrate" (car (run-cli-in dir "fdmigrate" "" '() env '("migrate"))))
+  (obs-set! "fd:a-id" (add! "fd-add-a" nd-fd-a "feeda"))
+  (obs-set! "fd:b-id" (add! "fd-add-b" nd-fd-b "feedb"))
+  (with-server dir "fdsrv" db #f
+    (lambda (port)
+      (define (key-of email pw)
+        (let* ((r (hcall port 'post "/v1/login" "application/json" (login-json email pw "feed") '()))
+               (k (jget (lg-json r) "key")))
+          (if (string? k) k "techo_missing")))
+      (let* ((ka (key-of "feeda@example.com" nd-fd-a))
+             (kb (key-of "feedb@example.com" nd-fd-b))
+             (path (lambda (id) (string-append "/v1/nodes/" id))))
+        (define (call! key name method target headers body)
+          (obs-set! name (attempt (lambda ()
+                                    (hcall port method target (and body "application/json") (or body "")
+                                           (append (if key (bearer key) '()) headers))))))
+        (define (g! name target) (call! ka name 'get target '() #f))
+        (define (mk! name n) (call! ka name 'put (path (fd-id n)) nd-create (fd-doc (string-append "n" (number->string n)))))
+        (define (cmd! name n what rev) (call! ka name 'post (string-append (path (fd-id n)) "/" what) (nd-match rev) #f))
+        ;; cursor-of : String -> String     the cursor an observed answer gave, or one that is refused
+        (define (cursor-of name)
+          (let ((r (obs name)))
+            (if (and (pair? r) (integer? (car r)))
+                (let ((c (jget (lg-json r) "cursor"))) (if (string? c) c "unanswered"))
+                "unanswered")))
+        ;; --- (1) behind the scan: 3 trashed and 4 archived before the start cursor
+        (mk! "fd:mk3" 3) (cmd! "fd:trash3" 3 "trash" 1)
+        (mk! "fd:mk4" 4) (cmd! "fd:archive4" 4 "archive" 1)
+        (mk! "fd:mk8" 8) (mk! "fd:mk9" 9)
+        (g! "fd:start" "/v1/changes/latest")
+        (g! "fd:scan1" "/v1/nodes?limit=1")
+        (mk! "fd:mk2" 2) (cmd! "fd:untrash3" 3 "untrash" 2) (cmd! "fd:unarchive4" 4 "unarchive" 2)
+        (g! "fd:scan2" (string-append "/v1/nodes?limit=1&after=" (fd-id 8)))
+        (g! "fd:scan3" (string-append "/v1/nodes?limit=1&after=" (fd-id 9)))
+        (g! "fd:replay1" (string-append "/v1/changes?after=" (cursor-of "fd:start")))
+        ;; --- (2) listed, then purged before its body is fetched
+        (mk! "fd:mk5" 5)
+        (g! "fd:c1" "/v1/changes/latest")
+        (g! "fd:list5" "/v1/nodes")
+        (cmd! "fd:trash5" 5 "trash" 1)
+        (call! ka "fd:purge5" 'delete (path (fd-id 5)) (nd-match 2) #f)
+        (g! "fd:get5" (path (fd-id 5)))
+        (g! "fd:replay2" (string-append "/v1/changes?after=" (cursor-of "fd:c1")))
+        ;; --- (3) a crash: a page read, its cursor never saved; another device writes; the page again
+        (g! "fd:crash-a" (string-append "/v1/changes?limit=2&after=" (cursor-of "fd:start")))
+        (call! ka "fd:crash-write" 'put (path (fd-id 2)) (nd-match 1) (fd-doc "n2 again"))
+        (g! "fd:crash-b" (string-append "/v1/changes?limit=2&after=" (cursor-of "fd:start")))
+        ;; --- (4) an empty account
+        (call! kb "fd:b-latest" 'get "/v1/changes/latest" '() #f)
+        (call! kb "fd:b-page0" 'get "/v1/changes" '() #f)
+        (call! kb "fd:b-mk7" 'put (path (fd-id 7)) nd-create (fd-doc "n7"))
+        (call! kb "fd:b-page1" 'get (string-append "/v1/changes?after=" (cursor-of "fd:b-page0")) '() #f)
+        (g! "fd:a-all" "/v1/changes?limit=100")
+        ;; --- the refusals
+        (g! "fd:ahead" (string-append "/v1/changes?after=" (make-string 16 #\0) "00000000000003e7" (make-string 16 #\0)))
+        (g! "fd:bad" "/v1/changes?after=nope")
+        (call! #f "fd:no-key" 'get "/v1/changes" '() #f)))))
+
 ;; leftovers : String -> (Listof Boolean)
 ;; Whether DB's `-wal` and `-shm` exist.
 (define (leftovers db)
@@ -2233,6 +2322,7 @@
     (observe "props-run" (observe-props! dir))
     (observe "tags-run" (observe-tags! dir))
     (observe "search-run" (observe-search! dir))
+    (observe "feed-run" (observe-feed! dir))
     ;; The command line.
     (set! cli-version (attempt (lambda () (run-cli dir "version" '() '() '("version")))))
     (set! cli-none (attempt (lambda () (run-cli dir "none" '() '() '()))))
@@ -4253,6 +4343,91 @@
     (if (string? o)
         (list (contains? o "zqwire") (exists (lambda (l) (contains? l "?")) (request-lines o))
               (length (filter (lambda (l) (equal? (field-of l "path") "/v1/search")) (request-lines o))))
+        o)))
+
+;; --- the change feed, over real HTTP (slice 8) ------------------------------
+
+;; fd-items : String -> (U (Listof (List Any Any Any Any)) Any)
+;; An observed page's items, each (seq op id node-state), node-state the
+;; node's state, or null for a node that is null.
+(define (fd-items k)
+  (let ((is (jitems (nd-j k))))
+    (if (list? is)
+        (map (lambda (i) (let ((n (jget i "node")))
+                           (list (jget i "seq") (jget i "op") (jget i "id") (if (eq? n 'null) 'null (jget n "state")))))
+             is)
+        is)))
+
+;; fd-ids : String -> (U (Listof Any) Any)     a list page's ids
+(define (fd-ids k) (let ((is (jitems (nd-j k)))) (if (list? is) (map (lambda (i) (jget i "id")) is) is)))
+
+(test-equal "feed: the run's setup worked: migrated, two accounts, the server stopped with 0 and raised nothing"
+  '(0 #t #t 0 unobserved #f)
+  (list (obs "fd:migrate")
+        (and (string? (obs "fd:a-id")) (= 36 (string-length (obs "fd:a-id"))))
+        (and (string? (obs "fd:b-id")) (not (equal? (obs "fd:a-id") (obs "fd:b-id"))))
+        (obs "fdsrv:exit") (obs "fdsrv:raised")
+        (let ((r (obs "feed-run"))) (and (pair? r) (eq? (car r) 'raised)))))
+
+(test-equal "feed (#21, case 1): a node made, one untrashed and one unarchived behind a list page the scan has read are missed by the scan and found by the replay from the start cursor, each active, in order; latest is the newest seq"
+  (list '(201 200 201 200 201 201) (list 200 6)
+        (list (list (fd-id 8)) (list (fd-id 9)) '())
+        '(201 200 200)
+        (list 200 (list (list 7 "create" (fd-id 2) "active") (list 8 "untrash" (fd-id 3) "active")
+                        (list 9 "unarchive" (fd-id 4) "active"))
+              '(("seq" . 9))))
+  (list (map lg-st '("fd:mk3" "fd:trash3" "fd:mk4" "fd:archive4" "fd:mk8" "fd:mk9"))
+        (list (lg-st "fd:start") (jget (nd-j "fd:start") "seq"))
+        (map fd-ids '("fd:scan1" "fd:scan2" "fd:scan3"))
+        (map lg-st '("fd:mk2" "fd:untrash3" "fd:unarchive4"))
+        (list (lg-st "fd:replay1") (fd-items "fd:replay1") (jget (nd-j "fd:replay1") "latest"))))
+
+(test-equal "feed (#21, case 2): a node listed and then purged before its body is fetched: its GET is 404, and the replay gives its trash and its purge, each with node null"
+  (list 201 #t '(200 204) 404
+        (list 200 (list (list 11 "trash" (fd-id 5) 'null) (list 12 "purge" (fd-id 5) 'null))))
+  (list (lg-st "fd:mk5")
+        (let ((ids (fd-ids "fd:list5"))) (and (list? ids) (member (fd-id 5) ids) #t))
+        (map lg-st '("fd:trash5" "fd:purge5")) (lg-st "fd:get5")
+        (list (lg-st "fd:replay2") (fd-items "fd:replay2"))))
+
+(test-equal "feed (#21, case 3): a client that replays from its prior cursor after a crash sees the same items again, seq, op, id and revision, though another device wrote between; each node is the node now"
+  (list 200 200 200 #t (list (list 7 "create" (fd-id 2) 1) (list 8 "untrash" (fd-id 3) 3)) '(1 2))
+  (let ((shape (lambda (k) (let ((is (jitems (nd-j k))))
+                             (if (list? is)
+                                 (map (lambda (i) (list (jget i "seq") (jget i "op") (jget i "id") (jget i "revision"))) is)
+                                 is))))
+        (first-rev (lambda (k) (let ((is (jitems (nd-j k))))
+                                 (if (pair? is) (jget (jget (car is) "node") "revision") is)))))
+    (list (lg-st "fd:crash-a") (lg-st "fd:crash-write") (lg-st "fd:crash-b")
+          (equal? (shape "fd:crash-a") (shape "fd:crash-b"))
+          (shape "fd:crash-b")
+          (list (first-rev "fd:crash-a") (first-rev "fd:crash-b")))))
+
+(test-equal "feed (#21, case 4): an empty account gets the zero cursor and seq 0, and an empty page that gives it back with latest seq 0; then, from that cursor, its first create; the other account's feed never shows it"
+  (list (list 200 fd-zero 0)
+        (list 200 '() fd-zero '(("seq" . 0)))
+        201
+        (list 200 (list (list 1 "create" (fd-id 7) "active")) '(("seq" . 1)))
+        #f)
+  (list (list (lg-st "fd:b-latest") (jget (nd-j "fd:b-latest") "cursor") (jget (nd-j "fd:b-latest") "seq"))
+        (list (lg-st "fd:b-page0") (jitems (nd-j "fd:b-page0")) (jget (nd-j "fd:b-page0") "cursor")
+              (jget (nd-j "fd:b-page0") "latest"))
+        (lg-st "fd:b-mk7")
+        (list (lg-st "fd:b-page1") (fd-items "fd:b-page1") (jget (nd-j "fd:b-page1") "latest"))
+        (let ((is (fd-items "fd:a-all"))) (and (list? is) (exists (lambda (i) (equal? (caddr i) (fd-id 7))) is)))))
+
+(test-equal "feed: a cursor ahead of the newest is 410 cursor_expired; a malformed one 400 invalid_request; no key 401"
+  (list (pw-problem 410 "cursor_expired") (pw-problem 400 "invalid_request") (pw-problem 401 "unauthorized"))
+  (list (pw-got "fd:ahead") (pw-got "fd:bad") (pw-got "fd:no-key")))
+
+(test-equal "feed: the server's log holds no query string and no cursor; each feed request is a line on /v1/changes or /v1/changes/latest"
+  (list #f #f 10 3)
+  (let ((o (obs "fdsrv:out")))
+    (if (string? o)
+        (list (exists (lambda (l) (contains? l "?")) (request-lines o))
+              (contains? o (make-string 32 #\0))
+              (length (filter (lambda (l) (equal? (field-of l "path") "/v1/changes")) (request-lines o)))
+              (length (filter (lambda (l) (equal? (field-of l "path") "/v1/changes/latest")) (request-lines o))))
         o)))
 
 (test-end "integration")

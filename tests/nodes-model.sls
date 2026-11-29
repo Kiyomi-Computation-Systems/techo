@@ -3,8 +3,9 @@
 ;;; for tests/test-nodes-model.sps: D5's versioned write (slice 4, task 5a),
 ;;; the node lifecycle (slice 4b, task 4a), the tree (slice 5a, task 4a),
 ;;; links (slice 5b, task 4a), props and a Task's commands (slice 6, task
-;;; 4a), tags (slice 7a, task 4a) and search (slice 7b, task 4). Test-only:
-;;; it lives in tests/, which make test puts on Chez's library path.
+;;; 4a), tags (slice 7a, task 4a), search (slice 7b, task 4) and the change
+;;; feed (slice 8, task 3). Test-only: it lives in tests/, which make test
+;;; puts on Chez's library path.
 ;;;
 ;;; The model (pure)
 ;;; ----------------
@@ -12,7 +13,8 @@
 ;;; key's last_used; every node made, with its owner, kind, created, state,
 ;;; revision, updated and its snapshots, newest first, each (revision title
 ;;; body content-type props created author); and each owner's change rows
-;;; (seq node revision op created). A live node's title, content type,
+;;; (seq node revision op created, and a link's type and target: slice 8).
+;;; A live node's title, content type,
 ;;; props and body are its newest snapshot's (H2'); its revision runs ahead
 ;;; of that snapshot by each change of state and each move since (L4, T4).
 ;;; A purged node has no snapshot, no parent, and its row is emptied (L7,
@@ -144,6 +146,24 @@
 ;;; piece does, or the body is over 16,384 bytes or holds U+0001. A
 ;;; search-purge (S6) pages a search once, purges its last item's node,
 ;;; then pages on after it.
+;;;
+;;; The feed (slice 8) is the plan's rules written again here too, never
+;;; (techo feed): an account's feed is its log of change rows, by seq from
+;;; 1, none missing; an item is the row's seq, op, id, revision, created,
+;;; its link's type and other end on a link or an unlink row alone, and
+;;; the node as the list shows it NOW, with its newest snapshot's revision,
+;;; or null once the node is purged, on every row of it. A page's latest is
+;;; the newest seq alone; an empty page gives its after back. After every
+;;; request that made a write job, each account's feed is read on from the
+;;; cursor saved after the last read, until a page is empty or reaches its
+;;; latest, and its new items are held to the log's new rows and the world
+;;; after the request; one request in four is followed by a probe, drawn
+;;; by a generator of the feed's own (so a seed makes the same requests it
+;;; made before): one of 15 refused afters and limits (400, no job), one of
+;;; three expired cursors (410), or latest (its seq, and its cursor as an
+;;; after an empty page that gives it back). At each sequence's end each
+;;; account's feed is read whole from no after, a page of 7, 37 or 100,
+;;; and held to the whole log in the final world.
 ;;;
 ;;; A Twist stands between the decision and its performance. The run uses
 ;;; `as-planned`, which changes nothing; the suite's teeth pass a twisted
@@ -462,11 +482,15 @@
   ;;   writes no snapshot (L3)
   (define-record-type mnode (fields id tag label kind created state revision updated snaps parent tags))
 
-  ;; MChange: seq node revision op created
+  ;; MChange: seq node revision op created type target
   ;; mchange-seq, mchange-revision, mchange-created : MChange -> Natural
   ;; mchange-node : MChange -> Bytevector
   ;; mchange-op : MChange -> String
-  (define-record-type mchange (fields seq node revision op created))
+  ;; mchange-type : MChange -> (U String #f)
+  ;; mchange-target : MChange -> (U Bytevector #f)
+  ;;   a link's or an unlink's type and other end (slice 8, migration 9);
+  ;;   #f on every other row
+  (define-record-type mchange (fields seq node revision op created type target))
 
   ;; MLink: tag source type target created     slice 5b's link, of TAG's
   ;; mlink-tag : MLink -> Tag     the account that owns it
@@ -556,8 +580,14 @@
   ;; world-with-change : World Tag Bytevector Natural String Natural -> World
   ;; The owner's next change row: one more than the rows it has (H4).
   (define (world-with-change w tag id rev op now)
+    (world-with-link-change w tag id rev op now #f #f))
+
+  ;; world-with-link-change : World Tag Bytevector Natural String Natural (U String #f)
+  ;;                          (U Bytevector #f) -> World
+  ;; world-with-change's row, naming a link's TYPE and TARGET (slice 8).
+  (define (world-with-link-change w tag id rev op now type target)
     (let* ((old (world-changes-of w tag))
-           (c (make-mchange (+ 1 (length old)) id rev op now)))
+           (c (make-mchange (+ 1 (length old)) id rev op now type target)))
       (make-world (world-nodes w) (world-keys w)
                   (map (lambda (p) (if (eq? (car p) tag) (cons tag (append old (list c))) p))
                        (world-changes w))
@@ -2667,8 +2697,8 @@
                ((not (and own (own-node w tag target))) (cannot w '() (string-append at ", but an end is no live node of the account's")))
                (there (cannot w '() (string-append at " of a link that is there")))
                (else
-                (let ((w1 (world-with-change (world-with-links w (append (world-links w) (list (make-mlink tag source type target now))))
-                                             tag source (node-rev own) "link" now)))
+                (let ((w1 (world-with-link-change (world-with-links w (append (world-links w) (list (make-mlink tag source type target now))))
+                                                  tag source (node-rev own) "link" now type target)))
                   (make-expectation 201 #f #f #f (link-json source type target now) #f (touched w1) '() #f due
                                     clause no-situation 1)))))
         ((keep)
@@ -2680,8 +2710,8 @@
          (cond ((not (and there (eq? kind 'unlink) own))
                 (cannot w '() (string-append at ", but no such link of the account's is there, or this is no DELETE")))
                (else
-                (let ((w1 (world-with-change (world-with-links w (filter (lambda (l) (not (eq? l there))) (world-links w)))
-                                             tag source (node-rev own) "unlink" now)))
+                (let ((w1 (world-with-link-change (world-with-links w (filter (lambda (l) (not (eq? l there))) (world-links w)))
+                                                  tag source (node-rev own) "unlink" now type target)))
                   (make-expectation 204 #f #f #f 'empty #f (touched w1) '() #f due clause no-situation 1)))))
         (else (cannot w '() (string-append at ", which no link's request performs"))))))
 
@@ -4724,9 +4754,9 @@
                    (old (cdr (assq owner changes)))
                    (rows (append (if (= rev 2)
                                      (list (make-mchange (+ 2 (length old)) id 2 (if (eq? state 'archived) "archive" "trash")
-                                                         (+ created 1)))
+                                                         (+ created 1) #f #f))
                                      '())
-                                 (list (make-mchange (+ 1 (length old)) id 1 "create" created)))))
+                                 (list (make-mchange (+ 1 (length old)) id 1 "create" created #f #f)))))
               (loop (+ i 1) (cons node nodes)
                     (map (lambda (p) (if (eq? (car p) owner) (cons owner (append rows old)) p)) changes)))))))
 
@@ -5609,7 +5639,8 @@
   ;; Db = (List Nodes Snaps Changes Keys Links Tags), each a list of rows, each row a list:
   ;;   node     (id owner author kind title content_type props revision created updated state parent)
   ;;   snapshot (node revision author title content_type props created body tags)
-  ;;   change   (owner seq node revision op created)
+  ;;   change   (owner seq node revision op created type target): a link's type
+  ;;            and other end, #f on every other row (slice 8)
   ;;   key      (id account last_used)
   ;;   link     (owner source type target created), by owner, source, type, target
   ;;   tag      (owner tag node), node_tags by owner, node, tag (slice 7a)
@@ -5664,7 +5695,7 @@
                        (snaps (tx-query tx (string-append "SELECT node, revision, author, title, content_type,"
                                                           " props, created, body, tags FROM revisions"
                                                           " ORDER BY node, revision")))
-                       (changes (tx-query tx (string-append "SELECT owner, seq, node, revision, op, created"
+                       (changes (tx-query tx (string-append "SELECT owner, seq, node, revision, op, created, type, target"
                                                             " FROM changes ORDER BY owner, seq")))
                        (keys (tx-query tx "SELECT id, account, last_used FROM api_keys ORDER BY id"))
                        (links (tx-query tx (string-append "SELECT owner, source, type, target, created FROM links"
@@ -6122,7 +6153,7 @@
            (list (format "Q9: a bulk move of ~a's children changed links" name)))
        (if (equal? (db-tag-rows db0) (db-tag-rows db1)) '()
            (list (format "G6', L5: a bulk move of ~a's children changed tag rows" name)))
-       (let ((want (map (lambda (r1 i) (list asker (+ m0 i) (n-id r1) (n-rev r1) "move" now))
+       (let ((want (map (lambda (r1 i) (list asker (+ m0 i) (n-id r1) (n-rev r1) "move" now #f #f))
                         (list-sort (lambda (x y) (bytevector<? (n-id x) (n-id y))) changed)
                         (from-to 1 (length changed)))))
          (if (and (equal? added want) (= (length (caddr db1)) (+ (length (caddr db0)) (length added)))) '()
@@ -6217,7 +6248,7 @@
                 '() changed)
                (if (equal? (cadr db0) (cadr db1)) '()
                    (list (format "H3', L5: ~a wrote, changed or removed a snapshot" what)))
-               (let ((want (map (lambda (id i) (list asker (+ m0 i) id (let ((r (hashtable-ref by1 id #f))) (and r (n-rev r))) "tags" now))
+               (let ((want (map (lambda (id i) (list asker (+ m0 i) id (let ((r (hashtable-ref by1 id #f))) (and r (n-rev r))) "tags" now #f #f))
                                 touched (from-to 1 (length touched)))))
                  (if (and (equal? added want) (= (length (caddr db1)) (+ (length (caddr db0)) (length added)))) '()
                      (list (format "H4, G6', L5: ~a touched ~a nodes; it adds a change row tags for each, at its new revision, by id, numbered from ~a, and no other: it added ~a"
@@ -6263,7 +6294,7 @@
                  (mine0 (filter mine? (cadr db0)))
                  (mine1 (filter mine? (cadr db1)))
                  (m0 (length (filter (lambda (c) (bytevector=? (c-owner c) asker)) (caddr db0))))
-                 (want-change (list asker (+ m0 1) id rev op now))
+                 (want-change (list asker (+ m0 1) id rev op now #f #f))
                  (changes1 (caddr db1)))
             (append
              (if (= rev (+ 1 (if r0 (n-rev r0) 0))) '()
@@ -6447,14 +6478,16 @@
                                (length gone) (length l0) (length l1))))))
        (cond
         ((not r0) (list (format "H1': an accepted ~a's source ~a has no row" op (id-text source))))
-        ((and (equal? added (list (list asker (+ m0 1) source (n-rev r0) op now)))
+        ((and (equal? added (list (list asker (+ m0 1) source (n-rev r0) op now type target)))
               (= (length (caddr db1)) (+ 1 (length (caddr db0)))))
          '())
         (else
-         (list (format "H1', Q5: an accepted ~a adds one change row, (~a ~a ~a ~a ~s ~a): the source's at its revision; it added ~s"
-                       op (event-tag e) (+ m0 1) (id-text source) (n-rev r0) op now
+         (list (format "H1', Q5, F4: an accepted ~a adds one change row, (~a ~a ~a ~a ~s ~a ~s ~a): the source's at its revision, naming the link's type and target; it added ~s"
+                       op (event-tag e) (+ m0 1) (id-text source) (n-rev r0) op now type
+                       (if (bytevector? target) (id-text target) target)
                        (map (lambda (c) (list (account-label (c-owner c)) (c-seq c) (id-text (c-node c)) (c-rev c) (c-op c)
-                                              (c-created c)))
+                                              (c-created c) (list-ref c 6)
+                                              (let ((x (list-ref c 7))) (if (bytevector? x) (id-text x) x))))
                             added)))))
        (key-breaks e op db0 db1))))
 
@@ -6552,7 +6585,7 @@
            (map (lambda (tag)
                   (map (lambda (c)
                          (list (account-id-of tag) (mchange-seq c) (mchange-node c) (mchange-revision c)
-                               (mchange-op c) (mchange-created c)))
+                               (mchange-op c) (mchange-created c) (mchange-type c) (mchange-target c)))
                        (world-changes-of w tag)))
                 '(a b))))
 
@@ -6587,7 +6620,8 @@
       ("props" . "H3'") ("created" . "H15'") ("body" . "H3'") ("tags" . "L3, L11")))
   (define tag-columns '(("owner" . "L6, L9") ("tag" . "L2, L4, L5") ("node" . "L3, L5, L7, L11")))
   (define change-columns
-    '(("owner" . "H4") ("seq" . "H4") ("node" . "H4") ("revision" . "H4") ("op" . "H4, L10") ("created" . "H4")))
+    '(("owner" . "H4") ("seq" . "H4") ("node" . "H4") ("revision" . "H4") ("op" . "H4, L10") ("created" . "H4")
+      ("type" . "F4") ("target" . "F4")))
   (define key-columns '(("id" . "H5") ("account" . "H5") ("last_used" . "H5")))
   (define link-columns
     '(("owner" . "Q1, G7'") ("source" . "H1', Q5") ("type" . "H1', Q2") ("target" . "H1', Q1") ("created" . "Q15")))
@@ -6630,6 +6664,203 @@
      (rows-breaks w "links" (model-link-rows w) (db-links db)
                   (lambda (r) (list (l-owner r) (l-source r) (l-type r) (l-target r))) link-columns "H1'/Q8/Q9")
      (rows-breaks w "node_tags" (model-tag-rows w) (db-tag-rows db) (lambda (r) r) tag-columns "L3/L4/L5/L11")))
+
+  ;;; The feed, read after every request that wrote (slice 8)
+  ;;;
+  ;;; The plan's rules written again here too, never (techo feed): an
+  ;;; account's feed is its change rows, by seq from 1, none missing (the
+  ;;; model's log); an item is the row's seq, op, id, revision and created;
+  ;;; link, on a link or an unlink row alone, its type and other end; node,
+  ;;; the node as the list shows it NOW, without its body, and snapshot, its
+  ;;; newest snapshot's revision; null once the node is purged, on every row
+  ;;; of it. latest is {"seq": the newest} alone. A page's cursor is a
+  ;;; string: an empty page's is the after sent, or the zero cursor, 48
+  ;;; zeros, for none. A cursor is 48 lower-case hex digits, three parts of
+  ;;; 16: the model writes one by hand only to send it refused or expired,
+  ;;; and reads latest's first two parts.
+
+  ;; zero-cursor : String     48 zeros
+  (define zero-cursor (make-string 48 #\0))
+
+  ;; hex16 : Natural -> String     N's low 64 bits as 16 lower-case hex digits
+  (define (hex16 n)
+    (let loop ((i 0) (n n) (acc '()))
+      (if (= i 16)
+          (list->string acc)
+          (loop (+ i 1) (div n 16) (cons (string-ref hex-digits (mod n 16)) acc)))))
+
+  ;; feed-ops : (Listof String)     every op a change row has, for the counts
+  (define feed-ops '("create" "update" "restore" "archive" "unarchive" "trash" "untrash" "purge" "move"
+                     "link" "unlink" "tags" "done" "wontdo" "reopen"))
+
+  ;; feed-expected : World MChange -> Alist
+  ;; The item of log row C, as the model expects it in W, its members (and
+  ;; its node's) sorted, as an answer is compared.
+  (define (feed-expected w c)
+    (let ((n (world-node w (mchange-node c))))
+      (sorted (append (list (cons "seq" (mchange-seq c)) (cons "op" (mchange-op c))
+                            (cons "id" (id-text (mchange-node c))) (cons "revision" (mchange-revision c))
+                            (cons "created" (mchange-created c))
+                            (cons "node" (if (and n (live? n))
+                                             (sorted (cons (cons "snapshot" (msnap-revision (node-top n))) (node-json n #f)))
+                                             'null)))
+                      (if (member (mchange-op c) '("link" "unlink"))
+                          (list (cons "link" (if (and (mchange-type c) (mchange-target c))
+                                                 (sorted (list (cons "type" (mchange-type c))
+                                                               (cons "target" (id-text (mchange-target c)))))
+                                                 'null)))
+                          '())))))
+
+  ;; member-or : Any String Any -> Any     J's member NAME, or OTHER
+  (define (member-or j name other)
+    (let ((p (and (list? j) (assoc name j)))) (if p (cdr p) other)))
+
+  ;; feed-auth : Tag -> Header     the account's first key
+  (define (feed-auth tag) (bearer (key-secret-of (car (key-ids-of tag)))))
+
+  ;; feed-target : (U String #f) Natural -> String     /v1/changes, LIMIT a page, after AFTER (#f: none)
+  (define (feed-target after limit)
+    (string-append "/v1/changes?limit=" (number->string limit) (if after (string-append "&after=" after) "")))
+
+  ;; item-aims : (Listof Alist) -> (Listof Symbol)
+  ;; feed-item-<op> for each item as sent; feed-node-null for a null node,
+  ;; and feed-null-before-purge for one on a row that is no purge.
+  (define (item-aims items)
+    (apply append
+           (map (lambda (i)
+                  (let ((op (member-or i "op" #f)) (node (member-or i "node" #f)))
+                    (append (if (member op feed-ops) (list (sym "feed-item-" op)) '())
+                            (if (eq? node 'null)
+                                (cons 'feed-node-null (if (equal? op "purge") '() '(feed-null-before-purge)))
+                                '()))))
+                items)))
+
+  ;; feed-breaks : Handler World Tag (U String #f) Natural Natural Natural
+  ;;               -> (values (Listof String) (U String #f) Natural (Listof Symbol))
+  ;; TAG's feed read from AFTER, the cursor saved (#f: none), SEEN rows of
+  ;; its log read already, LIMIT a page, page by page until a page is empty
+  ;; or its last seq reaches its latest (the client's rule 6), at most
+  ;; CAP pages. Each page's latest must be the log's newest seq; its items
+  ;; the log's next rows, each feed-expected's in W; an empty page's cursor
+  ;; the after sent, the zero cursor for none. Answers the breaks, the
+  ;; cursor to save, the rows read, and what was seen, for the counts.
+  (define (feed-breaks h w tag after seen limit cap)
+    (let* ((log (world-changes-of w tag))
+           (n (length log))
+           (auth (feed-auth tag)))
+      (let loop ((after after) (seen seen) (pages 0) (aims '()))
+        (let* ((target (feed-target after limit))
+               (a (exchange h 'GET target (list auth)))
+               (j (answer-json a))
+               (page (let ((v (member-or j "items" #f))) (if (vector? v) (vector->list v) 'none)))
+               (cursor (member-or j "cursor" #f))
+               (latest (member-or j "latest" #f))
+               (where (format "the feed of ~a, GET ~a" tag target)))
+          (cond
+           ((not (and (= (answer-status a) 200) (list? page)))
+            (values (list (format "~a: ~a ~s, not a page" where (answer-status a) j)) after seen aims))
+           (else
+            (let* ((rest (list-tail log (min seen n)))
+                   (want (map (lambda (c) (feed-expected w c)) (take* rest (length page))))
+                   (got (map sorted-json page))
+                   (breaks
+                    (append
+                     (if (equal? (map car j) '("items" "cursor" "latest")) '()
+                         (list (format "~a: the page's members are ~s, not items, cursor, latest" where (map car j))))
+                     (if (equal? latest (list (cons "seq" n))) '()
+                         (list (format "~a: latest is ~s; the model's newest seq is ~a" where latest n)))
+                     (if (string? cursor) '() (list (format "~a: the cursor ~s is no string" where cursor)))
+                     (if (and (null? page) (not (equal? cursor (or after zero-cursor))))
+                         (list (format "~a: an empty page's cursor is ~s, not the after sent, ~s" where cursor (or after zero-cursor)))
+                         '())
+                     (if (<= (length page) limit) '()
+                         (list (format "~a: ~a items, over the limit" where (length page))))
+                     (if (<= (length page) (length rest)) '()
+                         (list (format "~a: ~a items after the ~a rows read, of the model's ~a" where (length page) seen n)))
+                     (let diff ((ws want) (gs got))
+                       (cond ((or (null? ws) (null? gs)) '())
+                             ((equal? (car ws) (car gs)) (diff (cdr ws) (cdr gs)))
+                             (else (list (format "~a: the item the model has is ~s; the handlers answered ~s"
+                                                 where (car ws) (car gs)))))))))
+              (cond ((pair? breaks) (values breaks after seen aims))
+                    ((null? page) (values '() after seen (cons 'feed-page-empty aims)))
+                    (else
+                     (let ((seen (+ seen (length page)))
+                           (aims (append (item-aims page) (if (> pages 0) '(feed-pages-followed) '()) aims)))
+                       (if (or (>= seen n) (>= (+ pages 1) cap))
+                           (values (if (>= seen n) '() (list (format "~a: not caught up in ~a pages" where cap)))
+                                   cursor seen aims)
+                           (loop cursor seen (+ pages 1) aims))))))))))))
+
+  ;; feed-probes : Natural (U Natural #f) -> (Listof (List Symbol String Natural (U String #f)))
+  ;; The refused and expired requests a step may add, for an account of N
+  ;; rows, DIGEST a 32-bit number the run drew: each name, its query, and
+  ;; the status and code the plan answers. A malformed after or limit, and
+  ;; either twice, are the 400 before any job; a cursor ahead of the
+  ;; newest, one at the newest with a digest drawn (not the row's, but by
+  ;; a chance of 2^-64), and one of seq 0 that is not the zero cursor, the
+  ;; 410.
+  (define (feed-probes n digest)
+    (append
+     (map (lambda (p) (list (car p) (cdr p) 400 "invalid_request"))
+          (list (cons 'feed-400-after-47 (string-append "after=" (make-string 47 #\0)))
+                (cons 'feed-400-after-49 (string-append "after=" (make-string 49 #\0)))
+                (cons 'feed-400-after-capitals (string-append "after=" (hex16 0) (hex16 0) "ABCDEF0123456789"))
+                (cons 'feed-400-after-minus (string-append "after=-" (make-string 47 #\0)))
+                (cons 'feed-400-after-plus (string-append "after=%2B" (make-string 47 #\0)))
+                (cons 'feed-400-after-radix (string-append "after=%23x" (make-string 46 #\0)))
+                (cons 'feed-400-after-slash (string-append "after=" (make-string 20 #\0) "%2F" (make-string 27 #\0)))
+                (cons 'feed-400-after-at (string-append "after=" (make-string 20 #\0) "%40" (make-string 27 #\0)))
+                (cons 'feed-400-after-2^63 (string-append "after=8000000000000000" "8000000000000000" (hex16 0)))
+                (cons 'feed-400-after-resume-above (string-append "after=" (hex16 2) (hex16 1) (hex16 0)))
+                (cons 'feed-400-after-empty "after=")
+                (cons 'feed-400-after-twice (string-append "after=" zero-cursor "&after=" zero-cursor))
+                (cons 'feed-400-limit-0 "limit=0")
+                (cons 'feed-400-limit-junk "limit=x")
+                (cons 'feed-400-limit-twice "limit=5&limit=5")))
+     (list (list 'feed-410-ahead (string-append "after=" (hex16 0) (hex16 (+ n 1)) (hex16 0)) 410 "cursor_expired")
+           (list 'feed-410-seq-0-digest (string-append "after=" (hex16 0) (hex16 0) (hex16 5)) 410 "cursor_expired"))
+     (if (> n 0)
+         (list (list 'feed-410-other-digest (string-append "after=" (hex16 n) (hex16 n) (hex16 digest)) 410
+                     "cursor_expired"))
+         '())))
+
+  ;; probe-breaks : Handler Tag (List Symbol String Natural (U String #f)) -> (Listof String)
+  ;; One probe, sent as TAG: its status and code as the plan has them.
+  (define (probe-breaks h tag probe)
+    (let* ((target (string-append "/v1/changes?" (cadr probe)))
+           (a (exchange h 'GET target (list (feed-auth tag))))
+           (code (member-or (answer-json a) "code" #f)))
+      (if (and (= (answer-status a) (caddr probe)) (equal? code (cadddr probe)))
+          '()
+          (list (format "the feed of ~a, GET ~a: the plan answers ~a ~s; the handlers ~a ~s"
+                        tag target (caddr probe) (cadddr probe) (answer-status a) code)))))
+
+  ;; latest-breaks : Handler World Tag -> (Listof String)
+  ;; GET /v1/changes/latest as TAG: 200 and exactly {"cursor", "seq"}, seq
+  ;; the log's newest, the cursor 48 digits whose first two parts are that
+  ;; seq (the zero cursor for none); then that cursor as after: an empty
+  ;; page that gives it back, its latest the same seq.
+  (define (latest-breaks h w tag)
+    (let* ((n (length (world-changes-of w tag)))
+           (a (exchange h 'GET "/v1/changes/latest" (list (feed-auth tag))))
+           (j (answer-json a))
+           (c (member-or j "cursor" #f))
+           (where (format "the feed of ~a, GET /v1/changes/latest" tag)))
+      (cond
+       ((not (and (= (answer-status a) 200) (list? j) (equal? (map car j) '("cursor" "seq"))
+                  (equal? (member-or j "seq" #f) n) (string? c) (= (string-length c) 48)
+                  (string=? (substring c 0 32) (string-append (hex16 n) (hex16 n)))
+                  (or (> n 0) (string=? c zero-cursor))))
+        (list (format "~a: ~a ~s; the model's newest seq is ~a" where (answer-status a) j n)))
+       (else
+        (let* ((b (exchange h 'GET (string-append "/v1/changes?after=" c) (list (feed-auth tag))))
+               (k (answer-json b)))
+          (if (and (= (answer-status b) 200) (equal? (member-or k "items" #f) '#())
+                   (equal? (member-or k "cursor" #f) c) (equal? (member-or k "latest" #f) (list (cons "seq" n))))
+              '()
+              (list (format "~a: its cursor as after answered ~a ~s, not an empty page giving it back" where
+                            (answer-status b) k))))))))
 
   ;;; One sequence
 
@@ -7326,9 +7557,79 @@
            (cells (make-hashtable equal-hash equal?))
            (aims (make-hashtable symbol-hash eq?))
            (requests 0)
-           (log '()))
+           (log '())
+           ;; The feed (slice 8): each account's cursor saved (#f: none yet)
+           ;; and the rows of its log read so far; and a generator of its
+           ;; own for the probes, so the requests the sequence makes are
+           ;; the same as before the feed was checked.
+           (feed-saved (vector #f #f))
+           (feed-seen (vector 0 0))
+           (feed-rng (make-rng (+ seed 1000003))))
 
       (define (count! t k) (hashtable-update! t k (lambda (c) (+ c 1)) 0))
+
+      (define (tag-index tag) (if (eq? tag 'a) 0 1))
+
+      ;; feed-step-breaks : World Event Natural -> (Listof String)
+      ;; After a request that agreed: when it made a write job, each
+      ;; account's feed read on from its saved cursor (feed-breaks), its
+      ;; new items held to the log's new rows and to W; and one step in
+      ;; four, a probe as the asking account, drawn by the feed's own
+      ;; generator: a refused or an expired request, or latest. None of the
+      ;; feed's requests makes a write job.
+      (define (feed-step-breaks w e made)
+        (let* ((jobs0 (vector-ref jobs 0))
+               (reads
+                (if (> made 0)
+                    (let each ((tags '(a b)) (acc '()))
+                      (if (null? tags)
+                          acc
+                          (let ((k (tag-index (car tags))))
+                            (let-values (((breaks cursor seen seen-aims)
+                                          (feed-breaks h w (car tags) (vector-ref feed-saved k) (vector-ref feed-seen k)
+                                                       100 100)))
+                              (vector-set! feed-saved k cursor)
+                              (vector-set! feed-seen k seen)
+                              (set! requests (+ requests 1))
+                              (for-each (lambda (a) (count! aims a)) seen-aims)
+                              (if (pair? breaks) breaks (each (cdr tags) acc))))))
+                    '()))
+               (probe
+                (if (or (pair? reads) (not (= 0 (rng-below! feed-rng 4))))
+                    '()
+                    (let* ((tag (event-tag e))
+                           (n (length (world-changes-of w tag)))
+                           (probes (feed-probes n (feed-rng)))
+                           (pick (rng-below! feed-rng (+ 1 (length probes)))))
+                      (set! requests (+ requests 1))
+                      (if (= pick (length probes))
+                          (begin (count! aims 'feed-latest) (latest-breaks h w tag))
+                          (let ((p (list-ref probes pick)))
+                            (count! aims (car p))
+                            (probe-breaks h tag p)))))))
+          (append reads probe
+                  (if (= jobs0 (vector-ref jobs 0)) '()
+                      (list (format "the feed's reads made ~a write jobs" (- (vector-ref jobs 0) jobs0)))))))
+
+      ;; feed-whole-breaks : World -> (Listof String)
+      ;; At the sequence's end: each account's feed read whole from no
+      ;; after, a page of 7, 37 or 100 (the feed's generator draws), every
+      ;; row of its log as feed-expected has it in W, the final world.
+      (define (feed-whole-breaks w)
+        (let ((limit (rng-pick! feed-rng '(7 37 100))))
+          (let each ((tags '(a b)))
+            (if (null? tags)
+                '()
+                (let-values (((breaks cursor seen seen-aims) (feed-breaks h w (car tags) #f 0 limit 2000)))
+                  (count! aims 'feed-whole-read)
+                  (for-each (lambda (a) (case a
+                                          ((feed-null-before-purge) (count! aims 'feed-whole-null-before-purge))
+                                          ((feed-pages-followed) (count! aims 'feed-whole-pages-followed))
+                                          (else #f)))
+                            seen-aims)
+                  (if (pair? breaks)
+                      (map (lambda (b) (string-append "the whole feed at the end: " b)) breaks)
+                      (each (cdr tags))))))))
 
       (define (verdict steps report)
         (make-verdict seed steps requests (hashtable->alist cells) (hashtable->alist aims) report style))
@@ -7410,7 +7711,9 @@
                                           (append (guarded "the laws" (lambda () (db-law-breaks (law-event e o) (or (obs-inner o) o) db0 (cadr db))))
                                                   (guarded "the model's tables"
                                                            (lambda () (model-breaks w1 (cadr db))))))
-                                      (if (> made 0) (index-breaks store) '()))))
+                                      (if (> made 0) (index-breaks store) '())))
+                             (breaks (if (pair? breaks) breaks
+                                         (guarded "the feed" (lambda () (feed-step-breaks w1 e made))))))
                         (set! requests (+ requests (obs-requests o)))
                         (for-each (lambda (c) (count! cells c)) (expectation-cells x))
                         (for-each (lambda (a) (count! aims a)) (event-aims e))
@@ -7453,7 +7756,12 @@
          (else
           (let loop ((w w0) (db0 (cadr db)) (now t0) (i 1))
             (if (> i total)
-                (verdict total #f)
+                (let ((breaks (guarded "the whole feed" (lambda () (feed-whole-breaks w)))))
+                  (verdict total
+                           (and (pair? breaks)
+                                (string-append (format "seed ~a, after its last step:\n" seed)
+                                               (apply string-append (map (lambda (b) (string-append "  - " b "\n")) breaks))
+                                               (format "  replay: TECHO_NODES_MODEL_SEED=~a\n" seed)))))
                 (let* ((e (event-at w now i))
                        (r (step! w i e db0)))
                   (if (string? r)
