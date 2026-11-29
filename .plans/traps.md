@@ -619,6 +619,32 @@ it.
 - **Rule:** one interrupt does not stop a read for certain. Either interrupt
   again until the job is done, or say what a read that slips through costs.
 
+## Chez's collector starts threads of its own
+
+- **Happened:** slice 7c, task 2. `tests/test-doorway-threads.sps` counts a
+  child server's threads in `/proc` and expects three readers to be two
+  threads more than one. With a changed doorway it saw three more, 4 runs in
+  6. A collection that finds several threads at work starts collector
+  threads, and they stay. Chez 10.4.1 has no setting for it.
+- **See it again:** `scheme --program
+  .plans/research/2026-11-28-slice-7c-interrupt/part2/gc-threads.sps` forks
+  three threads that allocate and prints 6 threads, not 4.
+- **Rule:** a count of a process's threads is only a count of ours when no
+  collection has run. The test child takes `CHILD_NO_COLLECT=1` for that
+  count.
+
+## Two deadlines due at one instant fire one after another
+
+- **Happened:** slice 7c, task 2. On the server's test host, a running read
+  and a queued read had the same deadline. The first deadline stopped the
+  running read and freed the reader, and the queued read began before its
+  own deadline was handled: 6 trials in 100.
+- **See it again:** `scheme --libdirs "$(make -s libdirs)" --program
+  .plans/research/2026-11-28-slice-7c-interrupt/part2/queued-deadlines.sps 100`
+  prints how many queued reads ran (`b-ran`).
+- **Rule:** real threads move between two timers of one instant. A test that
+  needs one to come first gives it the earlier time.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

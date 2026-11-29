@@ -14,6 +14,20 @@
 ;;; none).
 ;;;
 ;;; Every connection is made by `open-techo-db`, where the settings live.
+;;;
+;;; A read carries a CELL (slice 7c; ADR-0013, amended 2026-11-29): a
+;;; mutex, a state of (techo read-cell)'s table, and the connection while
+;;; the job runs. Every transition is that table's step, taken under the
+;;; mutex by `db-cell-step!`, which performs the command and hands it back.
+;;; The reader's thread steps start just before the job and finish as the
+;;; job ends, any way, before the table's ROLLBACK: an interrupt landing in
+;;; that ROLLBACK would close the reader until a restart. The handle steps
+;;; call before each statement. `db-read`'s handler steps cancel when a
+;;; deadline or a client's close passes through `worker-call`: while the job
+;;; runs, that interrupts the connection, inside the mutex, and starts a
+;;; watchdog thread, outside it, which steps tick each millisecond (one
+;;; interrupt can be lost) until the read is done. A write carries no cell
+;;; and is never interrupted. Only this library calls interrupt-database!.
 (library (techo doorway)
   (export tx-execute! tx-query tx-query-row
           make-doorway doorway-open-writer! doorway-open-readers!
@@ -25,15 +39,20 @@
           &db-refused db-refused? db-refused-line
           &db-transaction-ended db-transaction-ended?
           db-retry-after wrap-db
-          make-job-shell job-perform! run-job!)
+          make-job-shell job-perform! run-job!
+          &db-cancelled db-cancelled?
+          make-db-cell db-cell-step! db-cell-view)
   (import (rnrs)
-          (only (chezscheme) box unbox set-box!)
+          (only (chezscheme) box unbox set-box! make-mutex with-mutex fork-thread
+                sleep make-time)
           (chez-sqlite3)
           (circuit response)
           (circuit worker)
+          (only (circuit http-server) deadline-passed? client-closed?)
           (techo db)
           (techo migrations)
-          (techo transaction))
+          (techo transaction)
+          (only (techo read-cell) read-cell-initial read-cell-step read-cell-phase))
 
   ;;; Conditions
 
@@ -57,7 +76,14 @@
   (define-condition-type &db-transaction-ended &error
     %make-db-transaction-ended db-transaction-ended?)
 
-  ;; db-unavailable?, db-refused?, db-transaction-ended? : Any -> Boolean
+  ;; &db-cancelled : no fields
+  ;; A read refused because its request stopped waiting for it (its
+  ;; deadline passed, or its client hung up): at the job's start, or at its
+  ;; handle's next call. Only a job whose handler has left ever sees it.
+  (define-condition-type &db-cancelled &error
+    %make-db-cancelled db-cancelled?)
+
+  ;; db-unavailable?, db-refused?, db-transaction-ended?, db-cancelled? : Any -> Boolean
   ;; db-unavailable-reason : &db-unavailable -> (U 'busy 'moved 'unavailable)
   ;; db-unavailable-expected, db-unavailable-found : &db-unavailable -> (U Natural #f)
   ;; db-refused-line : &db-refused -> String
@@ -76,31 +102,109 @@
                (make-message-condition
                 "the job's transaction has ended: a job never ends its own")))
 
+  (define (make-db-cancelled)
+    (condition (%make-db-cancelled)
+               (make-message-condition
+                "the read was cancelled: its request stopped waiting for it")))
+
   ;; db-retry-after : Natural
   ;; Seconds, for a 503's Retry-After.
   (define db-retry-after 5)
 
+  ;;; A read's cell (slice 7c)
+
+  ;; DbCell : one read's cell, shared by three threads: the loop's (the
+  ;; handler that cancels it), the reader's (the job and its handle) and
+  ;; the watchdog's. Under MUTEX: STATE, a state of (techo read-cell)'s
+  ;; table, and DB, the connection while the phase is running, else #f.
+  ;; INTERRUPT, START and PAUSE are its three effects.
+  (define-record-type (db-cell %make-db-cell db-cell?)
+    (fields mutex (mutable state) (mutable db) interrupt start pause))
+
+  ;; pause-1ms : -> Void
+  (define (pause-1ms) (sleep (make-time 'time-duration 1000000 0)))
+
+  ;; make-db-cell : [(Database -> Any) ((-> Any) -> Any) (-> Any)] -> DbCell
+  ;; A new cell, waiting. Its effects are the interrupter, the thread
+  ;; starter and the watchdog's pause: interrupt-database!, fork-thread and
+  ;; a sleep of 1 ms, unless a test gives its own.
+  (define make-db-cell
+    (case-lambda
+      (() (make-db-cell interrupt-database! fork-thread pause-1ms))
+      ((interrupt start pause)
+       (%make-db-cell (make-mutex) read-cell-initial #f interrupt start pause))))
+
+  ;; db-cell-step! : DbCell Symbol [Database] -> Symbol
+  ;; One transition, EVENT: (techo read-cell)'s step of the cell's state,
+  ;; under the mutex, and its command performed. `run` keeps DB, which
+  ;; start alone is given; a phase other than running holds no connection.
+  ;; `interrupt` and `interrupt-and-watch` interrupt the connection there,
+  ;; inside the mutex; then, outside it, `interrupt-and-watch` starts the
+  ;; watchdog, and a start that raises, whatever it raises, is let go: the
+  ;; interrupt already sent stands. The command comes back for the caller to
+  ;; act on (refuse, stop). A pair with no row raises the step's assertion
+  ;; violation, and the cell is as it was.
+  (define db-cell-step!
+    (case-lambda
+      ((c event) (db-cell-step! c event #f))
+      ((c event db)
+       (let ((command
+              (with-mutex (db-cell-mutex c)
+                (let-values (((next command) (read-cell-step (db-cell-state c) event)))
+                  (db-cell-state-set! c next)
+                  (cond ((eq? command 'run) (db-cell-db-set! c db))
+                        ((not (eq? (read-cell-phase next) 'running))
+                         (db-cell-db-set! c #f)))
+                  (when (memq command '(interrupt interrupt-and-watch))
+                    ((db-cell-interrupt c) (db-cell-db c)))
+                  command))))
+         (when (eq? command 'interrupt-and-watch)
+           (guard (e (#t #f))
+             ((db-cell-start c) (lambda () (watchdog c)))))
+         command))))
+
+  ;; watchdog : DbCell -> Void
+  ;; The watchdog's thread: the pause, then a tick, which interrupts again
+  ;; while the read runs; at `stop` the read is done and the thread ends.
+  ;; It holds no connection of its own.
+  (define (watchdog c)
+    (let loop ()
+      ((db-cell-pause c))
+      (unless (eq? (db-cell-step! c 'tick) 'stop)
+        (loop))))
+
+  ;; db-cell-view : DbCell -> (List Symbol (U Database #f))
+  ;; The cell's state and the connection it holds, read under its mutex.
+  (define (db-cell-view c)
+    (with-mutex (db-cell-mutex c)
+      (list (db-cell-state c) (db-cell-db c))))
+
   ;;; The handle
 
-  ;; Tx : the connection, and a state: live, ended (SQLite ended the
-  ;; transaction under a call) or killed (the job is over).
+  ;; Tx : the connection, a state: live, ended (SQLite ended the
+  ;; transaction under a call) or killed (the job is over); and the read's
+  ;; cell, or #f for a write.
   (define-record-type (tx %make-tx tx?)
-    (fields db (mutable state)))
+    (fields db (mutable state) cell))
 
   ;; A call's failure, as its raise is held until the handle has looked.
   (define-record-type failure (fields e))
 
   ;; tx-call : Tx Symbol Any (Database -> Any) -> Any
-  ;; Before: a dead handle, and SQL a migration may not use, are refused and
-  ;; nothing runs. Then the call, and on EVERY way out of it, a raise too, a
-  ;; look at in-transaction?: a transaction that ended kills the handle. A
-  ;; call that raised raises its own object again; one that returned raises
-  ;; &db-transaction-ended.
+  ;; Before, in this order: a dead handle; for a read, its cell's call, a
+  ;; cancelled read raising &db-cancelled; SQL a migration may not use. Each
+  ;; is refused and nothing runs. Then the call, and on EVERY way out of it,
+  ;; a raise too, a look at in-transaction?: a transaction that ended kills
+  ;; the handle. A call that raised raises its own object again; one that
+  ;; returned raises &db-transaction-ended.
   (define (tx-call tx who sql proc)
     (case (tx-state tx)
       ((killed)
        (assertion-violation who "the handle is dead: its job has ended"))
       ((ended) (raise (make-db-transaction-ended))))
+    (let ((c (tx-cell tx)))
+      (when (and c (eq? (db-cell-step! c 'call) 'refuse))
+        (raise (make-db-cancelled))))
     (unless (string? sql)
       (assertion-violation who "the SQL is a string" sql))
     (when (forbidden-statement? sql)
@@ -132,11 +236,17 @@
 
   ;;; The job shell
 
-  ;; JobShell : the thread's box. Made per job, inside the worker's job.
-  (define-record-type (job-shell make-job-shell job-shell?)
-    (fields box))
+  ;; JobShell : the thread's box, and the read's cell or #f. Made per job,
+  ;; inside the worker's job.
+  (define-record-type (job-shell %make-job-shell job-shell?)
+    (fields box cell))
 
-  ;; make-job-shell : (Boxof (U Database #f)) -> JobShell
+  ;; make-job-shell : (Boxof (U Database #f)) [(U DbCell #f)] -> JobShell
+  ;; A read's shell carries its cell; a write's, none.
+  (define make-job-shell
+    (case-lambda
+      ((b) (%make-job-shell b #f))
+      ((b c) (%make-job-shell b c))))
 
   ;; open-after : Database -> Boolean
   ;; in-transaction?, #f when that call itself raises.
@@ -182,8 +292,12 @@
 
   ;; job-perform! : JobShell Command (Tx -> Any) -> RawOutcome
   ;; Exactly one thing for the command, and no decision (see (techo
-  ;; transaction) for the shapes). (end . _) is an assertion violation, as is
-  ;; a command that needs a connection when the box is empty.
+  ;; transaction) for the shapes). For (run-job) with a cell: its start just
+  ;; before the job, which a cancelled cell refuses, the job then raising
+  ;; &db-cancelled unrun; and, once the job ran, its finish on the job's
+  ;; every way out, so before the command after it, the ROLLBACK. (end . _)
+  ;; is an assertion violation, as is a command that needs a connection when
+  ;; the box is empty.
   (define (job-perform! sh command job)
     (let* ((b (job-shell-box sh))
            (db (unbox b)))
@@ -203,11 +317,23 @@
         ((rollback) (sql-outcome (need-db) "ROLLBACK"))
         ((run-job)
          (let* ((db (need-db))
-                (h (%make-tx db 'live))
+                (c (job-shell-cell sh))
+                (h (%make-tx db 'live c))
+                (running? #f)
                 (r (dynamic-wind
                      (lambda () #f)
-                     (lambda () (caught (lambda () (job h))))
-                     (lambda () (tx-state-set! h 'killed)))))
+                     (lambda ()
+                       (caught (lambda ()
+                                 (when c
+                                   (unless (eq? (db-cell-step! c 'start db) 'run)
+                                     (raise (make-db-cancelled)))
+                                   (set! running? #t))
+                                 (job h))))
+                     (lambda ()
+                       (tx-state-set! h 'killed)
+                       (when running?
+                         (set! running? #f)
+                         (db-cell-step! c 'finish))))))
            (if (raised? r)
                (list 'raised (raised-e r) (open-after db))
                (list 'returned r (open-after db)))))
@@ -420,9 +546,15 @@
              (make-test-worker (reader-set-up d) doorway-tear-down)))
          d))))
 
-  ;; db-write, db-read : Doorway (Tx -> Any) -> Any
+  ;; db-write : Doorway (Tx -> Any) -> Any
+  ;; db-read : Doorway (Tx -> Any) [(-> DbCell)] -> Any
   ;; In a handler; one write (read) transaction, run by the table. The job's
-  ;; values come back, its raise is raised here as it was.
+  ;; values come back, its raise is raised here as it was. A read makes its
+  ;; cell, by make-db-cell unless a test gives its own maker. When a
+  ;; deadline's raise or a client's close passes through worker-call (whose
+  ;; own handler has abandoned the ticket by then), the read's cell is
+  ;; cancelled, and the same object goes on by raise-continuable; every
+  ;; other raise goes on with no cancel. A write has no cell and no handler.
   (define (db-write d job)
     (let ((latest (latest-version (doorway-migrations d))))
       (worker-call (doorway-writer d)
@@ -430,12 +562,22 @@
           (let-values (((state command) (write-start latest)))
             (run-job! write-step state (make-job-shell b) job))))))
 
-  (define (db-read d job)
-    (let ((latest (latest-version (doorway-migrations d))))
-      (worker-call (doorway-reader d)
-        (lambda (b)
-          (let-values (((state command) (read-start latest)))
-            (run-job! read-step state (make-job-shell b) job))))))
+  (define db-read
+    (case-lambda
+      ((d job) (db-read d job make-db-cell))
+      ((d job make-cell)
+       (let* ((latest (latest-version (doorway-migrations d)))
+              (c (make-cell)))
+         (with-exception-handler
+          (lambda (e)
+            (when (or (deadline-passed? e) (client-closed? e))
+              (db-cell-step! c 'cancel))
+            (raise-continuable e))
+          (lambda ()
+            (worker-call (doorway-reader d)
+              (lambda (b)
+                (let-values (((state command) (read-start latest)))
+                  (run-job! read-step state (make-job-shell b c) job))))))))))
 
   ;;; wrap-db
 

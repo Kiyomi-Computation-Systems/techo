@@ -882,8 +882,12 @@ its tags, and a [Contact's words](#a-contact).
   counts once.
 - **Percent-encode `q`.** `+` means a space there: send `+` as `%2B`, `"` as
   `%22`, a space as `%20`.
-- A short prefix, such as `ab*`, reads every word that begins with it. On a
-  large account it can take a second or more.
+- A short prefix, such as `ab*`, reads every word that begins with it. Its
+  cost follows **the whole server's notes, not your account's**: with
+  200,000 notes on the server it can take a few seconds.
+- **A search that passes 10 seconds is stopped** and answers `504`. Close the
+  connection and Techo stops the search too, so a search-as-you-type client
+  can drop a stale search by hanging up.
 
 **The rest of the query** is the [list's](#get-v1nodes):
 
@@ -897,9 +901,18 @@ its tags, and a [Contact's words](#a-contact).
 - `limit` and `after`: [paging](#paging).
 
 **The answer:** the list's items, **newest made first**, each with an
-`excerpt`: **the body's opening 240 characters**, plain text, whatever
-the body's size. It is the start of the body, not the place of the match.
-`""` for an empty body.
+`excerpt`: **up to 240 characters of the body, around the first match**,
+plain text. `""` for an empty body.
+
+- It starts 80 characters before the first place the body matches. Near the
+  body's end it starts earlier, so it is still 240 characters when the body
+  has them.
+- It is **the body's opening** instead when the match is only in the title,
+  the tags or a Contact's props; when the body is over 16 KiB (16,384
+  bytes); or when the body holds the character U+0001. Nothing in the answer
+  says which.
+- Characters are code points. An excerpt can start between a letter and its
+  combining mark.
 
 **A deleted node is gone from search at once.** A node deleted between two
 pages does not stop the paging: send its id as `after`, and the next page

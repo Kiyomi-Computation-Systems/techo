@@ -1,0 +1,70 @@
+#!r6rs
+;; Reproduces the race in task 2's first queued-read test: two reads on one
+;; real reader, A running a 4 s count and B queued behind it, BOTH with a
+;; 50 ms deadline, and one advance of the host's clock past both. The host
+;; fires the two deadlines one after another; between them A's interrupt
+;; frees the reader, which can take B and start it before B's own deadline
+;; handler runs. Prints, over N trials, how often B's job ran.
+;;   repro-queued.sps N
+(import (rnrs)
+        (only (chezscheme) make-mutex with-mutex make-condition condition-wait
+              condition-broadcast real-time sleep make-time)
+        (circuit) (circuit http-server) (http-server testing)
+        (techo db) (techo doorway) (migrations-fixture))
+
+(define n (string->number (cadr (command-line))))
+(define (nap-us us) (sleep (make-time 'time-duration (* 1000 us) 0)))
+(define slow-sql
+  "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 40000000) SELECT count(*) FROM c")
+(define-record-type flag (fields mx cv (mutable on?)))
+(define (new-flag) (make-flag (make-mutex) (make-condition) #f))
+(define (flag-set! f) (with-mutex (flag-mx f) (flag-on?-set! f #t) (condition-broadcast (flag-cv f))))
+(define (await-flag f ms)
+  (let ((stop (+ (real-time) ms)))
+    (with-mutex (flag-mx f)
+      (let loop ()
+        (cond ((flag-on? f) #t)
+              ((>= (real-time) stop) #f)
+              (else (condition-wait (flag-cv f) (flag-mx f) (make-time 'time-duration 5000000 0)) (loop)))))))
+(define (unset name) #f)
+(define pending #f)
+(define (app req)
+  (let ((p pending)) (set! pending #f)
+    (vector-set! (cdr p) 0 (guard (e (#t (list 'raised e))) (list 'ok ((car p)))))
+    (make-res 200 '() "ok")))
+(define (start! host thunk)
+  (let ((cell (vector #f)) (c (test-host-connect! host)))
+    (set! pending (cons thunk cell))
+    (test-client-send! c (string->utf8 "GET /x HTTP/1.1\r\nHost: x\r\n\r\n"))
+    cell))
+(define (settle! host cell ms)
+  (let ((stop (+ (real-time) ms)))
+    (let loop ()
+      (test-host-advance! host 0)
+      (unless (or (vector-ref cell 0) (>= (real-time) stop)) (nap-us 200) (loop)))))
+(define (count-job tx) (vector-ref (tx-query-row tx "SELECT count(*) FROM notes") 0))
+
+(define (trial i)
+  (let ((p (string-append "build/task7c-2/repro-queued-" (number->string i) ".db")))
+    (for-each (lambda (s) (when (file-exists? (string-append p s)) (delete-file (string-append p s))))
+              '("" "-wal" "-shm"))
+    (migrate! p fixture-migrations)
+    (let ((d (make-doorway p 1 fixture-migrations)) (ran-b #f))
+      (doorway-open-readers! d)
+      (let* ((host (make-test-host (circuit->handler app unset) unset))
+             (running (new-flag))
+             (a (start! host (lambda () (with-deadline 50 (lambda ()
+                  (db-read d (lambda (tx) (flag-set! running) (tx-query-row tx slow-sql))))))))
+             (in? (await-flag running 2000))
+             (b (start! host (lambda () (with-deadline 50 (lambda ()
+                  (db-read d (lambda (tx) (set! ran-b #t) (count-job tx)))))))))
+        (test-host-advance! host 51)
+        (let ((next (start! host (lambda () (db-read d count-job)))))
+          (settle! host next 1000)
+          (doorway-stop-readers! d)
+          ran-b)))))
+
+(let loop ((i 0) (ran 0))
+  (if (= i n)
+      (begin (display (list 'trials n 'b-ran ran)) (newline))
+      (loop (+ i 1) (if (trial i) (+ ran 1) ran))))
