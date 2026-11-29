@@ -381,7 +381,7 @@ up to the size of your nodes' text, and as much again for the
 `-wal`, which grows until the migration ends.
 
 **Upgrading to the change feed (migration 9)** adds two columns to the
-log of changes: about half a second for 6 million changes. Links made
+log of changes: about a second for 6 million changes. Links made
 before it show in [the feed](api.md#changes) with `link: null`.
 
 **Restoring a backup is different.** The server cannot see a file swapped
@@ -393,11 +393,12 @@ restore.
 points past the backup gets a `410`, and the client syncs again from the
 start. Two cases get no `410`:
 
-- a backup taken after the client's last page and before it finished reading
-  that page's bodies;
+- a backup taken after the page that gave the client its saved cursor, and
+  before the client finished what followed: that page's bodies and links,
+  or a later page it applied and crashed on;
 - a backup taken while the client was doing its first read of the nodes.
 
-Such a client can keep a body the server no longer has. After a restore,
+Such a client can keep a title, a body or a link the server no longer has. After a restore,
 tell your clients to sync again from the start.
 
 ## The search index

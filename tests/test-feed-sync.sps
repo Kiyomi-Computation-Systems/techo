@@ -940,6 +940,13 @@
 
 ;;; 5. What the runs met: no test above holds for want of the case
 
+;; No false 410 (the build review): a client whose server was never
+;; restored is never told its cursor expired.
+(test-equal "no 410 without a restore: the two clients' runs, the old-link runs and rule 5's count none"
+  '(0 0)
+  (list (total (append issue-plain issue-crash zero-plain zero-crash old-issue old-zero) 'expired)
+        (if (outcome? rule-5) (stat (outcome-stats rule-5) 'expired) rule-5)))
+
 (test-equal "the runs met: crashes, 410s and rebuilds, null nodes, link items and old ones, nodes met first by another item, skips by rule 2, body fetches, links reads, every write of the device accepted somewhere, and no fault"
   '(#t #t #t #t #t #t #t #t #t #t #t 0)
   (list (> (total all-runs 'crashes) 20) (>= (total all-runs 'expired) (length restores))

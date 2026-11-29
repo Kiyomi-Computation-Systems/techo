@@ -1039,9 +1039,9 @@
            (insert-tags! tx owner id tags))
           (else (assertion-violation who "tags are a list of strings, a snapshot's tags, or keep"))))
 
-  ;; insert-change! : Tx Bytevector Bytevector Natural String Natural -> Void
-  ;; insert-change! : Tx Bytevector Bytevector Natural String Natural
-  ;;                  (U String #f) (U Bytevector #f) -> Void
+  ;; insert-change! : (case-> (Tx Bytevector Bytevector Natural String Natural -> Void)
+  ;;                          (Tx Bytevector Bytevector Natural String Natural
+  ;;                           (U String #f) (U Bytevector #f) -> Void))
   ;; owner node revision op now [type target]: the owner's next change
   ;; number is max(seq) + 1 over the owner's rows, 1 for the first. TYPE
   ;; and TARGET are a link's type and other end, on a link's or an

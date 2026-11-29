@@ -4540,13 +4540,28 @@
 (define (reads-changes? s)
   (or (contains? s "FROM changes") (contains? s "JOIN changes") (contains? s "INTO changes")))
 
-(test-equal "statements: those on changes are these seven, and none holds both min( and max(: together they read the owner's every row (traps.md)"
+;; aggregates-in : String -> Natural     how many aggregate calls S spells
+(define (aggregates-in s)
+  (define (count-of sub)
+    (let ((m (string-length sub)))
+      (let loop ((i 0) (k 0))
+        (cond ((> (+ i m) (string-length s)) k)
+              ((string=? sub (substring s i (+ i m))) (loop (+ i m) (+ k 1)))
+              (else (loop (+ i 1) k))))))
+  (apply + (map count-of '("min(" "max(" "count(" "sum(" "avg(" "total(" "group_concat("))))
+
+(test-equal "aggregates-in counts each call: none, one, min with max, max twice, count with sum"
+  '(0 1 2 2 2)
+  (map aggregates-in '("SELECT seq FROM changes" "SELECT max(seq) FROM changes" "SELECT min(seq), max(seq) FROM changes"
+                       "SELECT max(seq), max(created) FROM changes" "SELECT count(*), sum(seq) FROM changes")))
+
+(test-equal "statements: those on changes are these seven, and none holds two aggregates: min with max reads the owner's every row (traps.md)"
   (list '(change-at changes-newest changes-page insert-change learn-changed retag-changes retag-seq) '())
   (attempt
    (lambda ()
      (let ((on (filter (lambda (s) (reads-changes? (cdr s))) node-store-statements)))
        (list (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b))) (map car on))
-             (map car (filter (lambda (s) (and (contains? (cdr s) "min(") (contains? (cdr s) "max("))) on)))))))
+             (map car (filter (lambda (s) (> (aggregates-in (cdr s)) 1)) on)))))))
 
 ;; feed-plan-small : (U String (List 'raised String))
 ;; A small file of feed-set-up!'s rows, closed; feed-plan-fresh, one the

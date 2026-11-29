@@ -7406,6 +7406,23 @@
                        (equal? c after))
                  (loop c (cons seqs pages) (cons c cursors) (+ k 1))))))))))
 
+;; No false 410 (the build review's M5b): a cursor bound to any older row,
+;; with newer rows present, is a page, from its resume seq.
+(test-equal "410 never for a cursor behind the newest: bound to each of rows 1 to 11 of 12, resuming there or at row 1, the page starts after its resume"
+  (list (map (lambda (k) (list 200 (+ k 1))) '(1 2 3 4 5 6 7 8 9 10 11))
+        (map (lambda (k) (list 200 2)) '(1 2 3 4 5 6 7 8 9 10 11)))
+  (attempt
+   (lambda ()
+     (with-rig "feed-behind.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 12 (lambda (n) '()))
+         (let ((first-of (lambda (resume newest)
+                           (let* ((a (feed-get g 1 (string-append "limit=1&after=" (feed-cursor-of g acct-a resume newest))))
+                                  (is (if (= (answer-status a) 200) (items a) '())))
+                             (list (answer-status a) (and (pair? is) (member-of (car is) "seq")))))))
+           (list (in-order (lambda (k) (first-of k k)) '(1 2 3 4 5 6 7 8 9 10 11))
+                 (in-order (lambda (k) (first-of 1 k)) '(1 2 3 4 5 6 7 8 9 10 11)))))))))
+
 (test-equal "paging: exactly limit rows, then an empty page whose cursor is the after sent, byte for byte, and whose latest is the newest seq; after at latest's cursor is an empty page too"
   (list '(1 2 3) #t (list '() #t 3) (list '() #t 3))
   (attempt

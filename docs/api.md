@@ -943,7 +943,7 @@ curl -H "Authorization: Bearer $KEY" \
 ```json
 {"items":[
   {"seq":17,"op":"link","id":"0193a5c0-9000-7000-8000-000000000001","revision":2,
-   "created":1795515226017,
+   "created":1795515280000,
    "link":{"type":"mentions","target":"0193a5c0-9000-7000-8000-000000000002"},
    "node":{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
     "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":[],
@@ -1005,9 +1005,14 @@ The first time:
 
 Or skip steps 1 and 2 and page from no `after`: every change since the
 account began. Pick by `latest.seq`: a small number is quicker to replay.
+The two copies differ: the list gives active nodes only, so the first way
+holds an archived or trashed node only once it changes. The second holds
+every node.
 
-After that, page from your saved cursor whenever you like. **Save the
-cursor only after you have applied its page.**
+After that, page from your saved cursor whenever you like. **Save a
+page's cursor only after you have applied its items and done every body and
+links read they call for.** A cursor saved sooner, then a crash, and those
+reads are never made.
 
 The rules:
 
@@ -1018,8 +1023,9 @@ The rules:
    item when you hold the node at `node.revision` or above.
 3. **Fetch a body** when you hold none, or when `node.snapshot` is above the
    revision of the answer your body came from.
-4. **`node` is `null`:** drop the node and every link to and from it. The
-   nodes at the other ends get no item of their own.
+4. **`node` is `null`:** drop the node and every link to and from it, and
+   do not apply that item's `link`. The nodes at the other ends get no item
+   of their own. A `404` when you read a node or its links means the same.
 5. **A node you first meet by an item other than its `create`** (it was
    archived or trashed when you read the list): read its links once.
 6. **You are caught up** when a page is empty, or its last `seq` reaches
@@ -1033,11 +1039,17 @@ another change now. That happens when the database is restored from a
 backup. It never happens to a cursor from this account otherwise, and
 never to an absent `after`.
 
-**What a restore can still hide.** A backup taken *after* the page that
-gave you a cursor, and before you finished reading the bodies that page
-called for, is restored without a `410`: the cursor's change is in the
-backup. A body you read in that gap can then differ from the server's for
-good. If you know the server was restored, start again.
+**What a restore can still hide.** Your saved cursor only vouches for the
+moment its page was read. A backup taken *after* that is restored without a
+`410`, because the cursor's change is in the backup. Anything you read or
+applied after that page can then differ from the server's for good:
+
+- a later page you applied and crashed before saving its cursor;
+- the bodies and links you read for a page;
+- the nodes you read in a first sync.
+
+That is a title, props, a body or a link. If you know the server was
+restored, start again.
 
 **What stays:** no change is ever removed from the feed. A deleted node's
 earlier items stay, with `node: null`, and its id can still show as a
