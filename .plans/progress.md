@@ -71,11 +71,13 @@ close-out under **Close-outs**, newest first.
 ## Next
 
 **Slice 7c: interrupting a read at its deadline** (ADR-0013, item 14; R4).
-The [spike](research/2026-11-28-slice-7c-interrupt.md) is done: no sibling has
-to change. Not planned. Then slice 8, which starts from
+[Planned](2026-11-28-slice-7c-interrupt.md) and reviewed 2026-11-29, on
+`slice-7c-interrupt`: O1, O2, D1 to D6 and E1 to E4 decided, the
+[spike](research/2026-11-28-slice-7c-interrupt.md) measured, the records
+amended (task 0). Not built. Then slice 8, which starts from
 [issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
 
-**Slice 7b is merged** (#24, 2026-11-28): `GET /v1/search`, the search index
+**Slice 7b is merged** (#24, `c0add41`, 2026-11-28): `GET /v1/search`, the search index
 kept by the store, migration 8, `techo search rebuild`
 ([the plan](2026-11-27-slice-7b-search.md); ADR-0002 to ADR-0005, ADR-0012
 and ADR-0013, amended 2026-11-28). A person can now find a note by its words.
@@ -222,7 +224,7 @@ Task `DONE`.
 | 6 | Kinds and props; task transitions | merged, #22 | |
 | 7a | Tags | merged, #23 | |
 | 7b | Search | merged, #24 | |
-| 7c | Interrupting a read at its deadline | spiked, not planned | |
+| 7c | Stopping a read at its deadline or its client's close | planned, on `slice-7c-interrupt` | |
 | 8 | The change feed | not planned | |
 | 9 | Docker image and backup | not planned | |
 

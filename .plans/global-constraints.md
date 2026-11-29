@@ -293,16 +293,23 @@ disagree, the record wins and this file gets fixed.
 - **`q` is 1 to 256 characters, at most 10 terms and 16 words, at most one
   prefix term,**
   a prefix of at least 2 letters or digits. Repeated terms are dropped. A
-  refusal is a 400 before any job. One prefix lasts until slice 7c.
+  refusal is a 400 before any job. The one-prefix limit has no end date
+  (slice 7c's D5): a prefix costs by the whole server's data.
 - **`q` is not folded.**
 - **A Contact's words are `nodes.words`,** computed in SQL by one expression,
   the migration's. `contact-words` is the tests' oracle only.
 - **A purge forgets the node and sets `words` to `''`.** Its words are gone
   from search at once; their bytes may stay in the file until a rebuild run
   with the server stopped.
-- **An excerpt is the newest body's opening 240 characters,** always a
-  string. No `snippet` or `highlight`: their cost is the square of a row's
-  matches (traps.md). A match's own excerpt waits for slice 7c.
+- **An excerpt is 240 characters of the newest body around its first
+  match** (80 before it; moved back to fill 240 near the end), always a
+  string. It is the opening when the body has no match, is over 16 KiB in
+  bytes, or holds U+0001. No `snippet`. `highlight` only under that cap: its
+  cost is the square of a row's matches too (traps.md).
+- **Only a read is interrupted** (slice 7c; ADR-0013, amended 2026-11-29):
+  by the doorway alone, inside the read cell's mutex, and only while the
+  cell says running. Never after done: an interrupt in the read's ROLLBACK
+  closes the reader. Never a write.
 - **Search shows a node by its own state,** not its folder's.
 - **The integrity check is `INSERT INTO nodes_fts(nodes_fts, rank)
   VALUES('integrity-check', 1)`.** Without `rank` it checks nothing of the

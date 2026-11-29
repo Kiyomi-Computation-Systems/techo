@@ -1,0 +1,26 @@
+#!r6rs
+;; Spike 7c: a connection with the probe extension (ext/intr.c) loaded, and
+;; Chez's handles on its knobs.
+(library (ext)
+  (export spike-watch spike-watch-us spike-now-us open-r-ext spike-arm spike-disarm spike-log spike-fired spike-armed spike-busy spike-is-interrupted ext-path)
+  (import (rnrs) (only (chezscheme) load-shared-object foreign-procedure box getenv current-directory)
+          (chez-sqlite3) (techo db))
+  (define ext-path (string-append (current-directory) "/build/spike-7c/ext/intr.so"))
+  ;; open-r-ext : String -> (Boxof Database)  read-only, open-techo-db's settings, the extension loaded
+  (define (open-r-ext p)
+    (let ((db (open-database p 'read-only (list (cons 'busy-timeout busy-timeout-ms) (cons 'synchronous 'full)
+                                               (cons 'foreign-keys #t) (cons 'enable-load-extension #t)))))
+      (load-extension! db ext-path)
+      (box db)))
+  (define loaded (begin (load-shared-object ext-path) #t))
+  (define spike-arm (foreign-procedure "spike_arm" (string int) void))
+  (define spike-disarm (foreign-procedure "spike_disarm" () void))
+  (define spike-log (foreign-procedure "spike_log" (int) void))
+  (define spike-fired (foreign-procedure "spike_fired" () int))
+  (define spike-armed (foreign-procedure "spike_armed" () int))
+  (define spike-busy (foreign-procedure "spike_busy" () int))
+  (define spike-is-interrupted (foreign-procedure "spike_is_interrupted" () int))
+  (define spike-watch (foreign-procedure "spike_watch" (string) void))
+  (define spike-watch-us (foreign-procedure "spike_watch_us" () integer-64))
+  (define spike-now-us (foreign-procedure "spike_now_us" () integer-64))
+)

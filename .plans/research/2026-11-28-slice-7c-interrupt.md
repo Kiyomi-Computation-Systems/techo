@@ -85,3 +85,109 @@ do it with what it has, and what does it bound?
 6. Whether the microsecond window is accepted, or closed by a watchdog
    thread that interrupts again and again, as chez-sqlite3's reference
    shows.
+
+## Part 2: the sketch prototyped and measured
+
+Done by an agent on 2026-11-28 and rerun in part by the foreman (the step,
+window, window-size, trial, cost and `highlight` probes all reproduced).
+Probes and both prototypes: [part2/](2026-11-28-slice-7c-interrupt/part2/).
+`proto-min/techo/doorway.sls` is the design worth reading: 88 lines added to
+the doorway. Data: the 7b review's 50,000-note file, and one of 200,000 notes
+filled the same way. Raw outputs stayed in `build/spike-7c/out/`, not kept.
+
+### Costs inside today's caps (ms alone, SQLite 3.53.1; 3.45.1 is within 3%)
+
+| Search | 50,000 notes | 200,000 notes |
+|---|---|---|
+| a word, 101 rows | 4 | 4 to 5 |
+| a word behind a filter few pass | 14 | 57 |
+| eight 2-word phrases, same filter | 130 | 530 |
+| 2-letter prefix `ba*` | 690 to 700 | 2,700 to 2,780 |
+| `ba*` and ten tags none shares | 835 | 3,370 |
+
+With the one-prefix limit lifted, at 200,000 notes: ten distinct prefixes
+4.2 s; ten spellings of one prefix (`ba*`, `Ba*`, `.ba*`: `q` is not folded,
+so they are ten terms) 27.4 s.
+
+### How soon an interrupt stops a read
+
+- A word or a phrase: within 0.3 ms, at both sizes.
+- A prefix has a stretch at its start that an interrupt does not cut: up to
+  139 ms at 50,000 notes and 444 ms at 200,000. More prefix terms do not
+  lengthen it.
+
+### What a slow read costs the others
+
+Two readers (the default), both held by `ba*` at 200,000 notes, a fast read
+sent 0.2 s later:
+
+| Deadline | Today | With the interrupt |
+|---|---|---|
+| 10 s or 5 s | fast read waits 2.6 s | the same: nothing is cut |
+| 2 s | (not run) | waits 1.8 s; the searches get 504 |
+| 1 s | the fast read itself gets 504 | waits 0.8 s; the searches get 504 |
+
+A shorter deadline alone frees no reader today. In a 20 s flood of four
+clients repeating `ba*`, a fast read waited 4.5 s at the median today, 1.1 s
+with a 2 s deadline and 0.5 s with 1 s, where some fast reads got 504.
+
+### A client's close
+
+It reaches the waiting handler about 2 ms after the close. The prototype then
+stops the read 1 ms later at 50,000 notes and 266 ms later at 200,000 (the
+prefix stretch). Today the read runs on: 0.49 s and 2.57 s, a reader held.
+
+### Lost interrupts: 10,000 deadlines at random moments, each variant
+
+"Sketch" is part 1's design. "Fixed" also sets cancelled in every state and
+refuses a cancelled job at its start. "Watchdog" interrupts again every
+millisecond until the job is done.
+
+| Read of 14 ms, one statement | Stopped | Ran to its end past the deadline |
+|---|---|---|
+| sketch | 8,490 | 92, by 15 ms (the whole statement) |
+| fixed | 8,578 | 58, by 15 ms |
+| fixed, with watchdog | 8,687 | 0 over 0.2 ms |
+
+- **The window is 155 µs, not microseconds:** the time from the handle's
+  check to SQLite clearing the flag, before the 31-parameter search statement
+  on 3.53.1 (29 µs on 3.45.1; 8 µs before a short statement). A deadline
+  landing in it lets that statement run whole.
+- **Forced into the window before `ba*`:** without the watchdog the read ran
+  its 700 ms; with it, stopped in 1.4 ms by the second interrupt.
+- **Wrong-job hits: 0** in 160,800 control reads. The detector fired on two
+  planted bugs (143 and 1,513 of 2,000).
+- **The watchdog's cost:** one thread per stopped read, one wake-up at the
+  median, up to 189 on a prefix. No effect on a fast read beside it (p50
+  72 µs, p99 110 µs in every mode).
+
+### The read table under an interrupt
+
+Landing in BEGIN, the version read, the key check or the job's statement: the
+job raises, the rollback succeeds, the connection is kept. **Landing in the
+table's own ROLLBACK: the table closes the connection** (R15), and that
+reader answers 503 until a restart. A non-stop interrupter closed 446 of
+2,000 connections. So the cell says done before the ROLLBACK, and nothing
+interrupts after done.
+
+### An excerpt by `highlight`
+
+`substr` of the body from 80 characters before the first match, 240 long; the
+opening when the body has no match or is over a cap. Right for Japanese,
+emoji, a phrase, a prefix, a match at either end. A page of 101 worst-case
+bodies:
+
+| Cap on the body | Page | Longest uncut stretch |
+|---|---|---|
+| 16 KiB | 0.35 to 0.48 s | 4.5 ms |
+| 32 KiB | 1.2 to 1.4 s | 14 ms |
+| 64 KiB | 4.9 to 5.5 s | 58 ms |
+
+Today's opening costs 3 to 28 ms a page. `highlight` also makes FTS5 read the
+view's whole row once for each result.
+
+### Not measured
+
+A real English corpus (this one has one broad prefix); more than two readers;
+a full queue; a reset connection or a proxy; one long-lived watchdog thread;
+where inside FTS5 the prefix stretch is spent.

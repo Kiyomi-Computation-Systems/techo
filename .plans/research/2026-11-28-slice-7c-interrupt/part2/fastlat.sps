@@ -1,0 +1,50 @@
+#!r6rs
+;; Spike 7c item 4d: what stopping reads costs a fast read on another reader.
+;; Reader F reads one node back to back for SECS; reader S beside it is idle,
+;; or runs "ba*" searches (101 rows) back to back, uncancelled, or each
+;; cancelled 50 ms in with one interrupt (`fixed`) or a watchdog
+;; (another every 1 ms until done).   fastlat.sps DB SECS
+(import (rnrs) (only (chezscheme) box unbox set-box! fork-thread thread-join)
+        (sp) (chez-sqlite3) (techo doorway) (techo migrations) (techo transaction)
+        (techo node-store) (techo search))
+(define p (cadr (command-line)))
+(define secs (string->number (caddr (command-line))))
+(define latest (latest-version migrations))
+(define A (make-id 1 0))
+(define one (make-id 1 1234))
+(define node-sql (cdr (assq 'node-of-owner node-store-statements)))
+(define (fast tx) (tx-query-row tx node-sql A one))
+(define (slow tx) (length (search-page tx A (match-text (hex A) (list (cons 'prefix "ba"))) "active" #f 'any '() #f 101)))
+(define wakes 0)
+(proto-set! 'observe (lambda (ev id . rest) (when (eq? ev 'watchdog-done) (set! wakes (+ wakes (car rest))))))
+(define (run-read b job cell)
+  (guard (e (#t 'raised))
+    (let-values (((s c) (read-start latest))) (run-job! read-step s (make-job-shell b cell) job))))
+(define (mode! m)
+  (set! wakes 0)
+  (proto-set! 'variant (if (eq? m 'watchdog) 'fixed-watchdog 'fixed))
+  (let* ((stop #f) (slow-runs 0)
+         (s (fork-thread
+             (lambda ()
+               (let ((b (open-r p)))
+                 (let loop ()
+                   (unless stop
+                     (case m
+                       ((idle) (nap 5))
+                       ((busy) (run-read b slow (make-read-cell)) (set! slow-runs (+ slow-runs 1)))
+                       ((one watchdog)
+                        (let* ((cell (make-read-cell))
+                               (c (fork-thread (lambda () (nap 50) (read-cell-cancel! cell 'deadline)))))
+                          (run-read b slow cell) (thread-join c) (set! slow-runs (+ slow-runs 1)))))
+                     (loop)))
+                 (doorway-tear-down b)))))
+         (lat (let ((b (open-r p)) (end (+ (now-us) (* secs 1000000))))
+                (let loop ((acc '()))
+                  (if (> (now-us) end)
+                      (begin (doorway-tear-down b) acc)
+                      (let ((t0 (now-us))) (run-read b fast #f) (loop (cons (- (now-us) t0) acc))))))))
+    (set! stop #t) (thread-join s)
+    (show "  beside S " m ": fast reads " (length lat) ", us " (summarize lat)
+          " | S's reads " slow-runs (if (eq? m 'watchdog) (string-append " | watchdog wake-ups " (number->string wakes)) ""))))
+(show "sqlite " (sqlite-version) " | " secs " s a mode")
+(for-each mode! '(idle busy one watchdog idle))
