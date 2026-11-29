@@ -70,10 +70,15 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 8: the change feed,** [planned](2026-11-29-slice-8-change-feed.md) and reviewed
-2026-11-29, on `slice-8-change-feed`; F1 to F8 and E1 to E4 decided, the
-[spike](research/2026-11-29-slice-8-change-feed.md) measured. Not built. It starts from
+**Slice 8: the change feed,** built on `slice-8-change-feed`
+([#26](https://github.com/Kiyomi-Computation-Systems/techo/pull/26), not
+merged): `GET /v1/changes`, `GET /v1/changes/latest`, the cursor, migration 9
+([the plan](2026-11-29-slice-8-change-feed.md), its
+[spike](research/2026-11-29-slice-8-change-feed.md); ADR-0004 and ADR-0002,
+amended). It answers
 [issue #21](https://github.com/Kiyomi-Computation-Systems/techo/issues/21).
+Its close-out is below. Next after it: slice 9, the Docker image and backup,
+not planned.
 
 **Slice 7c is merged** (#25, 2026-11-29): a read is stopped at its request's
 deadline or its client's close, and a search excerpt shows the match
@@ -136,6 +141,11 @@ two hid. Run the store suite on a 3.45.1 before a slice's first push
 **Watch for:** the Akku index gaining chez-http-server 0.12.0 and a chez-websocket
 that admits it. That ends the server's submodule (ADR-0011, amended 2026-11-23).
 Nothing fails when it happens.
+
+**Run on the owner's Mac, 2026-11-29, for slice 8,** by the helper session:
+Homebrew SQLite 3.54.1. `make test` ran 46 and passed 46 at `41f5c2a` (the
+pure library, migration 9 and the store's reads), and ran 47 and passed 47
+at `5c6cff3` (the routes, the model, the sync suite and the guide).
 
 **Run on the owner's Mac, 2026-11-29, before slice 7c's merge,** by the
 helper session: macOS 26.7.1, Homebrew SQLite 3.54.1. `make test` ran 45 and
@@ -237,7 +247,7 @@ Task `DONE`.
 | 7a | Tags | merged, #23 | |
 | 7b | Search | merged, #24 | |
 | 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
-| 8 | The change feed | planned, on `slice-8-change-feed` | |
+| 8 | The change feed | built, #26, not merged | |
 | 9 | Docker image and backup | not planned | |
 
 ## Sibling projects
@@ -273,6 +283,63 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### Slice 8: the change feed (built 2026-11-29, #26)
+
+- **Built:** a pure library, `(techo feed)`: the cursor, its digest and its
+  verdict; migration 9, a link's `type` and `target` on `changes`; the
+  store's three reads; `GET /v1/changes` and `GET /v1/changes/latest`, one
+  read job each; the code `cursor_expired` (410); the model follows both
+  accounts' feeds; a sync suite, a client that follows the guide's rules
+  against a real file. Two new suites: 47.
+- **Answered:** the three open questions kept for this slice.
+  - *What the feed says of a link:* its item carries `link`, the type and
+    the target; two items of a node can carry one revision, so a client
+    never skips a link item by revision; a purge's item has `node: null`,
+    which means every link of the node is gone, and the other ends get no
+    item.
+  - *A moved node's parent:* every item carries the node as it is now, its
+    `parent` with it.
+  - *A revision with no snapshot, or a purged node:* `node.snapshot` is the
+    newest snapshot's revision, so a body is fetched only when it is above
+    the one held; a purged node's items stay, each with `node: null`.
+  - And F1 to F8, E1 to E5 in the plan: an opaque cursor, 50 a page and 100
+    at most, every row kept, every change shown whatever the node's state.
+- **Moved on:** an account-wide list of links, to a later slice. A backup
+  stamp that would close the restore windows, weighed in slice 9 (E5).
+  Known and left: the digest does not cover a link row's type and target (a
+  re-link after a restore at the same seq, millisecond, source and revision
+  to another target would pass); HEAD on the two routes and a 7c stop
+  during a feed page are not tested; the sync suite's restore pages from a
+  caught-up cursor, a mid-replay one is held by the routes suite alone.
+- **What the spike and the reviews caught:**
+  - the spike: seq order is commit order with no gaps; a page costs the same
+    at 5 million rows; a coalesced feed costs 6.3 s a page; min and max in
+    one statement scan (traps.md);
+  - the plan's review: a check on the resume row barely beat a bare number,
+    so the cursor binds to the page's newest row; `string->number` accepts
+    signs and fractions in radix 16; a page's `latest` must not be a cursor;
+  - the foreman's rerun of the review's model at another seed: 2 silent
+    restores in 4,000, one a time collision, so the check became a digest of
+    the row, and one a window no cursor sees (E5);
+  - the build's review: no bug in the server. The guide did not say to do a
+    page's reads before saving its cursor (12 and 24 of 30 crash runs
+    diverged when a client did not); it named only some restore windows; no
+    test held "no 410 without a restore" but the model; migration 9's time
+    was half the measured one.
+- **Found on the way:** issue #21's rule for a 410, "drop what the scan does
+  not list", loses links to archived targets when a client also drops their
+  links. The guide says: start again and replace the copy.
+- **Run on the owner's Mac:** see "Run on the owner's Mac" above.
+- **Agents:** six, about 1.9M tokens: the spike (Opus, 378k, 33 min), the
+  plan's review and its follow-up (Opus, 347k, 32 min), the pure library
+  (Sonnet, 65k, 2 min), migration 9 and the store (Opus, 332k, 33 min), the
+  routes, model and sync suite (Opus, 514k, 64 min), the build's review
+  (Opus, 292k, 30 min). The foreman wrote the guide and changelog.
+- **Learned:** rerun a reviewer's model at a seed of your own before quoting
+  its "0 in 4,000". And a guide's rules are a program: a client that
+  follows them to the letter, run against the server, found two the prose
+  had wrong.
 
 ### Slice 7c: stopping a read (merged 2026-11-29, #25)
 

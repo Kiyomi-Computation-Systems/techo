@@ -2,7 +2,7 @@
 
 Date: 2026-11-29
 Status: planned and reviewed 2026-11-29 (the last section: where it and the
-text above disagree, the review wins); not built. The owner decided E1 to E5 on 2026-11-29. The owner decided F1 to F8 and the
+text above disagree, the review wins); built 2026-11-29, #26 ("The build", at the end). The owner decided E1 to E5 on 2026-11-29. The owner decided F1 to F8 and the
 links list on 2026-11-29. It follows
 [7c](2026-11-28-slice-7c-interrupt.md), merged as #25.
 Records: ADR-0004 (the sequence, the tombstone, a link's row), ADR-0002
@@ -287,3 +287,26 @@ and the digest of that newest row. `(techo feed)` has the digest; the store's
 A restore that lands between a page and the body fetches after it, or
 during a scan. An item's size in bytes (the review's 0.5 KB is a guess). How
 long the model's suite takes with the feed checks.
+
+## The build (2026-11-29)
+
+Built as planned, in four tasks, then reviewed read-only.
+
+- **The routes' item** puts `snapshot` after the list's members of `node`.
+  A bare `after=` is a `400`.
+- **The model** reads both accounts' feeds on from a saved cursor after each
+  request that made a write job, and whole at each sequence's end.
+- **The sync suite** chose where the rules were silent, and the guide now
+  says each: a `link: null` item means read the source's links; a `404` on
+  a node's read drops it as `node: null` does; a page's body and links
+  reads come before its cursor is saved; on a `410` the copy is replaced by
+  what a new first sync reads (rule 7 as first written lost links to
+  archived targets).
+- **The build's review** found no bug in the server. Fixed: the guide's
+  missing rule on when to save a cursor, the restore windows named whole,
+  the two first syncs' different copies, migration 9's time; tests that no
+  `410` comes without a restore (routes and sync); the changes statements
+  hold no two aggregates of any name.
+- **Known and left:** the digest does not cover a link row's type and
+  target; HEAD on the two routes and a 7c stop during a feed page are not
+  tested; the sync suite's restore case pages from a caught-up cursor.
