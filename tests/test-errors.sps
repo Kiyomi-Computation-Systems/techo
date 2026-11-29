@@ -35,10 +35,10 @@
 
 (test-begin "errors")
 
-(test-equal "codes: the twenty-six, in status order"
+(test-equal "codes: the twenty-seven, in status order"
   '(invalid_json invalid_request unauthorized invalid_credentials forbidden not_found
     method_not_allowed too_many_keys kind_fixed wrong_state invalid_parent would_loop
-    has_children not_a_task wrong_status status_fixed precondition_failed
+    has_children not_a_task wrong_status status_fixed cursor_expired precondition_failed
     payload_too_large props_too_large unsupported_media_type precondition_required rate_limited internal
     unavailable timeout error)
   error-codes)
@@ -60,9 +60,11 @@
 ;; Slice 6's four: three 409s more, and props_too_large shares 413 with
 ;; payload_too_large, so a bare 409 or 413 gets none of them.
 (define six '(not_a_task wrong_status status_fixed props_too_large))
+;; Slice 8's one: cursor_expired is the only 410, so a bare 410 never gets it.
+(define seven '(cursor_expired))
 (define old-fixed
   (filter (lambda (c) (not (or (memq c three-b) (memq c four) (memq c four-b) (memq c five-a)
-                               (memq c six))))
+                               (memq c six) (memq c seven))))
           fixed))
 
 (test-assert "status: every fixed code has one in 400 to 599"
@@ -71,7 +73,7 @@
            fixed))
 
 (test-equal "status: the table, code by code"
-  '(400 400 401 401 403 404 405 409 409 409 409 409 409 409 409 409 412 413 413 415 428 429 500 503
+  '(400 400 401 401 403 404 405 409 409 409 409 409 409 409 409 409 410 412 413 413 415 428 429 500 503
     504)
   (attempt (lambda () (map error-status fixed))))
 
@@ -126,6 +128,13 @@
      "A replace cannot change a Task's status or closed time."
      "The props are too large."))
   (attempt (lambda () (list (map error-status six) (map error-message six)))))
+
+(test-equal "slice 8 code: cursor_expired is a 410, and says to start again"
+  '((410) ("The cursor is no longer valid; start again from the beginning."))
+  (attempt (lambda () (list (map error-status seven) (map error-message seven)))))
+
+(test-equal "status->code: a bare 410 is the fallback, never cursor_expired" 'error
+  (attempt (lambda () (status->code 410))))
 
 (test-equal "status: unknown code raises" 'assertion
   (raised-kind (lambda () (error-status 'nope))))

@@ -1012,13 +1012,17 @@
 ;; owner-scoped? : String -> Boolean
 ;; Its WHERE names the owner, `owner = ?`, with no OR beside it. A statement
 ;; on revisions, which has no owner column, names `n.owner = ?`, with nodes
-;; as n joined on the node's id.
+;; as n joined on the node's id; or, the feed's page (slice 8), names
+;; `c.owner = ?` on changes c, and reaches nodes n by `n.owner = c.owner`.
 (define (owner-scoped? sql)
   (let ((w (where-clause sql)))
     (and w
          (not (contains? w " OR "))
          (if (contains? sql "revisions")
-             (and (contains? w "n.owner = ?")
+             (and (or (contains? w "n.owner = ?")
+                      (and (contains? sql " FROM changes c ")
+                           (contains? w "c.owner = ?")
+                           (contains? sql "n.owner = c.owner")))
                   (contains? sql "nodes n ")
                   (or (contains? sql "n.id = r.node") (contains? sql "r.node = n.id")))
              (contains? w "owner = ?")))))
@@ -3898,7 +3902,7 @@
 ;;; Migration 8 on an old file (S10)
 
 (test-equal "migration 8 on a file at version 7: its nodes are found in their own states by title, newest body and tags, never an older body; a Contact by its words, but not by a skipped member's; an old purged Contact's words stay '' and it is found by none; the other account's by its own; the index is whole (S10)"
-  (list '(applied (8) #f 8)
+  (list '(applied (8 9) #f 9)
         (list "" "" "" "Ada Main St" "" "")
         '((1) () (1) (1) (2) (3) (4) () () () () () (6))
         '(ok #t))
@@ -4155,6 +4159,422 @@
                                  (if (equal? want (car ws)) bad (cons (list (entry-name (car es)) (car ws) want) bad))))))
                    (>= (length taken) 20)
                    (>= (length (filter (lambda (s) (not (string=? s ""))) stored)) 15)))))))))
+
+;;; The change feed (slice 8)
+;;;
+;;; Migration 9's two columns, which a link's and an unlink's change row
+;;; fill and every other row leaves NULL; and the feed's three reads,
+;;; changes-newest, change-at and changes-page. A page's row carries its
+;;; node as it is now, as the list gives it (no body, with its tags), or #f
+;;; once the node is purged; and the revision of the node's newest
+;;; snapshot. Each read names the owner. A page is one range of the
+;;; changes' primary key and, for each row, one seek of its node, one of its
+;;; newest snapshot's revision and one of its tags (tags-of's).
+
+;; acct-c : Bytevector     a third account, which makes no change
+(define acct-c (bv 16 #xC3))
+;; B2 : Bytevector     B's second node: the ids run A1 A2 A3 B1 A4 B2
+(define B2 (nid 6))
+
+;; first-byte : (U Bytevector #f) -> (U Natural #f)     a nid by its n
+(define (first-byte b) (and b (bytevector-u8-ref b 0)))
+
+;; feed->list : FeedRow -> (List Natural String Natural Natural Natural)
+;; (seq op id revision created), the id by its first byte
+(define (feed->list f)
+  (list (feed-row-seq f) (feed-row-op f) (first-byte (feed-row-id f))
+        (feed-row-revision f) (feed-row-created f)))
+
+;; change->list : (U ChangeRow #f) -> (U (List Natural Natural Bytevector Natural String) #f)
+;; (seq created id revision op), the id whole
+(define (change->list c)
+  (and c (list (change-row-seq c) (change-row-created c) (change-row-id c)
+               (change-row-revision c) (change-row-op c))))
+
+;; node->full : (U Node #f) -> (U (List ...) #f)     every field of a Node
+(define (node->full n)
+  (and n (append (node->list n) (list (node-state n) (node-parent n) (node-tags n)))))
+
+;; feed-page : (Proc Job -> A) Bytevector Natural Natural -> (Listof FeedRow)
+(define (feed-page r owner after n)
+  (ok-of (r (lambda (tx) (changes-page tx owner after n)))))
+
+;; feed-set-up! : Tx -> Void
+;; Three accounts, C with no change. Every kind of change the store writes,
+;; on A's nodes, one a seq, each created at 100 + its seq; and B's four
+;; rows among them, each at 200 + its seq, so the two accounts' seqs
+;; overlap and their ids interleave. A1 is a note with the tag x, A2 a
+;; note, A3 a Task, A4 a note that ends purged after A1 links to it; B1 and
+;; B2 are B's notes, B1 linked to B2.
+;;   A: 1 create A1, 2 create A2, 3 create A3, 4 create A4, 5 update A1,
+;;      6 archive A1, 7 unarchive A1, 8 trash A2, 9 untrash A2, 10 move A2
+;;      under A1, 11 link A1 mentions A2, 12 unlink it, 13 link A1 related
+;;      A4, 14 the tag x renamed y (A1), 15 restore A1 to its revision 1,
+;;      16 done A3, 17 trash A4, 18 purge A4
+;;   B: 1 create B1, 2 create B2, 3 update B1, 4 link B1 related B2
+(define (feed-set-up! tx)
+  (set-up! tx)
+  (insert-account! tx acct-c "carol" "carol@example.com" "hash-c" 3000)
+  (insert-node! tx A1 acct-a "note" "A1 t1" "A1 b1" "a/a" "{}" #f '("x") 101)
+  (insert-node! tx B1 acct-b "note" "B1 t1" "B1 b1" "a/a" "{}" #f '() 201)
+  (insert-node! tx A2 acct-a "note" "A2 t1" "A2 b1" "a/a" "{}" #f '() 102)
+  (insert-node! tx B2 acct-b "note" "B2 t1" "B2 b1" "a/a" "{}" #f '() 202)
+  (insert-node! tx A3 acct-a "task" "A3 t1" "A3 b1" "a/a" "{}" #f '() 103)
+  (write-node! tx B1 acct-b 1 "B1 t2" "B1 b2" "a/a" "{}" 'keep "update" 203)
+  (insert-node! tx A4 acct-a "note" "A4 t1" "A4 b1" "a/a" "{}" #f '() 104)
+  (insert-link! tx acct-b B1 "related" B2 2 204)
+  (write-node! tx A1 acct-a 1 "A1 t2" "A1 b2" "a/a" "{}" 'keep "update" 105)
+  (set-node-state! tx A1 acct-a 2 "archived" "archive" 106)
+  (set-node-state! tx A1 acct-a 3 "active" "unarchive" 107)
+  (set-node-state! tx A2 acct-a 1 "trashed" "trash" 108)
+  (set-node-state! tx A2 acct-a 2 "active" "untrash" 109)
+  (move-node! tx A2 acct-a 3 A1 110)
+  (insert-link! tx acct-a A1 "mentions" A2 4 111)
+  (delete-link! tx acct-a A1 "mentions" A2 4 112)
+  (insert-link! tx acct-a A1 "related" A4 4 113)
+  (rename-tag! tx acct-a "x" "y" 500 step-bytes 114)
+  (let ((s (snapshot-of tx acct-a A1 1)))
+    (write-node! tx A1 acct-a 5 (snapshot-title s) (snapshot-body s) (snapshot-content-type s)
+                 (snapshot-props s) (snapshot-tags s) "restore" 115))
+  (write-node! tx A3 acct-a 1 "A3 t1" "A3 b1" "a/a" "{\"status\":\"DONE\",\"closed\":116}" 'keep "done" 116)
+  (set-node-state! tx A4 acct-a 1 "trashed" "trash" 117)
+  (purge-node! tx A4 acct-a 2 118))
+
+;; feed-a-rows, feed-b-rows : (Listof (List ...))     as feed->list, by hand
+(define feed-a-rows
+  '((1 "create" 1 1 101) (2 "create" 2 1 102) (3 "create" 3 1 103) (4 "create" 5 1 104)
+    (5 "update" 1 2 105) (6 "archive" 1 3 106) (7 "unarchive" 1 4 107) (8 "trash" 2 2 108)
+    (9 "untrash" 2 3 109) (10 "move" 2 4 110) (11 "link" 1 4 111) (12 "unlink" 1 4 112)
+    (13 "link" 1 4 113) (14 "tags" 1 5 114) (15 "restore" 1 6 115) (16 "done" 3 2 116)
+    (17 "trash" 5 2 117) (18 "purge" 5 3 118)))
+(define feed-b-rows
+  '((1 "create" 4 1 201) (2 "create" 6 1 202) (3 "update" 4 2 203) (4 "link" 4 2 204)))
+
+;; The nodes as they are at the end of feed-set-up!, as node->full, body #f:
+;; A1 restored to its first title and tags, A2 under A1, A3 done.
+(define a1-now (list A1 acct-a acct-a "note" "A1 t1" #f "a/a" "{}" 6 101 115 "active" #f '("x")))
+(define a2-now (list A2 acct-a acct-a "note" "A2 t1" #f "a/a" "{}" 4 102 110 "active" A1 '()))
+(define a3-now (list A3 acct-a acct-a "task" "A3 t1" #f "a/a" "{\"status\":\"DONE\",\"closed\":116}" 2 103 116 "active" #f '()))
+(define b1-now (list B1 acct-b acct-b "note" "B1 t2" #f "a/a" "{}" 2 201 203 "active" #f '()))
+(define b2-now (list B2 acct-b acct-b "note" "B2 t1" #f "a/a" "{}" 1 202 202 "active" #f '()))
+
+;; distinct : (Listof String) -> (Listof String)     sorted, each once
+(define (distinct ss)
+  (list-sort string<? (fold-left (lambda (acc s) (if (member s acc) acc (cons s acc))) '() ss)))
+
+(test-equal "changes-page: every kind of change the store writes is in the page once, in seq order, with its op, node, revision and created: the rows the table holds, thirteen kinds"
+  (list feed-a-rows feed-a-rows
+        '("archive" "create" "done" "link" "move" "purge" "restore" "tags" "trash" "unarchive"
+          "unlink" "untrash" "update"))
+  (attempt
+   (lambda ()
+     (with-store "feed-kinds.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((page (map feed->list (feed-page r acct-a 0 100))))
+           (list page
+                 (map (lambda (c) (list (car c) (cadddr c) (first-byte (cadr c)) (caddr c) (list-ref c 4)))
+                      (ok-of (r (lambda (tx) (changes-of tx acct-a)))))
+                 (distinct (map cadr page)))))))))
+
+;; link-columns : FeedRow -> (List Natural (U String #f) (U Natural #f))
+(define (link-columns f)
+  (list (feed-row-seq f) (feed-row-type f) (first-byte (feed-row-target f))))
+
+(test-equal "changes-page: a link and an unlink row carry the link's type and its other end, whole; every other row neither; the table holds them so"
+  (list (map (lambda (s) (case s ((11 12) (list s "mentions" 2)) ((13) (list s "related" 5)) (else (list s #f #f))))
+             (iota* 1 18))
+        '((1 #f #f) (2 #f #f) (3 #f #f) (4 "related" 6))
+        '(#t #t #t)
+        '((11 "mentions" 2) (12 "mentions" 2) (13 "related" 5)))
+  (attempt
+   (lambda ()
+     (with-store "feed-links.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((a (feed-page r acct-a 0 100))
+               (b (feed-page r acct-b 0 100)))
+           (list (map link-columns a)
+                 (map link-columns b)
+                 (list (equal? (feed-row-target (list-ref a 10)) A2)
+                       (equal? (feed-row-target (list-ref a 12)) A4)
+                       (equal? (feed-row-target (list-ref b 3)) B2))
+                 (map (lambda (row) (list (car row) (cadr row) (first-byte (caddr row))))
+                      (ok-of (r (lambda (tx)
+                                  (raw tx "SELECT seq, type, target FROM changes WHERE owner = ? AND NOT (type IS NULL AND target IS NULL) ORDER BY seq"
+                                       acct-a))))))))))))
+
+(test-equal "changes-page: a link row with no type and no target, as one written before migration 9, comes back with #f for both, and with its node"
+  (list '((19 "link" 1 6 119)) '((#f #f)) (list a1-now))
+  (attempt
+   (lambda ()
+     (with-store "feed-old-link.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (w (lambda (tx)
+              (tx-execute! tx "INSERT INTO changes(owner, seq, node, revision, op, created) VALUES (?, 19, ?, 6, 'link', 119)"
+                           acct-a A1)))
+         (let ((page (feed-page r acct-a 18 10)))
+           (list (map feed->list page)
+                 (map (lambda (f) (list (feed-row-type f) (feed-row-target f))) page)
+                 (map (lambda (f) (node->full (feed-row-node f))) page))))))))
+
+(test-equal "changes-page: a row's snapshot is the revision of its node's newest snapshot: an update and a restore move it; a state change, a move, a tags step and a link do not; at the end every row of the node carries the present one"
+  (list '(("create" 1 1) ("update" 2 2) ("archive" 3 2) ("unarchive" 4 2) ("move" 5 2)
+          ("tags" 6 2) ("link" 6 2) ("restore" 7 7) ("trash" 8 7))
+        '((2 1) (1 7) (1 7) (1 7) (1 7) (1 7) (1 7) (1 7) (1 7) (1 7)))
+  (attempt
+   (lambda ()
+     (with-store "feed-snapshot.db"
+       (lambda (w r p)
+         (w (lambda (tx)
+              (set-up! tx)
+              (insert-node! tx A2 acct-a "note" "A2" "b" "a/a" "{}" #f '() 1)
+              (insert-node! tx A1 acct-a "note" "A1" "b1" "a/a" "{}" #f '("x") 2)))
+         (let* ((at (lambda (seq)
+                      (let ((f (car (feed-page r acct-a (- seq 1) 1))))
+                        (list (feed-row-op f) (feed-row-revision f) (feed-row-snapshot f)))))
+                (steps
+                 (list (lambda (tx) #t)
+                       (lambda (tx) (write-node! tx A1 acct-a 1 "A1" "b2" "a/a" "{}" 'keep "update" 3))
+                       (lambda (tx) (set-node-state! tx A1 acct-a 2 "archived" "archive" 4))
+                       (lambda (tx) (set-node-state! tx A1 acct-a 3 "active" "unarchive" 5))
+                       (lambda (tx) (move-node! tx A1 acct-a 4 A2 6))
+                       (lambda (tx) (rename-tag! tx acct-a "x" "y" 500 step-bytes 7))
+                       (lambda (tx) (insert-link! tx acct-a A1 "related" A2 6 8))
+                       (lambda (tx)
+                         (let ((s (snapshot-of tx acct-a A1 1)))
+                           (write-node! tx A1 acct-a 6 (snapshot-title s) (snapshot-body s) (snapshot-content-type s)
+                                        (snapshot-props s) (snapshot-tags s) "restore" 9)))
+                       (lambda (tx) (set-node-state! tx A1 acct-a 7 "trashed" "trash" 10))))
+                (seen (let loop ((ss steps) (seq 2) (acc '()))
+                        (if (null? ss)
+                            (reverse acc)
+                            (begin (w (car ss))
+                                   (loop (cdr ss) (+ seq 1) (cons (at seq) acc)))))))
+           (list seen
+                 (map (lambda (f) (list (first-byte (feed-row-id f)) (feed-row-snapshot f)))
+                      (feed-page r acct-a 0 100)))))))))
+
+(test-equal "changes-page: each row's Node is its node as it is now, as the list gives it (no body, its tags and parent), whatever the change: a node's rows all carry the same one; a purged node's carry none"
+  (list (map (lambda (s) (case s ((1 5 6 7 11 12 13 14 15) a1-now) ((2 8 9 10) a2-now) ((3 16) a3-now) (else #f)))
+             (iota* 1 18))
+        '()
+        (list b1-now b2-now b1-now b1-now))
+  (attempt
+   (lambda ()
+     (with-store "feed-now.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let* ((page (feed-page r acct-a 0 100))
+                (listed (ok-of (r (lambda (tx) (nodes-page tx acct-a "active" 'any '() #f 100)))))
+                (as-listed (lambda (n) (let ((m (find (lambda (l) (equal? (node-id l) (node-id n))) listed)))
+                                         (node->full m)))))
+           (list (map (lambda (f) (node->full (feed-row-node f))) page)
+                 (map feed-row-seq
+                      (filter (lambda (f) (let ((n (feed-row-node f)))
+                                            (and n (not (equal? (node->full n) (as-listed n))))))
+                              page))
+                 (map (lambda (f) (node->full (feed-row-node f))) (feed-page r acct-b 0 100)))))))))
+
+(test-equal "changes-page: a purged node's rows, its purge and every one before it, have no Node and no snapshot; every other node's rows keep theirs, B's too; A1's link row that names it still names its id, whole"
+  (list '((1 #t 6) (2 #t 1) (3 #t 2) (4 #f #f) (5 #t 6) (6 #t 6) (7 #t 6) (8 #t 1) (9 #t 1) (10 #t 1)
+          (11 #t 6) (12 #t 6) (13 #t 6) (14 #t 6) (15 #t 6) (16 #t 2) (17 #f #f) (18 #f #f))
+        '((1 #t 2) (2 #t 1) (3 #t 2) (4 #t 2))
+        (list "link" "related" #t #t))
+  (attempt
+   (lambda ()
+     (with-store "feed-purged.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((a (feed-page r acct-a 0 100))
+               (shape (lambda (f) (list (feed-row-seq f) (and (feed-row-node f) #t) (feed-row-snapshot f)))))
+           (list (map shape a)
+                 (map shape (feed-page r acct-b 0 100))
+                 (let ((l (list-ref a 12)))
+                   (list (feed-row-op l) (feed-row-type l) (equal? (feed-row-target l) A4)
+                         (equal? (node-id (feed-row-node l)) A1))))))))))
+
+(test-equal "changes: another account's rows never appear: B's page is B's rows alone, the newest row and the row at a seq are each owner's own, the same seq in two accounts is two rows; a row of A's that names B's node has no Node, and B's page is as it was"
+  (list feed-b-rows
+        (list (list 18 118 A4 3 "purge") (list 4 204 B1 2 "link"))
+        (list (list 2 102 A2 1 "create") (list 2 202 B2 1 "create"))
+        '(((19 "update" 4 2 119) #f #f))
+        feed-b-rows)
+  (attempt
+   (lambda ()
+     (with-store "feed-owner.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let* ((b (map feed->list (feed-page r acct-b 0 100)))
+                (newest (ok-of (r (lambda (tx) (map change->list (list (changes-newest tx acct-a) (changes-newest tx acct-b)))))))
+                (at-2 (ok-of (r (lambda (tx) (map change->list (list (change-at tx acct-a 2) (change-at tx acct-b 2))))))))
+           (w (lambda (tx)
+                (tx-execute! tx "INSERT INTO changes(owner, seq, node, revision, op, created) VALUES (?, 19, ?, 2, 'update', 119)"
+                             acct-a B1)))
+           (list b newest at-2
+                 (map (lambda (f) (list (feed->list f) (feed-row-node f) (feed-row-snapshot f)))
+                      (feed-page r acct-a 18 10))
+                 (map feed->list (feed-page r acct-b 0 100)))))))))
+
+;; feed-walk : (Proc Job -> A) Bytevector Natural -> (List (Listof Natural) (Listof Natural))
+;; Every page at count N, each after the last seq of the one before, from
+;; 0 until a page is empty: the seqs met, in order, and each page's length.
+;; At most 100 pages.
+(define (feed-walk r owner n)
+  (let loop ((after 0) (seqs '()) (sizes '()) (k 0))
+    (let ((page (feed-page r owner after n)))
+      (if (or (not (list? page)) (null? page) (> k 100))
+          (list (reverse seqs) (reverse sizes))
+          (loop (feed-row-seq (car (reverse page)))
+                (append (reverse (map feed-row-seq page)) seqs)
+                (cons (length page) sizes)
+                (+ k 1))))))
+
+(test-equal "changes-page: after 0 every row; after the newest, and above it, none; a count of 1 the first row; at most the count, as given, and never past the last row; pages of 1 and of 5 meet every row once, in order"
+  (list (iota* 1 18) '() '() '(1) '(14 15 16 17 18) '(14 15 16 17 18) '(14 15 16 17) '()
+        (list (iota* 1 18) (vector->list (make-vector 18 1)))
+        (list (iota* 1 18) '(5 5 5 3)))
+  (attempt
+   (lambda ()
+     (with-store "feed-paging.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((seqs (lambda (after n) (map feed-row-seq (feed-page r acct-a after n)))))
+           (list (seqs 0 100) (seqs 18 100) (seqs 50 100) (seqs 0 1)
+                 (seqs 13 5) (seqs 13 6) (seqs 13 4) (seqs 13 0)
+                 (feed-walk r acct-a 1)
+                 (feed-walk r acct-a 5))))))))
+
+(test-equal "changes-newest, change-at and changes-page: an account with no change has no newest row, none at 0 or 1, and an empty page; at 0 and above the newest there is no row; at the newest, its row"
+  (list #f #f #f '() #f #f #f (list 18 118 A4 3 "purge") (list 18 118 A4 3 "purge"))
+  (attempt
+   (lambda ()
+     (with-store "feed-edges.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (ok-of (r (lambda (tx)
+                     (list (changes-newest tx acct-c) (change-at tx acct-c 0) (change-at tx acct-c 1)
+                           (changes-page tx acct-c 0 10)
+                           (change-at tx acct-a 0) (change-at tx acct-a 19) (change-at tx acct-b 5)
+                           (change->list (change-at tx acct-a 18))
+                           (change->list (changes-newest tx acct-a)))))))))))
+
+(test-equal "rows: a ChangeRow is a record of seq, created, the node's id, revision and op; a FeedRow one of seq, op, id, revision, created, type, target, snapshot and Node; the ids are whole, 16 bytes"
+  (list #t #f (list 11 111 A1 4 "link")
+        #t #f (list 13 "link" A1 4 113 "related" A4 6 #t) '(16 16))
+  (attempt
+   (lambda ()
+     (with-store "feed-rows.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((c (ok-of (r (lambda (tx) (change-at tx acct-a 11)))))
+               (f (list-ref (feed-page r acct-a 0 100) 12)))
+           (list (change-row? c) (feed-row? c) (change->list c)
+                 (feed-row? f) (change-row? f)
+                 (list (feed-row-seq f) (feed-row-op f) (feed-row-id f) (feed-row-revision f) (feed-row-created f)
+                       (feed-row-type f) (feed-row-target f) (feed-row-snapshot f) (node? (feed-row-node f)))
+                 (list (bytevector-length (change-row-id c)) (bytevector-length (feed-row-target f))))))))))
+
+;;; Migration 9 on a file at version 8
+
+(test-equal "migration 9 on a file at version 8: its link row reads #f type and target, its other columns as they were; a link made after writes both; a target of 15 or 17 bytes is refused"
+  (list '(applied (9) #f 9)
+        '((1 "create" 1 1 10 #f #f) (2 "create" 2 1 11 #f #f) (3 "link" 1 1 12 #f #f) (4 "link" 1 1 13 "mentions" 2))
+        '((raised (sqlite constraint)) (raised (sqlite constraint))))
+  (attempt
+   (lambda ()
+     (let ((p (path "feed-v8.db")))
+       (clean! p)
+       (migrate! p (filter (lambda (m) (<= (car m) 8)) migrations))
+       (let ((db (open-techo-db p 'read-write)))
+         (dynamic-wind
+           (lambda () #f)
+           (lambda ()
+             (execute! db "INSERT INTO accounts(id, username, email, password_hash, created) VALUES (?, 'alice', 'alice@example.com', 'h', 1)" acct-a)
+             (for-each (lambda (id t)
+                         (execute! db "INSERT INTO nodes(id, owner, author, kind, title, content_type, props, revision, created, updated) VALUES (?, ?, ?, 'note', 'T', 'a/a', '{}', 1, ?, ?)" id acct-a acct-a t t)
+                         (execute! db "INSERT INTO revisions(node, revision, author, title, content_type, props, created, body) VALUES (?, 1, ?, 'T', 'a/a', '{}', ?, 'b')" id acct-a t))
+                       (list A1 A2) '(10 11))
+             (execute! db "INSERT INTO links(owner, source, type, target, created) VALUES (?, ?, 'related', ?, 12)" acct-a A1 A2)
+             (for-each (lambda (seq id op t)
+                         (execute! db "INSERT INTO changes(owner, seq, node, revision, op, created) VALUES (?, ?, ?, 1, ?, ?)" acct-a seq id op t))
+                       '(1 2 3) (list A1 A2 A1) '("create" "create" "link") '(10 11 12)))
+           (lambda () (close-database! db))))
+       (let ((applied (migrate! p migrations)))
+         (with-store-on p
+           (lambda (w r)
+             (w rebuild-index!)
+             (w (lambda (tx) (insert-link! tx acct-a A1 "mentions" A2 1 13)))
+             (list applied
+                   (map (lambda (f) (append (feed->list f) (list (feed-row-type f) (first-byte (feed-row-target f)))))
+                        (feed-page r acct-a 0 10))
+                   (map (lambda (k)
+                          (w (lambda (tx)
+                               (tx-execute! tx "INSERT INTO changes(owner, seq, node, revision, op, created, target, type) VALUES (?, 99, ?, 1, 'link', 99, ?, 'related')"
+                                            acct-a A1 (bv k 2)))))
+                        '(15 17))))))))))
+
+;;; The feed's statements, their text and their plans
+
+(test-equal "statements: the feed's three have exactly the decided text: the newest row by ORDER BY seq DESC LIMIT 1, no aggregate; the row at a seq by the key; the page, the list's columns of a node joined only where it is not purged, by the owner and the id, then the change's, then its newest snapshot's revision"
+  (list "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1"
+        "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? AND seq = ?"
+        (string-append "SELECT n.id, n.owner, n.author, n.kind, n.title, n.content_type, n.props, n.revision, n.created, n.updated, n.state, n.parent,"
+                       " c.seq, c.op, c.node, c.revision, c.created, c.type, c.target,"
+                       " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
+                       " FROM changes c LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'"
+                       " WHERE c.owner = ? AND c.seq > ? ORDER BY c.seq LIMIT ?"))
+  (map statement-of '(changes-newest change-at changes-page)))
+
+(test-equal "statements: the page's join leaves a purged node out; none of the three names body; the newest row holds no aggregate"
+  '(#t #f #f #f #f #f)
+  (attempt
+   (lambda ()
+     (let ((page (statement-of 'changes-page)) (newest (statement-of 'changes-newest)))
+       (list (contains? page "LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'")
+             (contains? page "body") (contains? newest "body") (contains? (statement-of 'change-at) "body")
+             (contains? newest "max(") (contains? newest "min("))))))
+
+;; reads-changes? : String -> Boolean     the statement names the table changes
+(define (reads-changes? s)
+  (or (contains? s "FROM changes") (contains? s "JOIN changes") (contains? s "INTO changes")))
+
+(test-equal "statements: those on changes are these seven, and none holds both min( and max(: together they read the owner's every row (traps.md)"
+  (list '(change-at changes-newest changes-page insert-change learn-changed retag-changes retag-seq) '())
+  (attempt
+   (lambda ()
+     (let ((on (filter (lambda (s) (reads-changes? (cdr s))) node-store-statements)))
+       (list (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b))) (map car on))
+             (map car (filter (lambda (s) (and (contains? (cdr s) "min(") (contains? (cdr s) "max("))) on)))))))
+
+;; feed-plan-small : (U String (List 'raised String))
+;; A small file of feed-set-up!'s rows, closed; feed-plan-fresh, one the
+;; migrations made and nothing wrote. Neither has sqlite_stat1.
+(define feed-plan-small
+  (attempt (lambda () (with-store "plan-feed-small.db" (lambda (w r p) (w feed-set-up!) p)))))
+(define feed-plan-fresh (attempt (lambda () (fresh "plan-feed-fresh.db"))))
+
+;; The page: one range of the key; its node by nodes_owner, as a left
+;; join; its newest snapshot's revision by the snapshots' key, read from
+;; the index alone. Its Node's tags are tags-of's: one search of
+;; node_tags_node (held with the tags' plans above). Each line whole: the
+;; same on SQLite 3.53.1 and 3.45.1.
+(for-each
+ (lambda (c)
+   (test-equal (string-append "plan: " (symbol->string (car c)) " is exactly its lines, on a fresh file and on a small one, neither analyzed: no scan, no temp b-tree")
+     (list (caddr c) (caddr c))
+     (attempt
+      (lambda ()
+        (list (apply plan-of feed-plan-fresh (statement-of (car c)) (cadr c))
+              (apply plan-of feed-plan-small (statement-of (car c)) (cadr c)))))))
+ (list (list 'changes-newest (list acct-a) '("SEARCH changes USING PRIMARY KEY (owner=?)"))
+       (list 'change-at (list acct-a 3) '("SEARCH changes USING PRIMARY KEY (owner=? AND seq=?)"))
+       (list 'changes-page (list acct-a 0 101)
+             '("SEARCH c USING PRIMARY KEY (owner=? AND seq>?)"
+               "SEARCH n USING INDEX nodes_owner (owner=? AND id=?) LEFT-JOIN"
+               "CORRELATED SCALAR SUBQUERY 1"
+               "SEARCH r USING COVERING INDEX sqlite_autoindex_revisions_1 (node=?)"))))
 
 (test-equal "every store this suite opened kept its search index whole to the end"
   '()

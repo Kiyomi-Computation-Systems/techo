@@ -2,8 +2,7 @@
 
 Date: 2026-11-29
 Status: planned and reviewed 2026-11-29 (the last section: where it and the
-text above disagree, the review wins); not built. The owner decided E1 to E4 on 2026-11-29; E5 is open and holds
-nothing up. The owner decided F1 to F8 and the
+text above disagree, the review wins); not built. The owner decided E1 to E5 on 2026-11-29. The owner decided F1 to F8 and the
 links list on 2026-11-29. It follows
 [7c](2026-11-28-slice-7c-interrupt.md), merged as #25.
 Records: ADR-0004 (the sequence, the tombstone, a link's row), ADR-0002
@@ -280,6 +279,8 @@ and the digest of that newest row. `(techo feed)` has the digest; the store's
 | | Question | Options | Recommended |
 |---|---|---|---|
 | E5 | Close those windows too? | (a) no: name them in the guide; (b) a "seen" token on every answer that carries a node, which the client sends back (0 silent in 4,000 at seed 9001, and it touches every node route's answer); (c) a stamp a backup writes, in slice 9 | (a) now, (c) weighed in slice 9 |
+
+**Decided (the owner, 2026-11-29):** E5 (a). The guide names the windows.
 
 ### Not checked by anyone (added)
 

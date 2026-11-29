@@ -171,7 +171,15 @@
                       "UPDATE nodes SET words = coalesce((SELECT group_concat(value, ' ') FROM json_tree(nodes.props) WHERE type = 'text' AND coalesce(key, '') NOT IN ('kind', 'grammaticalGender', 'organizationId', 'countryCode')), '') WHERE kind = 'contact' AND state <> 'purged'"
                       "CREATE VIEW nodes_text AS SELECT n.num AS num, lower(hex(n.owner)) AS owner, n.title AS title, r.body AS body, coalesce((SELECT group_concat(t.tag, ' ' ORDER BY t.tag) FROM node_tags t WHERE t.owner = n.owner AND t.node = n.id), '') AS tags, n.words AS props FROM nodes n JOIN revisions r ON r.node = n.id AND r.revision = (SELECT max(revision) FROM revisions WHERE node = n.id)"
                       "CREATE VIRTUAL TABLE nodes_fts USING fts5(owner, title, body, tags, props, content='nodes_text', content_rowid='num', tokenize='unicode61')"
-                      "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"))))
+                      "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"))
+          ;; Slice 8. A link's or an unlink's change row names the link's
+          ;; other end and its type, so the feed can say which edge moved
+          ;; (F4, E4). Both are NULL on every other row, and on a link row
+          ;; written before this. An ADD COLUMN rewrites no row (the spike:
+          ;; 0.5 s a column on 6 million rows, not one page more).
+          (list 9 "a link's change names its other end"
+                (list "ALTER TABLE changes ADD COLUMN target BLOB CHECK (target IS NULL OR length(target) = 16)"
+                      "ALTER TABLE changes ADD COLUMN type TEXT"))))
 
   ;; latest-version : (Listof Migration) -> Natural
   (define (latest-version ms)
