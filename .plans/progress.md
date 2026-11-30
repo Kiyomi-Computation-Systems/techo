@@ -70,9 +70,9 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 8: the change feed,** built on `slice-8-change-feed`
-([#26](https://github.com/Kiyomi-Computation-Systems/techo/pull/26), not
-merged): `GET /v1/changes`, `GET /v1/changes/latest`, the cursor, migration 9
+**Slice 8 is merged**
+([#26](https://github.com/Kiyomi-Computation-Systems/techo/pull/26),
+2026-11-29): `GET /v1/changes`, `GET /v1/changes/latest`, the cursor, migration 9
 ([the plan](2026-11-29-slice-8-change-feed.md), its
 [spike](research/2026-11-29-slice-8-change-feed.md); ADR-0004 and ADR-0002,
 amended). It answers
@@ -260,7 +260,7 @@ Task `DONE`.
 | 7a | Tags | merged, #23 | |
 | 7b | Search | merged, #24 | |
 | 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
-| 8 | The change feed | built, #26, not merged | |
+| 8 | The change feed | merged, #26 | |
 | 9 | Docker image and backup | not planned | |
 
 ## Sibling projects
@@ -299,7 +299,7 @@ From [outline.md](outline.md) §14, each for the slice named:
 
 ## Close-outs
 
-### Slice 8: the change feed (built 2026-11-29, #26)
+### Slice 8: the change feed (merged 2026-11-29, #26)
 
 - **Built:** a pure library, `(techo feed)`: the cursor, its digest and its
   verdict; migration 9, a link's `type` and `target` on `changes`; the

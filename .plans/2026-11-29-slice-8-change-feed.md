@@ -2,7 +2,7 @@
 
 Date: 2026-11-29
 Status: planned and reviewed 2026-11-29 (the last section: where it and the
-text above disagree, the review wins); built 2026-11-29, #26 ("The build", at the end). The owner decided E1 to E5 on 2026-11-29. The owner decided F1 to F8 and the
+text above disagree, the review wins); built and merged 2026-11-29, #26 ("The build", at the end). The owner decided E1 to E5 on 2026-11-29. The owner decided F1 to F8 and the
 links list on 2026-11-29. It follows
 [7c](2026-11-28-slice-7c-interrupt.md), merged as #25.
 Records: ADR-0004 (the sequence, the tombstone, a link's row), ADR-0002
