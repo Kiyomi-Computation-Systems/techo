@@ -113,6 +113,17 @@ latest cursor (an empty account too), paged replay after a saved cursor, a
 feed row for every kind of change with purges and links, and a distinct
 error for an expired cursor. Its acceptance cases are in the issue.
 
+**For slice 9, from slice 8 (owner, 2026-11-29): the cursor's digest must
+cover the whole change row.** Today `(techo feed)`'s `row-digest` hashes
+seq, created, node, revision and op, and leaves out a link row's `type` and
+`target`. After a restore, a re-link at the same seq, millisecond, source
+and revision to another target passes the check (it needs a clock that
+stepped back). The fix: hash `type` and `target` too, NULL as empty bytes;
+`changes-newest` and `change-at` select both; the known answers in
+`tests/test-feed.sps` and ADR-0004's amendment change. Every cursor then
+changes, so do it with the backup stamp (E5), which changes the check
+anyway, and before a release. Slice 9's plan must carry it as a task.
+
 **Kept ready, from slice 5b (2026-11-27):**
 
 - **A cap on a node's links,** or a purge in steps. Nothing caps them (K7): a
@@ -145,7 +156,9 @@ Nothing fails when it happens.
 **Run on the owner's Mac, 2026-11-29, for slice 8,** by the helper session:
 Homebrew SQLite 3.54.1. `make test` ran 46 and passed 46 at `41f5c2a` (the
 pure library, migration 9 and the store's reads), and ran 47 and passed 47
-at `5c6cff3` (the routes, the model, the sync suite and the guide).
+at `5c6cff3` (the routes, the model, the sync suite and the guide) and again
+at `3fe07d4` (the build review's fixes and the ledger), the last commit but
+for this line.
 
 **Run on the owner's Mac, 2026-11-29, before slice 7c's merge,** by the
 helper session: macOS 26.7.1, Homebrew SQLite 3.54.1. `make test` ran 45 and
@@ -279,6 +292,8 @@ From [outline.md](outline.md) §14, each for the slice named:
 | What the feed says of a revision that has no snapshot, or whose node is purged | 8 |
 | Search over a join of each node and its newest snapshot, measured at size | 7 |
 | Whether `VACUUM INTO` keeps a search index true (it did in a small probe) | 9 |
+| The cursor's digest leaves out a link row's `type` and `target`: cover the whole row (decided, owner 2026-11-29; see "Next") | 9 |
+| Whether a backup writes a stamp that expires every cursor, closing the restore windows (slice 8's E5) | 9 |
 | A Contact's first fields, exactly | 6 |
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
@@ -309,7 +324,8 @@ From [outline.md](outline.md) §14, each for the slice named:
   stamp that would close the restore windows, weighed in slice 9 (E5).
   Known and left: the digest does not cover a link row's type and target (a
   re-link after a restore at the same seq, millisecond, source and revision
-  to another target would pass); HEAD on the two routes and a 7c stop
+  to another target would pass): the owner moved the fix to slice 9, see
+  "Next"; HEAD on the two routes and a 7c stop
   during a feed page are not tested; the sync suite's restore pages from a
   caught-up cursor, a mid-replay one is held by the routes suite alone.
 - **What the spike and the reviews caught:**
