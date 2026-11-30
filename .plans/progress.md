@@ -70,6 +70,12 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
+**Slice 9b is merged** (2026-11-30, #28): `techo health`, the compiled
+program, the image by `make image`, `make check-image`
+([the plan](2026-11-30-slice-9b-image.md)). It was the outline's last
+slice. Next is the owner's: a first release and a first push to ghcr
+(`make image-push`), or new work.
+
 **Slice 9a is merged** (2026-11-30, #27): `techo backup`, `techo restore`,
 the restore mark, the run lock
 ([the plan](2026-11-29-slice-9a-backup-and-restore.md)). Next: slice 9b,
@@ -269,7 +275,7 @@ Task `DONE`.
 | 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
 | 8 | The change feed | merged, #26 | |
 | 9a | Backup and restore | merged, #27 | |
-| 9b | The image: one compiled program, `guix pack`, `techo health` | not planned | 9a |
+| 9b | The image: one compiled program, `guix pack`, `techo health` | merged, #28 | 9a |
 
 ## Sibling projects
 
@@ -306,6 +312,39 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### Slice 9b: the image (merged 2026-11-30, #28)
+
+- **Built:** `techo health`, a table of 15 rows and a libuv shell;
+  `scripts/compile-program.ss`, `make program` and `check-program`, in CI
+  too; `guix/techo.scm`, `image/Dockerfile`, `make image`, `check-image`
+  (15 cases) and `image-push`; the guide's "Run it in Docker". Two new
+  suites: 53.
+- **Answered:** 9a's two questions for the image. The run lock holds
+  between containers on one volume. Restore's scan sees only its own pid
+  namespace, and as root in a container not even another user's programs
+  without `CAP_SYS_PTRACE`: 9a's guide and record said otherwise, and are
+  corrected. And I1 to I5, in the plan.
+- **Moved on:** nothing. Known and left: `make image` cannot see a change
+  `git status` cannot; two error paths of `health` no test tells apart;
+  256 MiB leaves about 25 MiB spare. Not checked: Docker Desktop, rootless
+  Docker, Podman, a network volume, a cold Guix, arm64.
+- **What the reviews caught:**
+  - the plan's review: `health` as planned got a 400 (no `Host`), then
+    waited out its timer (no `Connection: close`); every `techo` process
+    run by `docker exec` is charged to the server's memory limit, so 128
+    MiB was wrong; check 12 passed either way; the guide's claim about
+    clients' addresses was a measuring mistake;
+  - the build's review: `check-image` left an unnamed volume each run;
+    the guide's Compose file made volumes of its own, a restart loop; a
+    changed `ENV` or `HEALTHCHECK` passed every case; `image-push` could
+    push an older commit's image; no test held the timer over the
+    connect.
+- **Found on the way:** a connect to `0.0.0.0` reaches this machine, so a
+  test must read the `Host` received; a server that closes hides a client
+  that waits for the end; two builds of one Chez program differ without
+  a fixed session key (all in traps.md). The image has no `stty`:
+  `user add` at a terminal refuses, in one line now.
 
 ### Slice 9a: backup and restore (merged 2026-11-30, #27)
 
