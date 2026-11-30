@@ -70,14 +70,12 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
-**Slice 9a is built on the branch `slice-9a-backup`, not merged**
-(2026-11-30): `techo backup`, `techo restore`, the restore mark in the
-cursor, migration 10, the run lock
-([the plan](2026-11-29-slice-9a-backup-and-restore.md), which records the
-owner's B1 to B11, R1 to R8, V1 to V5 and the two reviews of the build).
-After it: slice 9b, the image. For 9b: restore cannot see a program on the
-host, or in another container, that has the database open (ADR-0009,
-amended 2026-11-30, item 13).
+**Slice 9a is merged** (2026-11-30, #27): `techo backup`, `techo restore`,
+the restore mark, the run lock
+([the plan](2026-11-29-slice-9a-backup-and-restore.md)). Next: slice 9b,
+the image. For it: restore cannot see a program on the host, or in another
+container, that has the database open (ADR-0009, amended 2026-11-30, item
+13).
 
 **Slice 8 is merged**
 ([#26](https://github.com/Kiyomi-Computation-Systems/techo/pull/26),
@@ -270,7 +268,7 @@ Task `DONE`.
 | 7b | Search | merged, #24 | |
 | 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
 | 8 | The change feed | merged, #26 | |
-| 9a | Backup and restore | built, not merged | |
+| 9a | Backup and restore | merged, #27 | |
 | 9b | The image: one compiled program, `guix pack`, `techo health` | not planned | 9a |
 
 ## Sibling projects
@@ -308,6 +306,51 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### Slice 9a: backup and restore (merged 2026-11-30, #27)
+
+- **Built:** `techo backup PATH [--scrub]` and `techo restore FILE`;
+  the restore mark, in every file (migration 10) and every cursor (64 hex
+  digits); restore as a table of 61 rows with a model that explores
+  376,536 worlds; `(techo files)`, the first foreign calls of Techo's own;
+  the run lock, `flock` on the database's directory, taken by every
+  command that opens the database; the scan of `/proc` for another
+  program with the file open. Four new suites: 51.
+- **Answered:** slice 8's E5, the restore windows: a restore by the
+  command expires every cursor. And B1 to B11, R1 to R8, V1 to V5 and the
+  scan, in the plan.
+- **Moved on:** the image, to slice 9b. For it: restore cannot see a
+  program on the host or in another container. Known and left: the few
+  milliseconds between the scan and the move; another user's processes
+  when not root; two restores at once where the file system cannot lock;
+  a file SQLite calls no database cannot be held. Not checked: NFS and
+  overlayfs, chown as root, a Linux with no `/proc`.
+- **What the spike and the reviews caught:**
+  - the spike: `VACUUM INTO` syncs its output and takes 1.7 s for 204 MB;
+    an immutable open misreads a WAL file's mode (traps.md);
+  - the plan's review: R1 to R8, among them a resume that could place
+    another backup's copy, so restore always starts over;
+  - the build's review: a link at `TECHO_DB_PATH` replaced by a file; two
+    restores placing each other's copy; a connection opened in the gap
+    before the move; the mode lost; a rerun naming a copy as the old
+    database;
+  - the second review, of the lock, the hold and the model alone, asked
+    for by the owner: the model had no program that opens without a lock.
+    An idle `sqlite3` shell, opened before the restore, wrote afterwards
+    and left the restored file malformed, with restore ending 0. Hence
+    the scan. It also found the model wrong about a stray `-wal` (SQLite
+    folds any), and a link to nothing escaping the lock;
+  - the foreman's mutants: a release that never closed the held
+    connection passed the shell's suite; it has a test now.
+- **Found on the way:** closing any descriptor of a file drops the
+  process's locks on it; SQLite leaves the `-wal` behind when the file
+  was renamed under it; an open takes no lock and binds the side files
+  to the name (all in traps.md). The first Mac run failed three suites:
+  the tests read `/proc/locks` and called GNU `stat`. They are portable
+  now, with five tests skipped by name there.
+- **Agents:** two spikes, the plan's review, three builders, two reviews
+  and two fix rounds on Opus; the feed library and the Mac port of the
+  tests on Sonnet.
 
 ### Slice 8: the change feed (merged 2026-11-29, #26)
 

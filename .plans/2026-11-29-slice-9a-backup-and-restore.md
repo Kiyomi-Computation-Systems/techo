@@ -359,6 +359,10 @@ graph matched the rows. What it found, each run for real:
 The foreman's own mutants: 11 of 12 killed. The survivor, a release that
 does not close the held connection, got a test.
 
+The Mac (2026-11-30): at `ee2d2f7` three suites failed, their tests
+reading `/proc/locks` and calling GNU `stat`; at `36963b9`, 51 of 51, five
+tests skipped by name for want of `/proc`. Both commands ran there.
+
 ### Not checked by anyone (added)
 
 `renameat2` on overlayfs or NFS; `quick_check`'s time at 1.3 GB; the real
