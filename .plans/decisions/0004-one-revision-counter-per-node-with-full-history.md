@@ -200,3 +200,32 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 - A step of 500 small nodes holds the writer about 155 ms, against 43 to 68
   without the index. The cap is not in the API, so it can drop.
 - A replace of a 690 KiB body: 77 ms, against 24.
+
+## Amendment, 2026-11-29: the feed
+
+Status: accepted (owner, 2026-11-29, as slice 8's F2 to F4, F6 to F8, E1 and E4)
+Plan: [slice 8](../2026-11-29-slice-8-change-feed.md)
+
+1. **The feed answers every change row of the account,** in `seq` order,
+   whatever the node's state. No row is ever deleted: a later trim needs a
+   new record, and would end a first sync by replay from the start.
+2. **An item carries the node as it is now,** not as it was at the change,
+   with the revision of its newest snapshot. A purged node's items, its
+   earlier ones too, carry no node.
+3. **A link's row names its target and type** (migration 9). This settles
+   point 3 of the links amendment. Rows written before it name neither. The
+   other end of a link still gets no row, at a link, an unlink or a purge.
+4. **A cursor is an opaque string** holding where to resume, the newest `seq`
+   its page saw, and a digest of that newest row. A cursor whose newest row
+   is gone or is another row is expired: the server lost a change the page
+   showed, as after a restore from a backup.
+5. **A purge leaves the node's earlier change rows,** each an op and a time,
+   and its id where another node's link row names it.
+
+**Consequences**
+
+- A page costs 1.2 to 1.6 ms for 100 items at 5 million rows.
+- A change row costs 60.5 bytes, 58 MiB a million, kept for good.
+- A restore is not always seen: a backup taken between a page and the
+  fetches that follow it leaves the cursor valid (3 runs in 4,000 in the
+  plan review's model).

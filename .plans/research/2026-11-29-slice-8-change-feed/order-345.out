@@ -1,0 +1,9 @@
+seeded: ok
+readers 4, write clients 8 x 250, read clients 8 x 250 pairs, 11114 ms
+writes answered 2000 (raised 0); change rows 42000; writer threads seen 1
+(a) write jobs whose first seq is not the last job's last + 1: 0 of 2000
+(a) reads that saw max(seq) <> count(*): 0 of 2000
+(a) reads that saw a lower max than one already returned: 0 of 4000
+(b) pairs 2000; R2 on another reader thread than R1: 1541
+(b) R2 max < cursor: 0; R2 rows <= cursor <> cursor: 0; nodes behind a row <= cursor: 0; created nodes missing: 0
+(b) R2 saw more than the cursor (writes landed between): 81

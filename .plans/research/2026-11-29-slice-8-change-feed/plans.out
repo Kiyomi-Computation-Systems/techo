@@ -1,0 +1,26 @@
+SQLite 3.53.1
+latest cursor of an account with no change row: #(0)
+as shipped:
+  latest: (SEARCH changes USING PRIMARY KEY (owner=?))
+  lowest and latest: (SEARCH changes USING PRIMARY KEY (owner=?))
+  page: (SEARCH changes USING PRIMARY KEY (owner=? AND seq>?))
+  page + nodes, CROSS JOIN: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?))
+  page + nodes, JOIN: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?))
+  page + nodes, LEFT JOIN, purged left out: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?) LEFT-JOIN)
+  coalesced: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING PRIMARY KEY (owner=? AND seq>?))
+with an index changes(owner, node, seq):
+  page: (SEARCH changes USING PRIMARY KEY (owner=? AND seq>?))
+  coalesced: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING COVERING INDEX changes_node (owner=? AND node=? AND seq>?))
+SQLite 3.45.1
+latest cursor of an account with no change row: #(0)
+as shipped:
+  latest: (SEARCH changes USING PRIMARY KEY (owner=?))
+  lowest and latest: (SEARCH changes USING PRIMARY KEY (owner=?))
+  page: (SEARCH changes USING PRIMARY KEY (owner=? AND seq>?))
+  page + nodes, CROSS JOIN: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?))
+  page + nodes, JOIN: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?))
+  page + nodes, LEFT JOIN, purged left out: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?) LEFT-JOIN)
+  coalesced: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING PRIMARY KEY (owner=? AND seq>?))
+with an index changes(owner, node, seq):
+  page: (SEARCH changes USING PRIMARY KEY (owner=? AND seq>?))
+  coalesced: (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING COVERING INDEX changes_node (owner=? AND node=? AND seq>?))

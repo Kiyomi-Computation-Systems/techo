@@ -42,7 +42,11 @@ disagree, the record wins and this file gets fixed.
 - **Every refusal uses the one error format:** RFC 9457 problem details with a `code`
   member (ADR-0002, amended 2026-11-24). A handler refuses through `(techo errors)`.
 - **Every list is paged, with a server-side cap:** `limit` (50, at most 100) and
-  `after` (ADR-0002, amended; ADR-0008).
+  `after` (ADR-0002, amended; ADR-0008). The feed's page answers `cursor`,
+  never `null`, where a list answers `next` (ADR-0002, amended 2026-11-29).
+- **No change row is deleted,** and the feed answers each with the node as
+  it is now, or none for a purged node (ADR-0004, amended 2026-11-29).
+- **No statement on `changes` holds two aggregates** (traps.md).
 - **A time in the API is whole milliseconds since 1970, UTC** (ADR-0002, amended).
   The one exception is a When in props: a date, a local time or a moment, as a
   string, never converted or compared by the server (ADR-0002, amended

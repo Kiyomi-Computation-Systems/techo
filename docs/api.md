@@ -298,6 +298,8 @@ nothing else. It cannot be undone.
 - It does not reach your backups. Its times, and the fact that it existed, stay
   in the database.
 - It is gone from [search](#search) at once.
+- [The feed](#changes) keeps its earlier changes, each with `node: null`: its
+  id, its times and what kind of change each was. No title or text.
 - The text is wiped from the database file at once, but for the search
   index: its words can stay there until `techo search rebuild` runs with the
   server stopped (see [the search index](running.md#the-search-index)). A
@@ -492,6 +494,8 @@ second try means it is done.**
   can be linked.
 - **Deleting a node deletes every link to and from it.** The nodes at the
   other ends do not change, and get no new revision.
+- **[The feed](#changes) shows a link on its source only.** The node at the
+  other end gets no item, for a link, an unlink or a delete.
 
 ### Props, by kind
 
@@ -925,6 +929,137 @@ for a `kind` that is not one of the five, or given twice; for a `state`,
 `parent`, `tag`, `limit` or `after` the list refuses. A `parent` that is no
 node of yours is a `404`.
 
+### Changes
+
+`GET /v1/changes` lists every change to your nodes, oldest first. A client
+that keeps its own copy asks "what changed since I last looked?" and gets
+only that.
+
+```sh
+curl -H "Authorization: Bearer $KEY" \
+  'http://127.0.0.1:8080/v1/changes?after=000000000000001000000000000000106a781d8b7f267973'
+```
+
+```json
+{"items":[
+  {"seq":17,"op":"link","id":"0193a5c0-9000-7000-8000-000000000001","revision":2,
+   "created":1795515280000,
+   "link":{"type":"mentions","target":"0193a5c0-9000-7000-8000-000000000002"},
+   "node":{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
+    "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":[],
+    "revision":3,"created":1795515226123,"updated":1795515300000,"snapshot":3}},
+  {"seq":18,"op":"update","id":"0193a5c0-9000-7000-8000-000000000001","revision":3,
+   "created":1795515300000,
+   "node":{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
+    "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":[],
+    "revision":3,"created":1795515226123,"updated":1795515300000,"snapshot":3}}],
+ "cursor":"00000000000000120000000000000012dcb7ef5c13078174",
+ "latest":{"seq":18}}
+```
+
+**The request:**
+
+- `after`: a cursor, exactly as an answer gave it. Without it the page
+  starts at your first change. **Never build or edit a cursor.** Anything
+  that is not one is a `400`.
+- `limit`: as in [paging](#paging).
+
+**The answer:**
+
+- `items`: the changes after the cursor, in `seq` order. Every change is
+  there, whatever state its node is in now.
+- `cursor`: pass it as the next `after`. **It is never `null`.** An empty
+  page gives your `after` back.
+- `latest.seq`: the newest change's `seq`, read at the same moment as the
+  items. It is a number, not a cursor.
+
+**An item:**
+
+| Member | What it is |
+|---|---|
+| `seq` | The change's number in your account: 1, 2, 3, with none skipped. |
+| `op` | What happened: `create`, `update`, `restore`, `archive`, `unarchive`, `trash`, `untrash`, `move`, `tags`, `done`, `wontdo`, `reopen`, `link`, `unlink`, `purge`. Treat a word you do not know as "this node changed". |
+| `id` | The node. |
+| `revision` | The node's revision **at that change**. Do not send it as `If-Match`. |
+| `created` | When it happened. |
+| `link` | On `link` and `unlink` items only: the one edge made or removed, from `id` to `target`, of `type`. `null` on a change written before the feed was added: then read the node's [links](#links). |
+| `node` | The node **as it is now**, as the list shows it, without its body. `null` once the node is [deleted](#putting-a-node-away). |
+
+`node.snapshot` is the revision of the node's newest kept content. **The
+body changed after revision R only if `snapshot` is above R.** An archive, a
+move and a tag's rename raise `revision` and leave `snapshot`, so they cost
+you no body fetch.
+
+`GET /v1/changes/latest` answers `{"cursor": "...", "seq": 18}`: where the
+feed ends now. With no change yet, `seq` is `0`.
+
+#### Keeping a copy
+
+The first time:
+
+1. `GET /v1/changes/latest`. Keep its `cursor`.
+2. Read your nodes: [the list](#get-v1nodes), then each node's body and
+   [links](#links).
+3. Page `GET /v1/changes` from the kept cursor until you are caught up.
+   This replays what was written while step 2 ran.
+
+Or skip steps 1 and 2 and page from no `after`: every change since the
+account began. Pick by `latest.seq`: a small number is quicker to replay.
+The two copies differ: the list gives active nodes only, so the first way
+holds an archived or trashed node only once it changes. The second holds
+every node.
+
+After that, page from your saved cursor whenever you like. **Save a
+page's cursor only after you have applied its items and done every body and
+links read they call for.** A cursor saved sooner, then a crash, and those
+reads are never made.
+
+The rules:
+
+1. **Apply items in order.** `node` is the node now, so applying an item
+   twice does no harm.
+2. **Never skip a `link` or `unlink` item.** A link changes no revision, so
+   the revision cannot tell you that you have it. You may skip any other
+   item when you hold the node at `node.revision` or above.
+3. **Fetch a body** when you hold none, or when `node.snapshot` is above the
+   revision of the answer your body came from.
+4. **`node` is `null`:** drop the node and every link to and from it, and
+   do not apply that item's `link`. The nodes at the other ends get no item
+   of their own. A `404` when you read a node or its links means the same.
+5. **A node you first meet by an item other than its `create`** (it was
+   archived or trashed when you read the list): read its links once.
+6. **You are caught up** when a page is empty, or its last `seq` reaches
+   that page's `latest.seq`. Do not judge by "fewer items than `limit`".
+7. **On `410` `cursor_expired`, start again** from "the first time", and
+   replace your copy with what you read. Keep edits you have not sent, to
+   send again.
+
+**What a `410` means:** the change your cursor was read at is gone or is
+another change now. That happens when the database is restored from a
+backup. It never happens to a cursor from this account otherwise, and
+never to an absent `after`.
+
+**What a restore can still hide.** Your saved cursor only vouches for the
+moment its page was read. A backup taken *after* that is restored without a
+`410`, because the cursor's change is in the backup. Anything you read or
+applied after that page can then differ from the server's for good:
+
+- a later page you applied and crashed before saving its cursor;
+- the bodies and links you read for a page;
+- the nodes you read in a first sync.
+
+That is a title, props, a body or a link. If you know the server was
+restored, start again.
+
+**What stays:** no change is ever removed from the feed. A deleted node's
+earlier items stay, with `node: null`, and its id can still show as a
+link's `target`. Its title and text are not in them.
+
+What can go wrong: a `400` `invalid_request` for an `after` that is not a
+cursor, or given twice, and for a `limit` the list refuses; a `410`
+`cursor_expired`. A cursor from another account gets a `410` or your own
+items, never theirs.
+
 ### What can go wrong with a node
 
 | Status | `code` | When |
@@ -1015,6 +1150,9 @@ is, `c++` reads as `c`, and you get the same page back, forever. A search's
 page is newest made first, and `next` is still the last node's id: an
 `after` that is no node of yours gives an empty page.
 
+[The feed](#changes) takes `limit` too, but its `after` is a cursor and its
+answer has `cursor`, never `null`, in place of `next`.
+
 ## Times
 
 A time is whole milliseconds since 1970, UTC: `1795515226123`.
@@ -1054,6 +1192,7 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 | `invalid_parent` | 409 | The parent cannot hold this node. |
 | `would_loop` | 409 | The move would put a node under itself. |
 | `has_children` | 409 | The node still has children. |
+| `cursor_expired` | 410 | The feed's cursor no longer fits the server's changes; sync again from the start. |
 | `precondition_failed` | 412 | The node has changed, or already exists; read it again. |
 | `payload_too_large` | 413 | The request body is too large. |
 | `unsupported_media_type` | 415 | The request body must be `application/json`. |

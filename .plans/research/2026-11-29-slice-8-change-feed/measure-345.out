@@ -1,0 +1,61 @@
+sqlite 3.45.1
+plans:
+  latest:        (SEARCH changes USING PRIMARY KEY (owner=?))
+  page:          (SEARCH changes USING PRIMARY KEY (owner=? AND seq>?))
+  page+nodes:    (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?))
+  page+nodes (JOIN, unforced): (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) SEARCH n USING INDEX nodes_owner (owner=? AND id=?))
+  coalesced:     (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING PRIMARY KEY (owner=? AND seq>?))
+B 10k: 10000 rows
+  latest cursor                          rows 1     first 0.01     median 0.01     max 0.01    
+  page 100 after start (0)               rows 100   first 0.31     median 0.28     max 1.2     
+  page 100 +nodes after start            rows 100   first 0.55     median 0.43     max 1.09    
+  page 100 after middle (5000)           rows 100   first 0.31     median 0.28     max 0.32    
+  page 100 +nodes after middle           rows 100   first 0.54     median 0.44     max 0.54    
+  page 100 after end (9900)              rows 100   first 0.29     median 0.28     max 0.3     
+  page 100 +nodes after end              rows 100   first 0.51     median 0.45     max 1.64    
+  page 100 after past (10000)            rows 0     first 0.01     median 0.01     max 0.01    
+  page 100 +nodes after past             rows 0     first 0.01     median 0.01     max 0.01    
+  page 500 after start (0)               rows 500   first 1.47     median 1.39     max 1.47    
+  page 500 +nodes after start            rows 500   first 2.2      median 2.13     max 2.24    
+  page 500 after middle (5000)           rows 500   first 1.42     median 1.4      max 1.55    
+  page 500 +nodes after middle           rows 500   first 2.25     median 2.2      max 2.25    
+  page 500 after end (9500)              rows 500   first 1.4      median 1.38     max 1.42    
+  page 500 +nodes after end              rows 500   first 2.27     median 2.21     max 2.31    
+  page 500 after past (10000)            rows 0     first 0.01     median 0.01     max 0.01    
+  page 500 +nodes after past             rows 0     first 0.01     median 0.01     max 0.01    
+C 1M: 998755 rows
+  latest cursor                          rows 1     first 0.01     median 0.01     max 0.01    
+  page 100 after start (0)               rows 100   first 0.29     median 0.28     max 0.31    
+  page 100 +nodes after start            rows 100   first 0.43     median 0.42     max 0.56    
+  page 100 after middle (499377)         rows 100   first 0.3      median 0.28     max 0.31    
+  page 100 +nodes after middle           rows 100   first 0.9      median 0.45     max 0.9     
+  page 100 after end (998655)            rows 100   first 0.29     median 0.28     max 0.3     
+  page 100 +nodes after end              rows 100   first 0.88     median 0.47     max 0.88    
+  page 100 after past (998755)           rows 0     first 0.01     median 0.01     max 0.01    
+  page 100 +nodes after past             rows 0     first 0.01     median 0.01     max 0.01    
+  page 500 after start (0)               rows 500   first 1.38     median 1.39     max 1.41    
+  page 500 +nodes after start            rows 500   first 2.2      median 2.15     max 2.2     
+  page 500 after middle (499377)         rows 500   first 1.4      median 1.4      max 1.47    
+  page 500 +nodes after middle           rows 500   first 2.96     median 2.73     max 2.96    
+  page 500 after end (998255)            rows 500   first 1.42     median 1.39     max 1.42    
+  page 500 +nodes after end              rows 500   first 3.22     median 2.85     max 3.22    
+  page 500 after past (998755)           rows 0     first 0.02     median 0.01     max 0.02    
+  page 500 +nodes after past             rows 0     first 0.01     median 0.01     max 0.01    
+A 5M: 5000000 rows
+  latest cursor                          rows 1     first 0.02     median 0.01     max 0.02    
+  page 100 after start (0)               rows 100   first 0.28     median 0.28     max 0.32    
+  page 100 +nodes after start            rows 100   first 0.44     median 0.42     max 0.45    
+  page 100 after middle (2500000)        rows 100   first 0.29     median 0.28     max 0.3     
+  page 100 +nodes after middle           rows 100   first 0.76     median 0.46     max 0.76    
+  page 100 after end (4999900)           rows 100   first 0.29     median 0.28     max 0.3     
+  page 100 +nodes after end              rows 100   first 0.72     median 0.46     max 0.72    
+  page 100 after past (5000000)          rows 0     first 0.01     median 0.01     max 0.03    
+  page 100 +nodes after past             rows 0     first 0.01     median 0.01     max 0.01    
+  page 500 after start (0)               rows 500   first 1.38     median 1.4      max 1.5     
+  page 500 +nodes after start            rows 500   first 2.16     median 2.16     max 2.27    
+  page 500 after middle (2500000)        rows 500   first 1.38     median 1.38     max 1.44    
+  page 500 +nodes after middle           rows 500   first 3.29     median 3.02     max 3.29    
+  page 500 after end (4999500)           rows 500   first 1.42     median 1.4      max 1.45    
+  page 500 +nodes after end              rows 500   first 3.39     median 3.07     max 3.39    
+  page 500 after past (5000000)          rows 0     first 0.03     median 0.01     max 0.04    
+  page 500 +nodes after past             rows 0     first 0.01     median 0.01     max 0.01    

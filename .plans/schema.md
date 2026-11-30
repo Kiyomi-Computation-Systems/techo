@@ -166,6 +166,10 @@ CREATE TABLE changes (
   created  INTEGER NOT NULL,
   PRIMARY KEY (owner, seq)
 ) STRICT, WITHOUT ROWID;
+-- migration 9 (slice 8): a link's or an unlink's other end; NULL on other rows
+-- and on link rows written before it
+ALTER TABLE changes ADD COLUMN target BLOB CHECK (target IS NULL OR length(target) = 16);
+ALTER TABLE changes ADD COLUMN type TEXT;
 ```
 
 - **Decided:** each owner has its own sequence, and a change gets the next number in

@@ -122,6 +122,14 @@ Each release's changes. Dates are UTC.
   words in the file, which a delete alone does not promise for the index.
 - A tag's rename or removal stops before 500 nodes once their bodies pass
   1 MiB in all; `left` says to call again.
+- The change feed: `GET /v1/changes?after=&limit=` lists every change to
+  your nodes in order, each with the node as it is now (no body), and
+  `GET /v1/changes/latest` says where the feed ends. A client keeps a copy
+  by paging from its saved cursor. A cursor that no longer fits, as after a
+  restore from backup, is a `410` `cursor_expired`. See `docs/api.md`.
+- The ninth migration: a link's type and target in the log of changes. Run
+  `techo migrate` with the server stopped. Links made before show in the
+  feed with `link: null`.
 
 ### Changed
 

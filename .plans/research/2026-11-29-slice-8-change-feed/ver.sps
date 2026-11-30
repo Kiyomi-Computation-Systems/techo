@@ -1,0 +1,5 @@
+(import (rnrs) (chez-sqlite3))
+(define db (open-database ":memory:" 'read-write))
+(display (query-row db "SELECT sqlite_version()")) (newline)
+(display (guard (e (#t (condition-message e))) (query-row db "SELECT count(*) FROM dbstat"))) (newline)
+(display (query db "SELECT * FROM pragma_compile_options WHERE compile_options LIKE '%DBSTAT%' OR compile_options LIKE '%SECURE%'"))(newline)

@@ -2,8 +2,8 @@
 ;;; (techo node-routes): the node routes, slice 4's (D3), slice 4b's
 ;;; lifecycle (L3, L6), slice 5a's tree (T3, T4, T7, T9), slice 5b's links
 ;;; (K3), slice 6's props and a Task's three commands (P7, P10, P11),
-;;; slice 7a's tags (G1 to G8), and slice 7b's search (R1, R5, R8). The
-;;; imperative shell.
+;;; slice 7a's tags (G1 to G8), slice 7b's search (R1, R5, R8), and slice
+;;; 8's change feed (F1 to F8, E1, E3). The imperative shell.
 ;;;
 ;;;   PUT    /v1/nodes/:id                       create, with If-None-Match: * (201), under
 ;;;                                              the JSON's parent when it names one;
@@ -49,6 +49,12 @@
 ;;;                                              the list's filters and a kind; newest made
 ;;;                                              first, paged, no bodies, each item the
 ;;;                                              list's and its excerpt (a string)
+;;;   GET    /v1/changes?after=&limit=           the account's changes after the cursor,
+;;;                                              by seq, each with its node now (no body)
+;;;                                              or null; {"items", "cursor", "latest"}
+;;;   GET    /v1/changes/latest                  {"cursor", "seq"}: where the newest change
+;;;                                              is, and its seq; the zero cursor and 0
+;;;                                              for an account with none
 ;;;
 ;;; Every node in an answer has its parent after its state: the id, or
 ;;; null at the top level. A snapshot has none. A node's tags follow its
@@ -178,6 +184,24 @@
 ;;; its folder's (R5). An `after` that is no node of the account is an
 ;;; empty page, as the store answers it (B11); a purged one pages on.
 ;;;
+;;; The feed (slice 8) is a read, one job a request, so latest and the
+;;; items come from one snapshot. `after` is a cursor, parsed before any
+;;; job by (techo feed)'s parse-cursor: absent is cursor-zero; refused, or
+;;; given twice, the 400, as a limit the list refuses is. The job reads
+;;; the account's newest change row, and the row at the cursor's newest
+;;; seq when that is above 0; cursor-verdict judges the cursor by them, and
+;;; expired is the 410 cursor_expired, raised as a &refusal. Else the job
+;;; reads LIMIT rows after the cursor's resume seq. Each item is
+;;; change-item's: the change's seq, op, id, revision and created; link on
+;;; a link or unlink row (null on one from before migration 9); node, the
+;;; node as the list shows it now, without its body, and then snapshot, its
+;;; newest snapshot's revision; null once it is purged. The page's cursor
+;;; resumes after its last item, bound to the newest row the job read; an
+;;; empty page gives the after as it was sent back (cursor-zero for none).
+;;; latest is that newest seq alone (E3). /v1/changes/latest answers the
+;;; cursor bound to the newest row, resuming there, and its seq: the zero
+;;; cursor and 0 for an account with no change.
+;;;
 ;;; Nothing raised here carries a title, a body, props, a tag or q. The
 ;;; database is reached only through db-read-as, db-write-as,
 ;;; db-write-with-body-as and (techo node-store).
@@ -206,15 +230,20 @@
                 parse-remove-body json->tags tag-step-cap tag-step-bytes)
           (only (techo links) parse-link-type parse-type-param parse-direction parse-link-cursor
                 link-cursor link-command)
+          (only (techo feed) cursor-zero make-cursor parse-cursor row-digest cursor-verdict change-item)
           (only (techo node-store) node-in-use? node-head props-of node-of-owner nodes-page
                 snapshot-exists? snapshot-of snapshots-page insert-node! write-node!
                 set-node-state! purge-node! move-node! ancestors has-children? count-children
                 children-heads link-of insert-link! delete-link! links-page
                 tags-page rename-tag! remove-tag! search-page
+                changes-newest change-at changes-page
                 node-id node-kind node-title node-body node-content-type node-props
                 node-revision node-created node-updated node-state node-parent node-tags
                 snapshot-revision snapshot-title snapshot-body snapshot-content-type
-                snapshot-props snapshot-created snapshot-tags))
+                snapshot-props snapshot-created snapshot-tags
+                change-row-seq change-row-created change-row-id change-row-revision change-row-op
+                feed-row-seq feed-row-op feed-row-id feed-row-revision feed-row-created
+                feed-row-type feed-row-target feed-row-snapshot feed-row-node))
 
   ;; Runner = ((Tx -> Any) -> Any)
   ;; Clock = (-> Integer)
@@ -352,6 +381,72 @@
   ;; names no one node.
   (define (retagged word)
     (lambda (step) (make-json-res 200 (list (cons word (car step)) (cons "left" (cdr step))))))
+
+  ;;; The feed's answers (slice 8): pure, of what its job read
+
+  ;; change-digest : ChangeRow -> Natural
+  ;; The row's check, (techo feed)'s row-digest of its seq, created, node,
+  ;; revision and op.
+  (define (change-digest r)
+    (row-digest (change-row-seq r) (change-row-created r) (change-row-id r) (change-row-revision r)
+                (change-row-op r)))
+
+  ;; newest-seq : (U ChangeRow #f) -> Natural     NEWEST's seq, 0 for no row
+  (define (newest-seq newest) (if newest (change-row-seq newest) 0))
+
+  ;; newest-cursor : (U ChangeRow #f) -> String
+  ;; The cursor at NEWEST, the account's newest row: resume and newest its
+  ;; seq, and its digest; cursor-zero for an account with no change.
+  (define (newest-cursor newest)
+    (if newest
+        (make-cursor (change-row-seq newest) (change-row-seq newest) (change-digest newest))
+        cursor-zero))
+
+  ;; page-cursor : String (U ChangeRow #f) (Listof FeedRow) -> String
+  ;; Where a page of ROWS resumes: after its last row, bound to NEWEST, the
+  ;; newest row its job read (there is one when there is a row); AFTER,
+  ;; the text sent (cursor-zero when none was), when it has none. Never
+  ;; null: a loop that pages until null would never end.
+  (define (page-cursor after newest rows)
+    (if (null? rows)
+        after
+        (make-cursor (feed-row-seq (car (reverse rows))) (change-row-seq newest) (change-digest newest))))
+
+  ;; feed-link : FeedRow -> (U (Pair String String) 'none 'unknown)
+  ;; change-item's link of R: 'none but on a link or unlink row; there, its
+  ;; type and its other end's id, lower case; 'unknown when the row names
+  ;; neither (written before migration 9).
+  (define (feed-link r)
+    (cond ((not (member (feed-row-op r) '("link" "unlink"))) 'none)
+          ((and (feed-row-type r) (feed-row-target r))
+           (cons (feed-row-type r) (node-id->string (feed-row-target r))))
+          (else 'unknown)))
+
+  ;; feed-item->json : FeedRow -> Alist
+  ;; An item, change-item's of R: node is the node as the list shows it,
+  ;; node->json without its body, then snapshot, the revision of its
+  ;; newest snapshot; JSON null when the row carries no node (purged).
+  (define (feed-item->json r)
+    (let ((n (feed-row-node r)))
+      (change-item (feed-row-seq r) (feed-row-op r) (node-id->string (feed-row-id r)) (feed-row-revision r)
+                   (feed-row-created r) (feed-link r)
+                   (if n (append (node->json n #f) (list (cons "snapshot" (feed-row-snapshot r)))) 'null))))
+
+  ;; latest-answer : (U ChangeRow #f) -> Res
+  ;; 200, {"cursor", "seq"} of NEWEST, as newest-cursor and newest-seq
+  ;; make them.
+  (define (latest-answer newest)
+    (make-json-res 200 (list (cons "cursor" (newest-cursor newest)) (cons "seq" (newest-seq newest)))))
+
+  ;; feed-answer : String -> ((Pair (U ChangeRow #f) (Listof FeedRow)) -> Res)
+  ;; A page's answer, of AFTER as sent and what its job read, the newest
+  ;; row and the page's rows: 200, {"items", "cursor", "latest": {"seq"}}.
+  (define (feed-answer after)
+    (lambda (found)
+      (let ((newest (car found)) (rows (cdr found)))
+        (make-json-res 200 (list (cons "items" (list->vector (map feed-item->json rows)))
+                                 (cons "cursor" (page-cursor after newest rows))
+                                 (cons "latest" (list (cons "seq" (newest-seq newest)))))))))
 
   ;;; The work of a write, in its job
 
@@ -755,6 +850,26 @@
              (s (and head (snapshot-of tx owner id n))))
         (if s (cons (cadr head) s) (missing owner)))))
 
+  ;; latest-work : Work
+  ;; The account's newest change row, or #f.
+  (define (latest-work tx account key)
+    (changes-newest tx (account-id account)))
+
+  ;; changes-work : (List Natural Natural Natural) Natural -> Work
+  ;; A page of the feed after CURSOR, parse-cursor's (resume newest digest),
+  ;; LIMIT rows at most, in one read job: the account's newest row; the row
+  ;; at the cursor's newest seq when it is above 0 (none read at 0), and
+  ;; its digest; cursor-verdict of those; expired is the 410, raised for the
+  ;; account. Answers the newest row and the rows after the resume seq.
+  (define (changes-work cursor limit)
+    (lambda (tx account key)
+      (let* ((owner (account-id account))
+             (newest (changes-newest tx owner))
+             (at (and (> (cadr cursor) 0) (change-at tx owner (cadr cursor)))))
+        (case (cursor-verdict cursor (newest-seq newest) (and at (change-digest at)))
+          ((page) (cons newest (changes-page tx owner (car cursor) limit)))
+          (else (raise (make-refusal 'cursor_expired owner)))))))
+
   ;;; The list's filters
 
   ;; Filters : what a list of nodes and a search share, judged on the
@@ -1142,6 +1257,25 @@
                           (make-plan (tags-work after limit)
                                      (page-answer limit tag-item->json car)))))))
 
+    ;; GET /v1/changes/latest
+    (define (latest-changes req)
+      (db-read-as read clock req (lambda () (make-plan latest-work latest-answer))))
+
+    ;; GET /v1/changes?after=&limit=
+    ;; after is a cursor (parse-cursor's: 48 hex digits, lower case), the
+    ;; zero cursor when not given; limit the list's. Either refused, or
+    ;; given twice, is the 400, with no job. The job's work closes over the
+    ;; parsed cursor and the limit; the answer over the after as sent.
+    (define (list-changes req)
+      (db-read-as read clock req
+                  (lambda ()
+                    (let* ((limit (parse-limit (query-one req "limit")))
+                           (text (or (query-one req "after") cursor-zero))
+                           (cursor (and (string? text) (parse-cursor text))))
+                      (if (or (eq? limit 'invalid) (not cursor))
+                          (bad-request)
+                          (make-plan (changes-work cursor limit) (feed-answer text)))))))
+
     ;; command-content : (Any -> (U A 'invalid)) -> (Req -> (U Res A))
     ;; A tag's command's body, as wrap-json-body read it: no JSON (an empty
     ;; body) or what PARSE refuses is 400. Else PARSE's answer, the stored
@@ -1193,5 +1327,7 @@
           (route "/v1/tags" (GET list-tags))
           (route "/v1/tags/rename" (POST (retagger parse-rename-body rename-work "renamed")))
           (route "/v1/tags/remove" (POST (retagger parse-remove-body remove-work "removed")))
-          (route "/v1/search" (GET search-nodes))))
+          (route "/v1/search" (GET search-nodes))
+          (route "/v1/changes" (GET list-changes))
+          (route "/v1/changes/latest" (GET latest-changes))))
 )

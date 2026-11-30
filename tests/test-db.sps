@@ -1360,7 +1360,7 @@
 (let ((p (path "m-v3.db")))
   (clean! p)
   (test-equal "migration 4: a file at version 3 holding nodes with snapshots migrates to 4; every node is active and still reads its body"
-    (list '(applied (4 5 6 7 8) #f 8)
+    (list '(applied (4 5 6 7 8 9) #f 9)
           '((1 "active" "first v2") (2 "active" "second v1"))
           '(constraint ok))
     (attempt
@@ -1393,7 +1393,7 @@
 (let ((p (path "m-v4.db")))
   (clean! p)
   (test-equal "migration 5: a file at version 4 holding nodes with snapshots migrates to 5; every parent is NULL and every node still reads its body"
-    (list '(applied (5 6 7 8) #f 8)
+    (list '(applied (5 6 7 8 9) #f 9)
           '((1 1 "first v2") (2 1 "second v1"))
           '(constraint constraint ok))
     (attempt
@@ -1427,7 +1427,7 @@
 (let ((p (path "m-v5.db")))
   (clean! p)
   (test-equal "migration 6: a file at version 5 holding nodes migrates to 6; it has no links, the table and its index are there, and the key, the foreign keys and STRICT hold"
-    (list '(applied (6 7 8) #f 8)
+    (list '(applied (6 7 8 9) #f 9)
           0
           '(("links" "table") ("links_target" "index"))
           '(constraint constraint constraint constraint ok constraint))

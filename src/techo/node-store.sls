@@ -60,6 +60,14 @@
 ;;; written straight into the tables, as a test's seed is, wants
 ;;; `rebuild-index!` before anything forgets it.
 ;;;
+;;; The feed (slice 8) reads `changes`: the owner's newest row, the row at
+;;; a seq, and a page of the rows after a seq, each with its node as it now
+;;; is (the list's Node) or none once the node is purged, and the revision
+;;; of the node's newest snapshot. A link's and an unlink's row names the
+;;; link's type and other end (migration 9); every other row, and a link
+;;; row from before it, names neither. No statement on `changes` holds
+;;; both min and max: together they read every row of the owner (traps.md).
+;;;
 ;;; No condition raised here carries a title, a body, props, a tag or a
 ;;; search's match text: a job's raise is logged whole. A refused write
 ;;; holds the node id and the expected revision, nothing else; a refused
@@ -81,6 +89,19 @@
 ;;;               tags)
 ;;;     body: (U String #f), #f in a list page
 ;;;     tags: (U String #f), the JSON array as stored; #f in a list page
+;;;   ChangeRow = (seq created id revision op)
+;;;     a row of `changes`, as change-at and changes-newest answer it: seq:
+;;;     Natural, the owner's number  created: Natural (whole milliseconds)
+;;;     id: Bytevector (16), the node's  revision: Natural, the change's
+;;;     op: String
+;;;   FeedRow = (seq op id revision created type target snapshot node)
+;;;     a row of a page: seq, op, id, revision, created as in a ChangeRow
+;;;     type: (U String #f)  target: (U Bytevector #f), a link's type and
+;;;     other end on a link or unlink row; #f on every other row, and on a
+;;;     link row written before migration 9  snapshot: (U Natural #f), the
+;;;     revision of the node's newest snapshot now  node: (U Node #f), the
+;;;     node as it now is, body #f, with its tags. Both #f once the node is
+;;;     purged.
 (library (techo node-store)
   (export node-in-use? node-head props-of node-of-owner nodes-page snapshot-exists? snapshot-of
           snapshots-page insert-node! write-node! set-node-state! purge-node!
@@ -89,13 +110,19 @@
           tags-of tag-count-capped tags-page rename-tag! remove-tag! retag-store-states
           rarest-first tag-counts tagged-query
           search-page rebuild-index! index-intact?
+          changes-newest change-at changes-page
           node-store-statements
           node? node-id node-owner node-author node-kind node-title node-body
           node-content-type node-props node-revision node-created node-updated
           node-state node-parent node-tags
           snapshot? snapshot-node snapshot-revision snapshot-author
           snapshot-title snapshot-body snapshot-content-type snapshot-props
-          snapshot-created snapshot-tags)
+          snapshot-created snapshot-tags
+          change-row? change-row-seq change-row-created change-row-id
+          change-row-revision change-row-op
+          feed-row? feed-row-seq feed-row-op feed-row-id feed-row-revision
+          feed-row-created feed-row-type feed-row-target feed-row-snapshot
+          feed-row-node)
   (import (rnrs)
           (only (chez-sqlite3) sql-null sql-null?)
           (only (techo doorway) tx-execute! tx-query tx-query-row)
@@ -145,6 +172,38 @@
             (immutable props snapshot-props)
             (immutable created snapshot-created)
             (immutable tags snapshot-tags)))
+
+  ;; change-row? : Any -> Boolean
+  ;; change-row-seq, change-row-created, change-row-revision : ChangeRow -> Natural
+  ;; change-row-id : ChangeRow -> Bytevector
+  ;; change-row-op : ChangeRow -> String
+  (define-record-type (change-row make-change-row change-row?)
+    (sealed #t)
+    (fields (immutable seq change-row-seq)
+            (immutable created change-row-created)
+            (immutable id change-row-id)
+            (immutable revision change-row-revision)
+            (immutable op change-row-op)))
+
+  ;; feed-row? : Any -> Boolean
+  ;; feed-row-seq, feed-row-revision, feed-row-created : FeedRow -> Natural
+  ;; feed-row-op : FeedRow -> String
+  ;; feed-row-id : FeedRow -> Bytevector
+  ;; feed-row-type : FeedRow -> (U String #f)
+  ;; feed-row-target : FeedRow -> (U Bytevector #f)
+  ;; feed-row-snapshot : FeedRow -> (U Natural #f)
+  ;; feed-row-node : FeedRow -> (U Node #f)
+  (define-record-type (feed-row make-feed-row feed-row?)
+    (sealed #t)
+    (fields (immutable seq feed-row-seq)
+            (immutable op feed-row-op)
+            (immutable id feed-row-id)
+            (immutable revision feed-row-revision)
+            (immutable created feed-row-created)
+            (immutable type feed-row-type)
+            (immutable target feed-row-target)
+            (immutable snapshot feed-row-snapshot)
+            (immutable node feed-row-node)))
 
   ;; col : Any -> Any      NULL reads as #f
   (define (col v) (if (sql-null? v) #f v))
@@ -397,9 +456,10 @@
                           " VALUES (?, ?, ?, ?, ?, ?, ?, ?,"
                           " (SELECT json_group_array(tag) FROM"
                           " (SELECT tag FROM node_tags WHERE owner = ? AND node = ? ORDER BY tag)))"))
+     ;; Type and target are a link's (slice 8), NULL on any other change.
      (cons 'insert-change
-           (string-append "INSERT INTO changes(owner, seq, node, revision, op, created)"
-                          " SELECT ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?"
+           (string-append "INSERT INTO changes(owner, seq, node, revision, op, created, type, target)"
+                          " SELECT ?, coalesce(max(seq), 0) + 1, ?, ?, ?, ?, ?, ?"
                           " FROM changes WHERE owner = ?"))
      (cons 'write-node
            (string-append "UPDATE nodes SET title = ?, content_type = ?, props = ?,"
@@ -465,6 +525,25 @@
            "DELETE FROM links INDEXED BY links_target WHERE owner = ? AND target = ?")
      (cons 'written-node
            (string-append "SELECT " node-small " FROM nodes n WHERE n.owner = ? AND n.id = ?"))
+     ;; The feed (slice 8). The newest row by the key read from its end,
+     ;; never by an aggregate: min and max in one statement read every row
+     ;; of the owner (traps.md). A page is the list's columns of a node, in
+     ;; node-small's order for row->node, then the change's, then the
+     ;; revision of the node's newest snapshot. The node is LEFT JOINed by
+     ;; the change's owner and id, only where it is not purged: a purged
+     ;; node's rows, and a row that names another account's node, carry
+     ;; none, and no purged row is read. One range of the key, then a row's
+     ;; node by nodes_owner and its snapshot's revision by the snapshots'
+     ;; key; its tags are tags-of's. Never a body.
+     (cons 'changes-newest
+           "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1")
+     (cons 'change-at
+           "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? AND seq = ?")
+     (cons 'changes-page
+           (string-append "SELECT " node-small ", c.seq, c.op, c.node, c.revision, c.created, c.type, c.target,"
+                          " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
+                          " FROM changes c LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'"
+                          " WHERE c.owner = ? AND c.seq > ? ORDER BY c.seq LIMIT ?"))
      ;; Tags (slice 7a). A read or delete by node searches node_tags_node,
      ;; (owner, node), which in a table WITHOUT ROWID holds the key's tag
      ;; too: a node's tags come in order with no sort.
@@ -864,6 +943,45 @@
       (map (lambda (r) (list (vector-ref r 12) (vector-ref r 13) (row->node tx r #f)))
            rows)))
 
+  ;;; The feed (slice 8)
+
+  ;; row->change : (U (Vectorof Any) #f) -> (U ChangeRow #f)
+  ;; A row of: seq, created, node, revision, op.
+  (define (row->change r)
+    (and r (make-change-row (vector-ref r 0) (vector-ref r 1) (vector-ref r 2)
+                            (vector-ref r 3) (vector-ref r 4))))
+
+  ;; changes-newest : Tx Bytevector -> (U ChangeRow #f)
+  ;; owner -> the owner's newest change row, by ORDER BY seq DESC LIMIT 1:
+  ;; one search of the key, from its end, and no aggregate. #f for an
+  ;; account with no change.
+  (define (changes-newest tx owner)
+    (row->change (tx-query-row tx (statement 'changes-newest) owner)))
+
+  ;; change-at : Tx Bytevector Natural -> (U ChangeRow #f)
+  ;; owner seq -> the owner's change row at SEQ, by the key; #f where it has
+  ;; none, at 0 and above its newest. SEQ is below 2^63: the bind raises
+  ;; past it.
+  (define (change-at tx owner seq)
+    (row->change (tx-query-row tx (statement 'change-at) owner seq)))
+
+  ;; changes-page : Tx Bytevector Natural Natural -> (Listof FeedRow)
+  ;; owner after n -> up to N of the owner's change rows with seq above
+  ;; AFTER, by seq rising, N as given (LIMIT N). Each row's Node is its
+  ;; node as it now is, as the list gives it (body #f, its tags), whatever
+  ;; the change was; #f once the node is purged, on its purge row and every
+  ;; one before it, and on a row that names no node of the owner. Its
+  ;; snapshot is the revision of that node's newest snapshot, #f wherever
+  ;; the Node is #f. Type and target are a link's, on a link or unlink
+  ;; row written since migration 9; #f on every other row. AFTER and N are
+  ;; below 2^63.
+  (define (changes-page tx owner after n)
+    (map (lambda (r)
+           (let ((c (lambda (i) (col (vector-ref r i)))))
+             (make-feed-row (c 12) (c 13) (c 14) (c 15) (c 16) (c 17) (c 18) (c 19)
+                            (and (c 0) (row->node tx r #f)))))
+         (tx-query tx (statement 'changes-page) owner after n)))
+
   ;;; Tags
 
   ;; tags-of : Tx Bytevector Bytevector -> (Listof String)
@@ -921,11 +1039,20 @@
            (insert-tags! tx owner id tags))
           (else (assertion-violation who "tags are a list of strings, a snapshot's tags, or keep"))))
 
-  ;; insert-change! : Tx Bytevector Bytevector Natural String Natural -> Void
-  ;; owner node revision op now: the owner's next change number is
-  ;; max(seq) + 1 over the owner's rows, 1 for the first.
-  (define (insert-change! tx owner id revision op now)
-    (tx-execute! tx (statement 'insert-change) owner id revision op now owner))
+  ;; insert-change! : (case-> (Tx Bytevector Bytevector Natural String Natural -> Void)
+  ;;                          (Tx Bytevector Bytevector Natural String Natural
+  ;;                           (U String #f) (U Bytevector #f) -> Void))
+  ;; owner node revision op now [type target]: the owner's next change
+  ;; number is max(seq) + 1 over the owner's rows, 1 for the first. TYPE
+  ;; and TARGET are a link's type and other end, on a link's or an
+  ;; unlink's row (slice 8); without them, or #f, both are NULL, as on
+  ;; every change of a node itself.
+  (define insert-change!
+    (case-lambda
+      ((tx owner id revision op now) (insert-change! tx owner id revision op now #f #f))
+      ((tx owner id revision op now type target)
+       (tx-execute! tx (statement 'insert-change)
+                    owner id revision op now (or type sql-null) (or target sql-null) owner))))
 
   ;; forget! : Tx Bytevector Bytevector -> Void
   ;; learn! : Tx Bytevector Bytevector -> Void
@@ -1042,21 +1169,22 @@
   ;; owner source type target revision now. A plain INSERT of the link, which
   ;; must make exactly one row (a second of the same key raises: SQLite's
   ;; constraint, and else this check); then a change row, op "link", on the
-  ;; SOURCE at REVISION, the revision the job read. No node row is touched.
+  ;; SOURCE at REVISION, the revision the job read, naming TYPE and TARGET
+  ;; (slice 8). No node row is touched.
   (define (insert-link! tx owner source type target revision now)
     (tx-execute! tx (statement 'insert-link) owner source type target now)
     (unless (= (changes tx) 1) (refuse-link 'insert-link! source target))
-    (insert-change! tx owner source revision "link" now))
+    (insert-change! tx owner source revision "link" now type target))
 
   ;; delete-link! : Tx Bytevector Bytevector String Bytevector Natural Natural
   ;;                -> Void
   ;; As insert-link!, a plain DELETE by the whole key which must remove
   ;; exactly one row (an absent link raises and writes no change row), then a
-  ;; change row, op "unlink".
+  ;; change row, op "unlink", naming TYPE and TARGET.
   (define (delete-link! tx owner source type target revision now)
     (tx-execute! tx (statement 'delete-link) owner source type target)
     (unless (= (changes tx) 1) (refuse-link 'delete-link! source target))
-    (insert-change! tx owner source revision "unlink" now))
+    (insert-change! tx owner source revision "unlink" now type target))
 
   ;; purge-node! : Tx Bytevector Bytevector Natural Natural -> Void
   ;; id owner expected now. The index forgets the node first, while its

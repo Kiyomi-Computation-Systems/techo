@@ -1,0 +1,75 @@
+PUT create P -> 201 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000001","kind":"project","state":
+    seq 1  node P  rev 1  op create  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 1 parent null
+PUT create N1 -> 201 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 2  node N1  rev 1  op create  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 1 parent null
+PUT create N2 -> 201 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000003","kind":"note","state":"ac
+    seq 3  node N2  rev 1  op create  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 1 parent P
+PUT create T -> 201 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000004","kind":"task","state":"ac
+    seq 4  node T  rev 1  op create  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 1 parent null
+PUT create Q -> 201 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000005","kind":"project","state":
+    seq 5  node Q  rev 1  op create  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 1 parent null
+PUT replace N1 -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 6  node N1  rev 2  op update  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 2 parent null
+PUT replace N1, stale If-Match -> 412 {"type":"about:blank","title":"Precondition Failed","status":412,"code
+    (no change row)
+POST restore N1 rev 1 -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 7  node N1  rev 3  op restore  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 3 parent null
+POST archive N1 -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ar
+    seq 8  node N1  rev 4  op archive  snapshot-at-rev 0  rows-at-this-rev 1  now: archived rev 4 parent null
+PUT replace N1 while archived -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ar
+    seq 9  node N1  rev 5  op update  snapshot-at-rev 1  rows-at-this-rev 1  now: archived rev 5 parent null
+POST unarchive N1 -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 10  node N1  rev 6  op unarchive  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 6 parent null
+POST trash N1 -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"tr
+    seq 11  node N1  rev 7  op trash  snapshot-at-rev 0  rows-at-this-rev 1  now: trashed rev 7 parent null
+PUT link N2->N1 while N1 trashed -> 409 {"type":"about:blank","title":"Conflict","status":409,"code":"wrong_st
+    (no change row)
+POST untrash N1 -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 12  node N1  rev 8  op untrash  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 8 parent null
+POST move N1 into P -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 13  node N1  rev 9  op move  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 9 parent P
+POST move N1 to where it is -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"ac
+    seq 14  node N1  rev 10  op move  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 10 parent P
+POST move-children P -> Q -> 200 {"moved":2,"left":0}
+    seq 15  node N1  rev 11  op move  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 11 parent Q
+    seq 16  node N2  rev 2  op move  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 2 parent Q
+PUT link N1->N2 mentions -> 201 {"source":"0190b3a4-5c6d-7e8f-9a0b-000000000002","type":"mentions","ta
+    seq 17  node N1  rev 11  op link  snapshot-at-rev 0  rows-at-this-rev 2  now: active rev 11 parent Q
+PUT link N1->T blocks -> 201 {"source":"0190b3a4-5c6d-7e8f-9a0b-000000000002","type":"blocks","targ
+    seq 18  node N1  rev 11  op link  snapshot-at-rev 0  rows-at-this-rev 3  now: active rev 11 parent Q
+PUT link N1->N2 mentions again -> 200 {"source":"0190b3a4-5c6d-7e8f-9a0b-000000000002","type":"mentions","ta
+    (no change row)
+DELETE link N1->N2 mentions -> 204 
+    seq 19  node N1  rev 11  op unlink  snapshot-at-rev 0  rows-at-this-rev 4  now: active rev 11 parent Q
+DELETE link N1->N2 mentions again -> 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_fou
+    (no change row)
+PUT link N2->N1 related -> 201 {"source":"0190b3a4-5c6d-7e8f-9a0b-000000000003","type":"related","tar
+    seq 20  node N2  rev 2  op link  snapshot-at-rev 0  rows-at-this-rev 2  now: active rev 2 parent Q
+PUT link T->N1 related -> 201 {"source":"0190b3a4-5c6d-7e8f-9a0b-000000000004","type":"related","tar
+    seq 21  node T  rev 1  op link  snapshot-at-rev 1  rows-at-this-rev 2  now: active rev 1 parent null
+POST done T -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000004","kind":"task","state":"ac
+    seq 22  node T  rev 2  op done  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 2 parent null
+POST wontdo T -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000004","kind":"task","state":"ac
+    seq 23  node T  rev 3  op wontdo  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 3 parent null
+POST reopen T -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000004","kind":"task","state":"ac
+    seq 24  node T  rev 4  op reopen  snapshot-at-rev 1  rows-at-this-rev 1  now: active rev 4 parent null
+POST tags/rename x -> y -> 200 {"renamed":3,"left":0}
+    seq 25  node N1  rev 12  op tags  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 12 parent Q
+    seq 26  node N2  rev 3  op tags  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 3 parent Q
+    seq 27  node T  rev 5  op tags  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 5 parent null
+POST tags/remove y -> 200 {"removed":3,"left":0}
+    seq 28  node N1  rev 13  op tags  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 13 parent Q
+    seq 29  node N2  rev 4  op tags  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 4 parent Q
+    seq 30  node T  rev 6  op tags  snapshot-at-rev 0  rows-at-this-rev 1  now: active rev 6 parent null
+POST tags/remove y again -> 200 {"removed":0,"left":0}
+    (no change row)
+POST trash N1 (has links in and out) -> 200 {"id":"0190b3a4-5c6d-7e8f-9a0b-000000000002","kind":"note","state":"tr
+    seq 31  node N1  rev 14  op trash  snapshot-at-rev 0  rows-at-this-rev 1  now: trashed rev 14 parent Q
+DELETE N1 (purge) -> 204 
+    seq 32  node N1  rev 15  op purge  snapshot-at-rev 0  rows-at-this-rev 1  now: purged rev 15 parent null
+
+links left: (#(0))
+change rows left for the purged N1: (#(2 1 create) #(6 2 update) #(7 3 restore) #(8 4 archive) #(9 5 update) #(10 6 unarchive) #(11 7 trash) #(12 8 untrash) #(13 9 move) #(14 10 move) #(15 11 move) #(17 11 link) #(18 11 link) #(19 11 unlink) #(25 12 tags) #(28 13 tags) #(31 14 trash) #(32 15 purge))
+snapshots left for N1: (#(0))
+N1's row: (#(purged 15  #<sql-null-type> 1795515226002 1795515226032))
+GET N1 after the purge -> 404

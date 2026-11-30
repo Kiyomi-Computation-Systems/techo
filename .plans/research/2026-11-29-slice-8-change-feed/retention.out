@@ -1,0 +1,19 @@
+B before any trim: min 1 max 10000
+B with rows 1..4000 trimmed:
+  cursor 0     first row after it 4001   verdict expired
+  cursor 3999  first row after it 4001   verdict expired
+  cursor 4000  first row after it 4001   verdict page
+  cursor 7000  first row after it 7001   verdict page
+  cursor 10000 first row after it empty  verdict caught-up
+  cursor 12000 first row after it empty  verdict ahead
+B with every row trimmed, then one change: its seq is 1; a client at cursor 10000 now reads empty (verdict ahead)
+restored to seq 5000, then 5000 new changes; a client that had read to 9000:
+  bare cursor 9000: first row after it 9001, verdict page: rows 5001..9000 of the new history are never sent
+  cursor (9000, created 1795552154990): the row at 9000 now has created 1900000004000: differs, so the server can refuse it
+  trim A's rows up to 100000: 100.0 ms, -wal 6464312 bytes
+  trim A's rows up to 200000: 66.34 ms, -wal 6464312 bytes
+  trim A's rows up to 300000: 65.56 ms, -wal 6464312 bytes
+  trim A's rows up to 400000: 68.64 ms, -wal 6464312 bytes
+  trim A's rows up to 500000: 70.51 ms, -wal 6464312 bytes
+  trim A's next 1,000,000 rows in one transaction: 643.92 ms, -wal 59793592 bytes
+freelist pages after: 21928 (the file does not shrink)

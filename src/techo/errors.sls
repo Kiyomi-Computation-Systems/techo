@@ -39,6 +39,7 @@
       (not_a_task 409 "The node is not a Task.")
       (wrong_status 409 "The Task's status does not allow this request.")
       (status_fixed 409 "A replace cannot change a Task's status or closed time.")
+      (cursor_expired 410 "The cursor is no longer valid; start again from the beginning.")
       (precondition_failed 412 "The node has changed or already exists; read it again.")
       (payload_too_large 413 "The request body is too large.")
       (props_too_large 413 "The props are too large.")

@@ -2,8 +2,8 @@
 ;;; The nodes model suite: ADR-0007's third layer for D5's versioned write
 ;;; (slice 4, task 5a), the node lifecycle (slice 4b, task 4a), the tree
 ;;; (slice 5a, task 4a), links (slice 5b, task 4a), props and a Task's
-;;; commands (slice 6, task 4a), tags (slice 7a, task 4a) and search (slice
-;;; 7b, task 4). Seeded random
+;;; commands (slice 6, task 4a), tags (slice 7a, task 4a), search (slice
+;;; 7b, task 4) and the change feed (slice 8, task 3). Seeded random
 ;;; sequences of requests by two accounts run against the real handlers
 ;;; (make-app inside wrap-server, raw HTTP through a test host) and real
 ;;; SQLite (the test doorway on a migrated file), with a wall clock the
@@ -18,9 +18,13 @@
 ;;; P8, P11, P12, P15, P16; H1', H4'', H14', Q1, Q2, Q8, Q9; R1, R2, R4,
 ;;; R5, R9, R13, R14, G11'; L2 to L11 and L13, and a step's own, as the
 ;;; bulk move's) and to the model's world, its links, props and tags among
-;;; it; every request's write jobs are counted (R15, L10); and after every
+;;; it; every request's write jobs are counted (R15, L10); after every
 ;;; request that made one, the search index is held to FTS5's integrity
-;;; check with rank 1 (S1).
+;;; check with rank 1 (S1), and each account's feed is read on from its
+;;; saved cursor, its new items held to the model's log and world (slice
+;;; 8); one request in four is followed by a refused, an expired or a
+;;; latest request of the feed; and each sequence ends with both feeds read
+;;; whole.
 ;;;
 ;;;   1. the oracle on hand-made worlds, pure: the lifecycle's, then a tree
 ;;;      on it, then a chain to the depth's boundary, then links on it, then
@@ -1843,6 +1847,33 @@
         (cons search-rule-aims 5) (cons rare-search-aims 1)))
 (define search-aims-all (apply append (map car search-floors)))
 
+;; feed-probe-aims : each probe of the feed (slice 8): 15 refusals, 3
+;; expired cursors, latest
+(define feed-probe-aims
+  '(feed-400-after-47 feed-400-after-49 feed-400-after-capitals feed-400-after-minus feed-400-after-plus
+    feed-400-after-radix feed-400-after-slash feed-400-after-at feed-400-after-2^63 feed-400-after-resume-above
+    feed-400-after-empty feed-400-after-twice feed-400-limit-0 feed-400-limit-junk feed-400-limit-twice
+    feed-410-ahead feed-410-other-digest feed-410-seq-0-digest feed-latest))
+
+;; feed-item-aims : an item of each op read on from a saved cursor
+(define feed-item-aims
+  '(feed-item-create feed-item-update feed-item-restore feed-item-archive feed-item-unarchive feed-item-trash
+    feed-item-untrash feed-item-purge feed-item-move feed-item-link feed-item-unlink feed-item-tags
+    feed-item-done feed-item-wontdo feed-item-reopen))
+
+;; feed-read-aims : a null node read on, more than one page read on, the
+;; whole read's earlier items of a purged node and its pages followed
+(define feed-read-aims
+  '(feed-node-null feed-pages-followed feed-whole-null-before-purge feed-whole-pages-followed))
+
+;; feed-floors : (Listof (Pair (Listof Symbol) Natural))
+;; About half the fewest seen in a run of 300 (FIRST 1): a probe 502 (an
+;; expired cursor with another digest), an op 59 (unarchive), a read 135
+;; (more than one page read on).
+(define feed-floors
+  (list (cons feed-probe-aims 250) (cons feed-item-aims 25) (cons feed-read-aims 60)))
+(define feed-aims-all (apply append (map car feed-floors)))
+
 (define (at-least floor n) (if (>= n floor) (list 'at-least floor) (list 'only n)))
 
 (define (cell-name c) (format "~a x ~a x ~a" (car c) (or (cadr c) "-") (caddr c)))
@@ -1859,6 +1890,10 @@
     (list (at-least 60 shortest) (at-least 31 shortest-crowd) (at-least 21 shortest-heavy)))
 
   (test-equal "the run: at least 20,000 requests" '(at-least 20000) (at-least 20000 steps))
+
+  (test-equal "the run: each sequence ended with the whole feed of both accounts read and held to the model's log and world (slice 8)"
+    (* 2 sequences)
+    (hashtable-ref aims-hit 'feed-whole-read 0))
 
   (test-equal "the run: one seed in fifteen is deep, one in five a family, one in five linked, one in fifty a crowd"
     (list (/ sequences 15) (/ sequences 5) (/ sequences 5) (/ sequences 50))
@@ -1945,7 +1980,7 @@
           (list 'at-least (cdr group))
           (at-least (cdr group) (hashtable-ref aims-hit aim 0))))
       (car group)))
-   (append tree-floors link-floors props-floors tag-floors search-floors))
+   (append tree-floors link-floors props-floors tag-floors search-floors feed-floors))
 
   (for-each
    (lambda (v)
@@ -2013,13 +2048,18 @@
               (display (format "   at least ~a:\n" (cdr group)))
               (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0)))) (car group)))
             search-floors)
+  (display "  the feed (slice 8):\n")
+  (for-each (lambda (group)
+              (display (format "   at least ~a:\n" (cdr group)))
+              (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0)))) (car group)))
+            feed-floors)
   (display "  and with no floor:\n")
   (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0))))
             (list-sort (lambda (x y) (string<? (symbol->string x) (symbol->string y)))
                        (filter (lambda (aim) (not (or (memq aim aims) (memq aim some-aims) (memq aim rare-aims)
                                                       (memq aim tree-aims-all) (memq aim link-aims-all)
                                                       (memq aim props-aims-all) (memq aim tag-aims-all)
-                                                      (memq aim search-aims-all))))
+                                                      (memq aim search-aims-all) (memq aim feed-aims-all))))
                                (vector->list (hashtable-keys aims-hit))))))
 
 ;;; 4. Teeth: the oracle with a twisted rule, the handlers as they are

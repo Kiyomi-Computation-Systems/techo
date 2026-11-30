@@ -1,7 +1,8 @@
 #!r6rs
 ;;; The node routes suite: slice 4's routes, slice 4b's lifecycle, slice
-;;; 5a's tree, slice 5b's links, slice 6's props and task commands and
-;;; slice 7a's tags, (techo node-routes), as a router serves them inside the whole
+;;; 5a's tree, slice 5b's links, slice 6's props and task commands, slice
+;;; 7a's tags, slice 7b's search and slice 8's change feed, (techo
+;;; node-routes), as a router serves them inside the whole
 ;;; stack (wrap-server), against real SQLite through the test doorway, raw
 ;;; HTTP bytes in through circuit's test host. The rig makes its own router
 ;;; of them; tests/test-app.sps holds them joined to make-app.
@@ -31,6 +32,10 @@
 ;;;   GET    /v1/nodes?tag=                      the nodes that carry every tag named
 ;;;   GET    /v1/tags                            the account's tags with their counts, paged
 ;;;   POST   /v1/tags/rename, /v1/tags/remove    a step of a tag's rename or removal: counts
+;;;   GET    /v1/search?q=                       the account's nodes the query finds, paged
+;;;   GET    /v1/changes?after=&limit=           a page of the account's changes, each with its
+;;;                                              node now; where to resume; the newest seq
+;;;   GET    /v1/changes/latest                  the newest change's cursor and seq
 ;;;
 ;;; Every node in an answer has its parent after its state: an id, or null.
 ;;; Its props are as stored, a Task's status TODO filled in when none is.
@@ -71,6 +76,7 @@
         (only (techo node-store) insert-node! write-node! set-node-state! purge-node! insert-link!
               retag-store-states index-intact?)
         (only (techo migrations) migrations)
+        (only (techo feed) make-cursor row-digest cursor-zero)
         (only (techo app) wrap-server)
         (techo node-routes))
 
@@ -558,6 +564,8 @@
     ((rename-tag) (list 'POST "/v1/tags/rename" (list json-type) "{\"from\":\"a\",\"to\":\"b\"}"))
     ((remove-tag) (list 'POST "/v1/tags/remove" (list json-type) "{\"tag\":\"a\"}"))
     ((search) (list 'GET "/v1/search?q=seed" '() #f))
+    ((changes) (list 'GET "/v1/changes" '() #f))
+    ((changes-latest) (list 'GET "/v1/changes/latest" '() #f))
     (else (assertion-violation 'route-request "no such route" which))))
 
 ;; The links' three routes (slice 5b).
@@ -573,9 +581,12 @@
 ;; Search's one (slice 7b).
 (define search-routes '(search))
 
+;; The feed's two (slice 8).
+(define feed-routes '(changes changes-latest))
+
 (define route-names (append '(list-nodes get-node create replace list-revisions get-revision restore)
                             events '(move move-children) link-routes task-routes tag-routes
-                            search-routes))
+                            search-routes feed-routes))
 
 ;; send : Rig Symbol (Listof Header) -> Answer     the route, with KEY-HEADERS first
 (define (send g which key-headers)
@@ -7163,6 +7174,455 @@
                               '(POST PUT DELETE)))
                 (jobs ((rig-jobs g))))
            (append as (list jobs))))))))
+
+;;; Slice 8: the change feed, GET /v1/changes and GET /v1/changes/latest
+;;;
+;;; The cursor's text and its verdict are (techo feed)'s, held by
+;;; test-feed.sps; the three reads are the store's, held by
+;;; test-node-store.sps. Here, through real requests: each op's item
+;;; exactly as the client reads it; the node now with its snapshot, or
+;;; null once purged; the paging's edges; the refusals before any job; the
+;;; 410; one read job a request, never a write; and the key's account
+;;; alone. An expected cursor is made here by (techo feed)'s make-cursor
+;;; and row-digest of the row SQL reads, never by the route's code.
+
+;; feed-get : Rig Natural String -> Answer     WHO's GET of /v1/changes?QUERY ("" for none)
+(define (feed-get g who query)
+  (get! g who (if (string=? query "") "/v1/changes" (string-append "/v1/changes?" query))))
+
+;; latest-get : Rig Natural -> Answer     WHO's GET of /v1/changes/latest
+(define (latest-get g who) (get! g who "/v1/changes/latest"))
+
+;; change-row-at : Rig Bytevector Natural -> (U (List Natural Natural Bytevector Natural String) #f)
+;; OWNER's change row at SEQ, by SQL: seq, created, node, revision, op.
+(define (change-row-at g owner seq)
+  (run-read (rig-store g)
+            (lambda (tx)
+              (let ((r (tx-query-row tx (string-append "SELECT seq, created, node, revision, op FROM changes"
+                                                       " WHERE owner = ? AND seq = ?")
+                                     owner seq)))
+                (and r (vector->list r))))))
+
+;; digest-at : Rig Bytevector Natural -> Natural     the digest of OWNER's row at SEQ
+(define (digest-at g owner seq) (apply row-digest (change-row-at g owner seq)))
+
+;; feed-cursor-of : Rig Bytevector Natural Natural -> String
+;; The cursor that resumes after RESUME, bound to OWNER's row at NEWEST.
+(define (feed-cursor-of g owner resume newest) (make-cursor resume newest (digest-at g owner newest)))
+
+;; at : Natural -> Natural     the wall clock of the request that makes change S
+(define (at s) (+ now0 (* 1000 s)))
+
+;; feed-item : Natural String Natural Natural Natural (U Alist 'none 'null) (U Alist 'null) -> Alist
+;; An item as the client reads it: seq, op, id (node N's), revision,
+;; created, link (left out for 'none), node.
+(define (feed-item seq op n revision created link node)
+  (append (list (cons "seq" seq) (cons "op" op) (cons "id" (nid-text n)) (cons "revision" revision)
+                (cons "created" created))
+          (if (eq? link 'none) '() (list (cons "link" link)))
+          (list (cons "node" node))))
+
+;; snapped : Alist Natural -> Alist     a list's item J with "snapshot" S last
+(define (snapped j s) (append j (list (cons "snapshot" s))))
+
+;; link-to : String Natural -> Alist     an item's link: TYPE, to node T
+(define (link-to type t) (list (cons "type" type) (cons "target" (nid-text t))))
+
+;; feed-doc : String String String (Listof String) -> String     a create's JSON, with TAGS
+(define (feed-doc kind title body tags)
+  (json->string (list (cons "kind" kind) (cons "title" title) (cons "body" body)
+                      (cons "content_type" "text/plain") (cons "tags" (list->vector tags)))))
+
+;; feed-story! : Rig -> (Listof Natural)
+;; A's requests, each at the time of the change it makes, (at s), each
+;; making change s: node 1 made (tags x), replaced, restored to 1,
+;; archived, unarchived, trashed, untrashed; Project 2 made; 1 moved under
+;; it, and back by 2's bulk move; Note 3 made; 1 linked to 3 and unlinked;
+;; the tag x renamed y, and y removed; Task 4 made, done, won't do,
+;; reopened; Note 5 made, 3 linked to it, 5 trashed and purged. The
+;; statuses, in order.
+(define (feed-story! g)
+  (in-order (lambda (p) ((rig-set-now! g) (at (car p))) (answer-status ((cdr p))))
+            (list (cons 1 (lambda () (put! g 1 (list (key-h 1) json-type none-match) (feed-doc "note" "t1" "b1" '("x")))))
+                  (cons 2 (lambda () (replace! g 1 1 1 #f "t1b" "b2" "text/plain")))
+                  (cons 3 (lambda () (restore! g 1 1 1 2)))
+                  (cons 4 (lambda () (lifecycle! g 1 1 'archive 3)))
+                  (cons 5 (lambda () (lifecycle! g 1 1 'unarchive 4)))
+                  (cons 6 (lambda () (lifecycle! g 1 1 'trash 5)))
+                  (cons 7 (lambda () (lifecycle! g 1 1 'untrash 6)))
+                  (cons 8 (lambda () (create! g 1 2 "project" "t2" "b" "text/plain")))
+                  (cons 9 (lambda () (move! g 1 1 7 2)))
+                  (cons 10 (lambda () (move-children! g 1 2 1 #f)))
+                  (cons 11 (lambda () (create! g 1 3 "note" "t3" "b" "text/plain")))
+                  (cons 12 (lambda () (link! g 1 1 "related" 3)))
+                  (cons 13 (lambda () (unlink! g 1 1 "related" 3)))
+                  (cons 14 (lambda () (rename! g 1 "x" "y")))
+                  (cons 15 (lambda () (remove! g 1 "y")))
+                  (cons 16 (lambda () (create! g 1 4 "task" "t4" "b" "text/plain")))
+                  (cons 17 (lambda () (task! g 1 4 'done 1)))
+                  (cons 18 (lambda () (task! g 1 4 'wontdo 2)))
+                  (cons 19 (lambda () (task! g 1 4 'reopen 3)))
+                  (cons 20 (lambda () (create! g 1 5 "note" "t5" "b" "text/plain")))
+                  (cons 21 (lambda () (link! g 1 3 "mentions" 5)))
+                  (cons 22 (lambda () (lifecycle! g 1 5 'trash 1)))
+                  (cons 23 (lambda () (lifecycle! g 1 5 'purge 2))))))
+
+(define story-statuses '(201 200 200 200 200 200 200 201 200 200 201 201 204 200 200 201 200 200 200 201 201 200 204))
+
+;; story-items : (Listof Alist)
+;; The story's 23 items, by the plan's rules written out here: each the
+;; change's seq, op, id, revision and created; link on link and unlink
+;; alone; node the node NOW, as the list shows it, and its newest
+;; snapshot's revision last: 1 at revision 11 holds snapshot 3 (the
+;; restore's: no state change, move or tag step writes one); Task 4 at 4
+;; holds 4 (a command writes one); 5's items, every one, null, and 3's
+;; link to it still names it.
+(define story-items
+  (let ((n1 (snapped (item-json 1 "note" "t1" "text/plain" 11 (at 1) (at 15)) 3))
+        (n2 (snapped (item-json 2 "project" "t2" "text/plain" 1 (at 8) (at 8)) 1))
+        (n3 (snapped (item-json 3 "note" "t3" "text/plain" 1 (at 11) (at 11)) 1))
+        (n4 (snapped (item-json 4 "task" "t4" "text/plain" 4 (at 16) (at 19)) 4)))
+    (list (feed-item 1 "create" 1 1 (at 1) 'none n1)
+          (feed-item 2 "update" 1 2 (at 2) 'none n1)
+          (feed-item 3 "restore" 1 3 (at 3) 'none n1)
+          (feed-item 4 "archive" 1 4 (at 4) 'none n1)
+          (feed-item 5 "unarchive" 1 5 (at 5) 'none n1)
+          (feed-item 6 "trash" 1 6 (at 6) 'none n1)
+          (feed-item 7 "untrash" 1 7 (at 7) 'none n1)
+          (feed-item 8 "create" 2 1 (at 8) 'none n2)
+          (feed-item 9 "move" 1 8 (at 9) 'none n1)
+          (feed-item 10 "move" 1 9 (at 10) 'none n1)
+          (feed-item 11 "create" 3 1 (at 11) 'none n3)
+          (feed-item 12 "link" 1 9 (at 12) (link-to "related" 3) n1)
+          (feed-item 13 "unlink" 1 9 (at 13) (link-to "related" 3) n1)
+          (feed-item 14 "tags" 1 10 (at 14) 'none n1)
+          (feed-item 15 "tags" 1 11 (at 15) 'none n1)
+          (feed-item 16 "create" 4 1 (at 16) 'none n4)
+          (feed-item 17 "done" 4 2 (at 17) 'none n4)
+          (feed-item 18 "wontdo" 4 3 (at 18) 'none n4)
+          (feed-item 19 "reopen" 4 4 (at 19) 'none n4)
+          (feed-item 20 "create" 5 1 (at 20) 'none 'null)
+          (feed-item 21 "link" 3 1 (at 21) (link-to "mentions" 5) n3)
+          (feed-item 22 "trash" 5 2 (at 22) 'none 'null)
+          (feed-item 23 "purge" 5 3 (at 23) 'none 'null))))
+
+(test-equal "feed: an item of every op, exactly: create, update, restore, the four state changes, a move, a bulk move's child, link, unlink, a tag's rename and removal, done, wontdo, reopen, purge; each the node now with its snapshot last; a purged node's items, its earlier ones too, null; a link to it on another node still names it; cursor at the last item bound to the newest row; latest {seq} alone"
+  (list story-statuses
+        (list 200 (list (cons "items" (list->vector story-items)) (cons "cursor" #t) (cons "latest" '(("seq" . 23)))))
+        (list 200 (list (cons "cursor" #t) (cons "seq" 23))))
+  (attempt
+   (lambda ()
+     (with-rig "feed-story.db"
+       (lambda (g)
+         (let* ((statuses (feed-story! g))
+                (p (feed-get g 1 "limit=100"))
+                (l (latest-get g 1))
+                (want (feed-cursor-of g acct-a 23 23))
+                (mark (lambda (j) (map (lambda (m) (if (equal? (car m) "cursor") (cons "cursor" (equal? (cdr m) want)) m)) j))))
+           (list statuses
+                 (list (answer-status p) (mark (answer-json p)))
+                 (list (answer-status l) (mark (answer-json l))))))))))
+
+(test-equal "feed: link is there on a link and an unlink item alone; on a row from before migration 9, its type and target NULL, it is null"
+  (list '(201 201 201 204)
+        (list 'absent 'absent (link-to "blocks" 2) (link-to "blocks" 2))
+        (list 'absent 'absent 'null 'null))
+  (attempt
+   (lambda ()
+     (with-rig "feed-old-link.db"
+       (lambda (g)
+         (let* ((ss (in-order (lambda (f) (answer-status (f)))
+                              (list (lambda () (create! g 1 1 "note" "t" "b" "text/plain"))
+                                    (lambda () (create! g 1 2 "note" "t" "b" "text/plain"))
+                                    (lambda () (link! g 1 1 "blocks" 2))
+                                    (lambda () (unlink! g 1 1 "blocks" 2)))))
+                (links (lambda () (map (lambda (i) (member-of i "link")) (items (feed-get g 1 "")))))
+                (before (links)))
+           (with-raw g (lambda (db) (execute! db "UPDATE changes SET type = NULL, target = NULL WHERE owner = ?" acct-a)))
+           (list ss before (links))))))))
+
+(test-equal "feed: every change is shown, whatever its node's state now (F7): an archived node's and a trashed node's items, each with its node in that state; snapshot their newest"
+  (list '(201 201 200 200)
+        '((1 "create" 1 "archived" 1) (2 "create" 2 "trashed" 1) (3 "archive" 1 "archived" 1) (4 "trash" 2 "trashed" 1)))
+  (attempt
+   (lambda ()
+     (with-rig "feed-states.db"
+       (lambda (g)
+         (let* ((ss (in-order (lambda (f) (answer-status (f)))
+                              (list (lambda () (create! g 1 1 "note" "t" "b" "text/plain"))
+                                    (lambda () (create! g 1 2 "note" "t" "b" "text/plain"))
+                                    (lambda () (lifecycle! g 1 1 'archive 1))
+                                    (lambda () (lifecycle! g 1 2 'trash 1))))))
+           (list ss
+                 (map (lambda (i) (list (member-of i "seq") (member-of i "op")
+                                        (string->number (substring (member-of i "id") 24 36) 16)
+                                        (member-of (member-of i "node") "state")
+                                        (member-of (member-of i "node") "snapshot")))
+                      (items (feed-get g 1 ""))))))))))
+
+(test-equal "feed: an empty account, no after: no items, the zero cursor, latest seq 0; latest answers the zero cursor and seq 0; each one read job and no write job"
+  (list (list 200 (list (cons "items" '#()) (cons "cursor" cursor-zero) (cons "latest" '(("seq" . 0)))) '(1 0))
+        (list 200 (list (cons "cursor" cursor-zero) (cons "seq" 0)) '(2 0)))
+  (attempt
+   (lambda ()
+     (with-rig "feed-empty.db"
+       (lambda (g)
+         (let* ((p (feed-get g 1 ""))
+                (pj (jobs-of g))
+                (l (latest-get g 1)))
+           (list (list (answer-status p) (answer-json p) pj)
+                 (list (answer-status l) (answer-json l) (jobs-of g)))))))))
+
+(test-equal "jobs: a page with items, an empty page, latest and a 410 each run exactly one read job and no write job"
+  '((200 (1 0)) (200 (1 0)) (200 (1 0)) (410 (1 0)))
+  (attempt
+   (lambda ()
+     (in-order (lambda (which)
+            (with-rig "feed-jobs.db"
+              (lambda (g)
+                (seed-many! g acct-a 1 3 (lambda (n) '()))
+                (let* ((a (case which
+                            ((page) (feed-get g 1 "limit=2"))
+                            ((empty) (feed-get g 1 (string-append "after=" (feed-cursor-of g acct-a 3 3))))
+                            ((latest) (latest-get g 1))
+                            (else (feed-get g 1 (string-append "after=" (make-cursor 0 4 0)))))))
+                  (list (answer-status a) (jobs-of g))))))
+          '(page empty latest expired)))))
+
+(test-equal "paging: limit 1 walks every row, a page each, each cursor its item's seq bound to the newest; the empty page after the last gives its after back"
+  (list '((1) (2) (3) (4) ()) #t #t)
+  (attempt
+   (lambda ()
+     (with-rig "feed-limit-1.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 4 (lambda (n) '()))
+         (let loop ((after #f) (pages '()) (cursors '()) (k 0))
+           (let* ((a (feed-get g 1 (string-append "limit=1" (if after (string-append "&after=" after) ""))))
+                  (seqs (map (lambda (i) (member-of i "seq")) (items a)))
+                  (c (member-of (answer-json a) "cursor")))
+             (if (or (null? seqs) (> k 6))
+                 (list (reverse (cons seqs pages))
+                       (equal? (reverse cursors) (in-order (lambda (s) (feed-cursor-of g acct-a s 4)) '(1 2 3 4)))
+                       (equal? c after))
+                 (loop c (cons seqs pages) (cons c cursors) (+ k 1))))))))))
+
+;; No false 410 (the build review's M5b): a cursor bound to any older row,
+;; with newer rows present, is a page, from its resume seq.
+(test-equal "410 never for a cursor behind the newest: bound to each of rows 1 to 11 of 12, resuming there or at row 1, the page starts after its resume"
+  (list (map (lambda (k) (list 200 (+ k 1))) '(1 2 3 4 5 6 7 8 9 10 11))
+        (map (lambda (k) (list 200 2)) '(1 2 3 4 5 6 7 8 9 10 11)))
+  (attempt
+   (lambda ()
+     (with-rig "feed-behind.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 12 (lambda (n) '()))
+         (let ((first-of (lambda (resume newest)
+                           (let* ((a (feed-get g 1 (string-append "limit=1&after=" (feed-cursor-of g acct-a resume newest))))
+                                  (is (if (= (answer-status a) 200) (items a) '())))
+                             (list (answer-status a) (and (pair? is) (member-of (car is) "seq")))))))
+           (list (in-order (lambda (k) (first-of k k)) '(1 2 3 4 5 6 7 8 9 10 11))
+                 (in-order (lambda (k) (first-of 1 k)) '(1 2 3 4 5 6 7 8 9 10 11)))))))))
+
+(test-equal "paging: exactly limit rows, then an empty page whose cursor is the after sent, byte for byte, and whose latest is the newest seq; after at latest's cursor is an empty page too"
+  (list '(1 2 3) #t (list '() #t 3) (list '() #t 3))
+  (attempt
+   (lambda ()
+     (with-rig "feed-exact.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 3 (lambda (n) '()))
+         (let* ((a (feed-get g 1 "limit=3"))
+                (c (member-of (answer-json a) "cursor"))
+                (b (feed-get g 1 (string-append "limit=3&after=" c)))
+                (l (member-of (answer-json (latest-get g 1)) "cursor"))
+                (d (feed-get g 1 (string-append "after=" l))))
+           (list (map (lambda (i) (member-of i "seq")) (items a))
+                 (equal? c (feed-cursor-of g acct-a 3 3))
+                 (list (items b) (and (string? c) (string=? c (member-of (answer-json b) "cursor")) (contains? (answer-body b) c))
+                       (member-of (member-of (answer-json b) "latest") "seq"))
+                 (list (items d) (equal? (member-of (answer-json d) "cursor") l)
+                       (member-of (member-of (answer-json d) "latest") "seq")))))))))
+
+(test-equal "paging: limit is the list's: none is 50, 101 counts as 100, so does 1000; a page's cursor is its last item's"
+  (list '(50 50) '(100 100) '(100 100) 105)
+  (attempt
+   (lambda ()
+     (with-rig "feed-limit.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 105 (lambda (n) '()))
+         (let ((shape (lambda (a) (let ((is (items a)))
+                                    (list (length is)
+                                          (and (pair? is)
+                                               (equal? (member-of (answer-json a) "cursor")
+                                                       (feed-cursor-of g acct-a (member-of (car (reverse is)) "seq") 105))
+                                               (member-of (car (reverse is)) "seq")))))))
+           (list (shape (feed-get g 1 ""))
+                 (shape (feed-get g 1 "limit=101"))
+                 (shape (feed-get g 1 "limit=1000"))
+                 (member-of (member-of (answer-json (feed-get g 1 "limit=1")) "latest") "seq"))))))))
+
+;; feed-good : String     a well-formed cursor: resume 1, newest 1, a digest with letters
+(define feed-good "00000000000000010000000000000001abcdef0123456789")
+
+;; feed-refused : (Listof String)
+;; Queries refused before any job: limit as the list refuses it (0, junk,
+;; empty, negative, twice), after twice, and every malformed cursor: 47 and
+;; 49 characters, capitals, a -, a + (sent as %2B, and as a + that arrives
+;; as a space), #x and #e, a / and an @ (sent raw and encoded), a part of
+;; 2^63 (resume and newest, newest alone), resume above newest, empty, bare.
+(define feed-refused
+  (list "limit=0" "limit=x" "limit=" "limit=-1" "limit=5&limit=5"
+        (string-append "after=" cursor-zero "&after=" cursor-zero)
+        (string-append "after=" (substring feed-good 0 47))
+        (string-append "after=" feed-good "0")
+        (string-append "after=" (string-upcase feed-good))
+        (string-append "after=-" (substring feed-good 1 48))
+        (string-append "after=%2B" (substring feed-good 1 48))
+        (string-append "after=+" (substring feed-good 1 48))
+        (string-append "after=%23x" (substring feed-good 2 48))
+        (string-append "after=%23e" (substring feed-good 2 48))
+        (string-append "after=" (substring feed-good 0 20) "/" (substring feed-good 21 48))
+        (string-append "after=" (substring feed-good 0 20) "%2F" (substring feed-good 21 48))
+        (string-append "after=" (substring feed-good 0 20) "%40" (substring feed-good 21 48))
+        (string-append "after=" (substring feed-good 0 20) "@" (substring feed-good 21 48))
+        "after=800000000000000080000000000000000000000000000000"
+        "after=000000000000000080000000000000000000000000000000"
+        "after=000000000000000200000000000000010000000000000000"
+        "after=" "after"))
+
+(for-each
+ (lambda (query)
+   (test-equal (string-append "feed: ?" (if (> (string-length query) 70) (string-append (substring query 0 70) "...") query)
+                              " is a 400 invalid_request, no job")
+     '(400 "invalid_request" (0 0))
+     (attempt
+      (lambda ()
+        (with-rig "feed-bad.db"
+          (lambda (g)
+            (let ((a (feed-get g 1 query)))
+              (append (status+code a) (list (jobs-of g))))))))))
+ feed-refused)
+
+(test-equal "feed: a cursor's parts at their edges are taken: a digest of 16 f's (a 410 on an empty account, never a 400), resume and newest 2^63 - 1 (a 410), and the zero cursor"
+  '((410 "cursor_expired") (410 "cursor_expired") (200 absent))
+  (attempt
+   (lambda ()
+     (with-rig "feed-edges.db"
+       (lambda (g)
+         (in-order (lambda (c) (let ((a (feed-get g 1 (string-append "after=" c))))
+                                 (list (answer-status a) (member-of (answer-json a) "code"))))
+                   (list (string-append (make-string 32 #\0) "ffffffffffffffff")
+                         "7fffffffffffffff7fffffffffffffff0000000000000000"
+                         cursor-zero)))))))
+
+(test-equal "order: the feed's 400 comes after the key's shape and before the job: no key 401, no job; an unknown key with a bad cursor 400, no job; an unknown key with a good one 401 in one job; latest with an unknown key 401 in one job"
+  '((401 "unauthorized" 0) (400 "invalid_request" 0) (401 "unauthorized" 1) (401 "unauthorized" 2))
+  (attempt
+   (lambda ()
+     (with-rig "feed-order.db"
+       (lambda (g)
+         (let* ((step (lambda (a) (append (status+code a) (list ((rig-jobs g))))))
+                (a (step ((rig-call g) 'GET "/v1/changes?after=x" '())))
+                (b (step (feed-get g 9 "after=x")))
+                (c (step (feed-get g 9 "")))
+                (d (step (latest-get g 9))))
+           (list a b c d)))))))
+
+;; expired : Answer -> (List Natural Any Any)     status, code, content type
+(define (expired a) (list (answer-status a) (member-of (answer-json a) "code") (answer-header a "content-type")))
+
+(define gone (list 410 "cursor_expired" "application/problem+json"))
+
+(test-equal "410: a cursor ahead of the newest; one whose newest row has another digest; a page's and latest's cursor once their row is changed by SQL; each cursor_expired, application/problem+json; before the change both were pages"
+  (list gone gone (list 200 200) (list gone gone))
+  (attempt
+   (lambda ()
+     (with-rig "feed-410.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 3 (lambda (n) '()))
+         (let* ((ahead (feed-get g 1 (string-append "after=" (make-cursor 3 4 (digest-at g acct-a 3)))))
+                (other (feed-get g 1 (string-append "after=" (make-cursor 3 3 (bitwise-xor 1 (digest-at g acct-a 3))))))
+                (page-c (member-of (answer-json (feed-get g 1 "limit=1")) "cursor"))
+                (latest-c (member-of (answer-json (latest-get g 1)) "cursor"))
+                (before (list (answer-status (feed-get g 1 (string-append "after=" page-c)))
+                              (answer-status (feed-get g 1 (string-append "after=" latest-c))))))
+           (with-raw g (lambda (db) (execute! db "UPDATE changes SET created = created + 1 WHERE owner = ? AND seq = 3" acct-a)))
+           (list (expired ahead) (expired other) before
+                 (list (expired (feed-get g 1 (string-append "after=" page-c)))
+                       (expired (feed-get g 1 (string-append "after=" latest-c)))))))))))
+
+(test-equal "410: a cursor that is not the zero one on an empty account, a seq ahead or a digest with seq 0; never the zero cursor, on an empty account or not"
+  (list gone gone (list 200 0) (list 200 2))
+  (attempt
+   (lambda ()
+     (with-rig "feed-410-empty.db"
+       (lambda (g)
+         (let* ((a (expired (feed-get g 1 (string-append "after=" (make-cursor 0 1 0)))))
+                (b (expired (feed-get g 1 (string-append "after=" (make-cursor 0 0 5)))))
+                (c (let ((x (feed-get g 1 (string-append "after=" cursor-zero)))) (list (answer-status x) (length (items x))))))
+           (seed-many! g acct-a 1 2 (lambda (n) '()))
+           (list a b c
+                 (let ((x (feed-get g 1 (string-append "after=" cursor-zero)))) (list (answer-status x) (length (items x)))))))))))
+
+(test-equal "accounts: B's feed and latest show none of A's changes, A's none of B's; A's cursor sent by B is judged by B's rows: 410 where B's row at its newest is another, and a cursor bound to B's own row pages B's items"
+  (list (list '() cursor-zero 0) (list cursor-zero 0)
+        (list '(1 2 3) 3)
+        (list '(21 22 23 24 25) 5)
+        gone
+        (list '(2 3 4 5) '(22 23 24 25)))
+  (attempt
+   (lambda ()
+     (with-rig "feed-accounts.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 3 (lambda (n) '()))
+         (let* ((ns (lambda (a) (map (lambda (i) (string->number (substring (member-of i "id") 24 36) 16)) (items a))))
+                (bp (feed-get g 3 ""))
+                (bl (latest-get g 3))
+                (b-empty (list (items bp) (member-of (answer-json bp) "cursor")
+                               (member-of (member-of (answer-json bp) "latest") "seq")))
+                (b-latest (list (member-of (answer-json bl) "cursor") (member-of (answer-json bl) "seq"))))
+           (seed-many! g acct-b 21 5 (lambda (n) '()))
+           (let* ((ap (feed-get g 1 ""))
+                  (bp2 (feed-get g 3 ""))
+                  (a-cursor (member-of (answer-json (latest-get g 1)) "cursor"))
+                  (cross (feed-get g 3 (string-append "after=" a-cursor)))
+                  (bound (feed-get g 3 (string-append "after=" (make-cursor 1 3 (digest-at g acct-b 3))))))
+             (list b-empty b-latest
+                   (list (ns ap) (member-of (member-of (answer-json ap) "latest") "seq"))
+                   (list (ns bp2) (member-of (member-of (answer-json bp2) "latest") "seq"))
+                   (expired cross)
+                   (list (map (lambda (i) (member-of i "seq")) (items bound)) (ns bound))))))))))
+
+(test-equal "feed: POST, PUT and DELETE on /v1/changes and /v1/changes/latest are 405, allow GET, HEAD; no job"
+  '((405 "GET, HEAD") (405 "GET, HEAD") (405 "GET, HEAD") (405 "GET, HEAD") 0)
+  (attempt
+   (lambda ()
+     (with-rig "feed-405.db"
+       (lambda (g)
+         (let* ((as (in-order (lambda (p) (let ((a ((rig-call g) (car p) (cdr p) (list (key-h 1)))))
+                                            (list (answer-status a) (answer-header a "allow"))))
+                              (list (cons 'POST "/v1/changes") (cons 'DELETE "/v1/changes")
+                                    (cons 'POST "/v1/changes/latest") (cons 'PUT "/v1/changes/latest"))))
+                (jobs ((rig-jobs g))))
+           (append as (list jobs))))))))
+
+(test-equal "log: a feed's line names the path /v1/changes alone and holds no query string and no cursor; latest's names /v1/changes/latest; each names the account"
+  (list '(200 200) 2 #f #f 1 1 2)
+  (attempt
+   (lambda ()
+     (with-rig "feed-log.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 2 (lambda (n) '()))
+         (let* ((c (feed-cursor-of g acct-a 1 2))
+                (as (in-order (lambda (f) (answer-status (f)))
+                              (list (lambda () (feed-get g 1 (string-append "limit=1&after=" c)))
+                                    (lambda () (latest-get g 1)))))
+                (lines ((rig-lines g)))
+                (text (apply string-append lines)))
+           (list as (length lines) (contains? text "?") (contains? text (substring c 16 48))
+                 (length (filter (lambda (l) (contains? l "path=/v1/changes ")) lines))
+                 (length (filter (lambda (l) (contains? l "path=/v1/changes/latest ")) lines))
+                 (length (filter (lambda (l) (contains? l (string-append "account=" (id->string acct-a))))
+                                 lines)))))))))
 
 (test-end "node-routes")
 

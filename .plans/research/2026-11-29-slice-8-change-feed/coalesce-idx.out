@@ -1,0 +1,39 @@
+CREATE INDEX changes_node (owner, node, seq): 0.02 ms
+index bytes (#(61999 253947904))
+plan (SEARCH c USING PRIMARY KEY (owner=? AND seq>?) CORRELATED SCALAR SUBQUERY 1 SEARCH d USING COVERING INDEX changes_node (owner=? AND node=? AND seq>?))
+B 10k: 10000 rows; nodes with a row: 1001
+  coalesced 100 after start (0)      rows 100  first 4.05      median 3.78      max 4.56     
+    rows read to fill it: 7998
+  coalesced 100 after middle (5000)  rows 100  first 1.67      median 1.64      max 1.7      
+    rows read to fill it: 2998
+  coalesced 100 after end (9900)     rows 98   first 0.34      median 0.34      max 0.35     
+    rows read to fill it: 100
+C 1M: 998755 rows; nodes with a row: 99862
+  coalesced 100 after start (0)      rows 100  first 483.57    median 481.0     max 493.24   
+    rows read to fill it: 436314
+  coalesced 100 after middle (499377) rows 100  first 21.54     median 21.5      max 21.64    
+    rows read to fill it: 17647
+  coalesced 100 after end (998655)   rows 99   first 0.57      median 0.35      max 0.57     
+    rows read to fill it: 100
+A 5M: 5000000 rows; nodes with a row: 200001
+  coalesced 100 after start (0)      rows 100  first 6133.26   median 6322.68   max 6341.96  
+    rows read to fill it: 3441818
+  coalesced 100 after middle (2500000) rows 100  first 1788.94   median 1792.78   max 1822.45  
+    rows read to fill it: 941818
+  coalesced 100 after end (4999900)  rows 100  first 0.66      median 0.4       max 0.84     
+    rows read to fill it: 100
+nodes.last_seq added, filled and indexed: 931.46 ms
+index bytes (#(2143 8777728))
+plan (SEARCH nodes USING INDEX nodes_last_seq (owner=? AND last_seq>?))
+B 10k
+  by last_seq 100 after start        rows 100  first 0.41      median 0.35      max 1.16     
+  by last_seq 100 after middle       rows 100  first 0.36      median 0.33      max 0.36     
+  by last_seq 100 after end          rows 98   first 0.37      median 0.3       max 0.37     
+C 1M
+  by last_seq 100 after start        rows 100  first 0.45      median 0.32      max 0.45     
+  by last_seq 100 after middle       rows 100  first 0.44      median 0.32      max 0.44     
+  by last_seq 100 after end          rows 99   first 0.46      median 0.31      max 0.46     
+A 5M
+  by last_seq 100 after start        rows 100  first 0.5       median 0.31      max 0.5      
+  by last_seq 100 after middle       rows 100  first 0.32      median 0.31      max 0.33     
+  by last_seq 100 after end          rows 100  first 0.88      median 0.31      max 0.88     

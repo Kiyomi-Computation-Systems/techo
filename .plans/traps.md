@@ -646,6 +646,19 @@ it.
 - **Rule:** real threads move between two timers of one instant. A test that
   needs one to come first gives it the earlier time.
 
+## `min` and `max` in one statement scan the whole range
+
+- **Seen:** slice 8's spike. `SELECT min(seq), max(seq) FROM changes WHERE
+  owner = ?` took 292 ms on an account of 5 million rows (286 ms on 3.45.1):
+  it reads every row of the owner. Each alone takes 0.01 ms, and so do the
+  two as scalar subqueries. The plan's text is the same as `max` alone,
+  `SEARCH changes USING PRIMARY KEY (owner=?)`, so a test of the plan cannot
+  catch it.
+- **See it again:** `research/2026-11-29-slice-8-change-feed/minmax.sps` on a
+  file made by `build-feed.sps` there.
+- **Rule:** one aggregate a statement when it is meant to be a seek. A test
+  holds that no statement on `changes` names both.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

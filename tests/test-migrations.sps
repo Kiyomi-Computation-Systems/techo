@@ -862,10 +862,10 @@
 (test-equal "shipped list: the list equals its recorded copy"
   (read-datum "tests/shipped-migrations.scm")
   migrations)
-(test-equal "shipped list: the copy is one datum, a list of eight migrations, versions 1 to 8"
-  '(1 2 3 4 5 6 7 8)
+(test-equal "shipped list: the copy is one datum, a list of nine migrations, versions 1 to 9"
+  '(1 2 3 4 5 6 7 8 9)
   (let ((r (read-datum "tests/shipped-migrations.scm")))
-    (if (and (list? r) (= (length r) 8)) (map car r) r)))
+    (if (and (list? r) (= (length r) 9)) (map car r) r)))
 (test-equal "shipped list: migration 1 is the one that sets the id"
   '(1 "techo's database" ("PRAGMA application_id = 1952801640"))
   (car migrations))
@@ -933,6 +933,14 @@
               "CREATE VIRTUAL TABLE nodes_fts USING fts5(owner, title, body, tags, props, content='nodes_text', content_rowid='num', tokenize='unicode61')"
               "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"))
   (let ((m (if (> (length migrations) 7) (list-ref migrations 7) '(8 "none" ())))) (list (cadr m) (caddr m))))
+;; Slice 8's two statements, frozen by its plan's review (E4): a link's or
+;; an unlink's other end, a 16-byte id or NULL, then the link's type. Both
+;; are NULL on every other row, and on a link row written before them.
+(test-equal "shipped list: migration 9 is two statements, named for a link's change: the target column with its CHECK, then the type column"
+  (list "a link's change names its other end"
+        (list "ALTER TABLE changes ADD COLUMN target BLOB CHECK (target IS NULL OR length(target) = 16)"
+              "ALTER TABLE changes ADD COLUMN type TEXT"))
+  (let ((m (if (> (length migrations) 8) (list-ref migrations 8) '(9 "none" ())))) (list (cadr m) (caddr m))))
 ;; holds? : String String -> Boolean     NEEDLE is somewhere in HAY
 (define (holds? hay needle)
   (let ((n (string-length needle)) (h (string-length hay)))

@@ -1,0 +1,15 @@
+file build/spike-8/data/feed.db: page_size 4096 page_count 326435 freelist 0
+change rows 6008755
+  changes                pages 88818    bytes 363798528   payload 327830007   unused 16876444   per row 60.5
+  nodes                  pages 9162     bytes 37527552    payload 31862227    unused 3718748    per row 6.2
+  nodes_fts_config       pages 1        bytes 4096        payload 11          unused 4074       per row 0.0
+  nodes_fts_data         pages 69556    bytes 284901376   payload 280480209   unused 2324409    per row 47.4
+  nodes_fts_docsize      pages 738      bytes 3022848     payload 1807006     unused 13874      per row 0.5
+  nodes_fts_idx          pages 154      bytes 630784      payload 450489      unused 63767      per row 0.1
+  nodes_owner            pages 3537     bytes 14487552    payload 11706183    unused 1835923    per row 2.4
+  nodes_parent           pages 3584     bytes 14680064    payload 12007825    unused 1726229    per row 2.4
+  revisions              pages 99744    bytes 408551424   payload 314246146   unused 91228553   per row 68.0
+leaf pages of changes: (#(87364 5921392 186.78801336935123))
+interior pages of changes: (#(1454 87363))
+average payload of a row: (#(61.62755512581225))
+ops: (#(update 2943639) #(tags 588093) #(link 471158) #(move 470527) #(create 300864) #(unlink 235091) #(restore 235085) #(archive 176571) #(unarchive 176087) #(untrash 117564) #(trash 117319) #(done 59268) #(wontdo 58882) #(reopen 58607))

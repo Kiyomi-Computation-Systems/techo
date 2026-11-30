@@ -190,3 +190,17 @@ Plan: [slice 7c](../2026-11-28-slice-7c-interrupt.md)
   opening.
 - An excerpt changes for every result whose body holds a match. Nothing else
   in the answer does.
+
+## Amendment, 2026-11-29: the change feed
+
+Status: accepted (owner, 2026-11-29, as slice 8's F1, F2, F5, F6 and E3)
+Plan: [slice 8](../2026-11-29-slice-8-change-feed.md)
+
+1. **`GET /v1/changes` pages the account's changes** by `after` and `limit`,
+   and `GET /v1/changes/latest` answers the newest cursor and its `seq`.
+2. **The feed's page names where to resume as `cursor`, never `null`,** not
+   as `next`: an empty page gives `after` back. A loop that pages until
+   `null` would not end. `after` is a cursor, not an id.
+3. **A page carries `latest`, the newest `seq` alone.** A cursor there would
+   invite a client to resume from it and skip rows.
+4. **An expired cursor is `410`, code `cursor_expired`.** The client rebuilds.
