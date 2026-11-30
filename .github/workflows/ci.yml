@@ -124,6 +124,13 @@ jobs:
       - name: Check that failing tests fail
         run: make check-test-fails
 
+      # Techo as one compiled file, which is what the Docker image holds. The
+      # image itself is built on the owner's machine, by Guix, never here:
+      # this holds the compile script and the fold, with this job's own
+      # libraries.
+      - name: Check the compiled program
+        run: make check-program
+
       # After the tests, not straight after the fetch: there it could not
       # fail, and here it catches a build or a test that wrote into a
       # fetched tree.

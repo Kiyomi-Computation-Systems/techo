@@ -11,7 +11,8 @@
   (define commands
     '(("serve" . serve)
       ("migrate" . migrate)
-      ("version" . version)))
+      ("version" . version)
+      ("health" . health)))
 
   ;; usage-text : String
   ;; The commands, one per line.
@@ -23,6 +24,7 @@
      "  serve     run the server\n"
      "  migrate   create or update the database; stop the server first\n"
      "  version   print the version\n"
+     "  health    ask the running server's /health; ok and exit 0 on a 200\n"
      "  user add --username NAME --email EMAIL   make an account\n"
      "  user password --email EMAIL   set an account's password, revoke its keys\n"
      "  search rebuild   build the search index again from the nodes\n"
@@ -137,7 +139,8 @@
   ;; command-lock : Command -> (U 'shared 'none)
   ;; The lock COMMAND takes in techo.sps: shared for serve, migrate,
   ;; search rebuild, user add, user password and backup; none for restore
-  ;; (its table takes its own), version and a usage (help).
+  ;; (its table takes its own), version, health (a client of the server's
+  ;; /health: it opens no database) and a usage (help).
   (define (command-lock command)
     (cond ((memq command '(serve migrate search-rebuild)) 'shared)
           ((and (pair? command) (memq (car command) '(user-add user-password backup))) 'shared)
@@ -184,7 +187,7 @@
 
   ;; parse-command : (Listof String) -> Command
   ;; ARGS are the arguments after the program's name.
-  ;; Command is (U 'serve 'migrate 'version 'search-rebuild
+  ;; Command is (U 'serve 'migrate 'version 'health 'search-rebuild
   ;;                (List 'user-add String String) (List 'user-password String)
   ;;                (List 'backup String Boolean) (List 'restore String)
   ;;                (List 'usage String))
@@ -192,7 +195,7 @@
   ;; values are passed through unjudged. There is no password option. The
   ;; word after `search` takes nothing after it. `backup` takes a PATH and
   ;; --scrub, `restore` a FILE: each passed through unjudged but for being
-  ;; empty.
+  ;; empty. `serve`, `migrate`, `version` and `health` take nothing after.
   (define (parse-command args)
     (cond
       ((null? args) (list 'usage "no command given"))

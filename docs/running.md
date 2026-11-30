@@ -294,8 +294,12 @@ the same time.
 - Up to 8 hashes wait in a queue: 8 good logins, or 4 wrong ones, since a wrong one
   hashes twice. When it is full the next login gets a `503` with `Retry-After`.
 - If the machine is short of memory, a login may answer `503`. Under a container
-  limit the kernel may kill the process instead. Give the container at least 64 MiB
-  more than Techo uses when idle.
+  limit the kernel may kill the process instead, with no line in the log.
+- **Give a container 256 MiB.** The server uses about 50 MiB idle and about
+  125 MiB while it checks a login. Every `techo` command run in the same
+  container counts against the same limit: 50 MiB each, and 110 MiB for
+  `user add` or `user password`. At 192 MiB a `user add` during a login got
+  the server killed.
 
 ## Disk
 
@@ -335,6 +339,23 @@ curl http://127.0.0.1:8080/health
 {"status":"ok"}
 ```
 
+Or, where there is no `curl`, as in the Docker image:
+
+```sh
+techo health
+```
+
+- It asks the server at `CHEZ_HTTP_HOST` and `CHEZ_HTTP_PORT`, the server's
+  own settings. A server on `0.0.0.0` is asked at `127.0.0.1`.
+- It prints `ok` and exits 0 when the server answers.
+- It prints one line and exits 1 when it does not: nothing listens, no
+  answer in 3 seconds, or an answer that is not a 200.
+- It exits 2 on a `CHEZ_HTTP_HOST` or `CHEZ_HTTP_PORT` the server would
+  refuse, and on `CHEZ_HTTP_PORT=0`: it cannot know which port the server got.
+- It needs no `TECHO_DB_PATH`.
+
+Both say only that the server answers. Neither looks at the database.
+
 ## In the Guix container
 
 The container has its own environment and its own network. Set the variables
@@ -345,6 +366,123 @@ scripts/guix-env sh -c 'TECHO_DB_PATH=/var/lib/techo/techo.db make run ARGS=serv
 ```
 
 `curl` on the host cannot reach a server in the container.
+
+## Run it in Docker
+
+The image holds Techo and nothing to manage it with: no shell at `/bin/sh`,
+no `curl`. It runs as user 10001, keeps the database in `/data`, and
+listens on port 8080. It is for amd64.
+
+**Build it** (on a machine with Guix and Docker; there is no published
+image yet):
+
+```sh
+make image
+```
+
+**First run:**
+
+```sh
+docker volume create techo-data
+docker run --rm -v techo-data:/data techo:0.0.0 migrate
+printf 'a long password\n' | docker run --rm -i -v techo-data:/data techo:0.0.0 \
+  user add --username ada --email ada@example.com
+```
+
+**Start it:**
+
+```sh
+docker run -d --name techo \
+  -v techo-data:/data -v techo-backups:/backups \
+  -p 127.0.0.1:8080:8080 \
+  --memory 256m --memory-swap 256m \
+  --stop-timeout 30 --restart unless-stopped \
+  --log-opt max-size=10m --log-opt max-file=3 \
+  techo:0.0.0
+```
+
+Or with Compose:
+
+```yaml
+services:
+  techo:
+    image: techo:0.0.0
+    restart: unless-stopped
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: [data:/data, backups:/backups]
+    mem_limit: 256m
+    memswap_limit: 256m
+    stop_grace_period: 30s
+volumes:
+  data:
+    name: techo-data
+  backups:
+    name: techo-backups
+```
+
+**Admin commands** run in the server's container:
+
+```sh
+docker exec techo techo health
+printf 'another long password\n' | docker exec -i techo techo user add --username bob --email bob@example.com
+docker exec techo techo backup /backups/techo-2026-11-30.db
+```
+
+- **Pipe the password in,** with `-i` and without `-t`. The image has no
+  way to hide what you type, so at a terminal `user add` refuses.
+
+**Restore** with the server stopped, in a container of its own:
+
+```sh
+docker stop techo
+docker run --rm -v techo-data:/data -v techo-backups:/backups techo:0.0.0 \
+  restore /backups/techo-2026-11-30.db
+docker start techo
+```
+
+- [The deal](#restore) holds here too. Restore refuses while a server runs
+  on the volume, from any container.
+- **Restore cannot see a program outside its own container.** Before a
+  restore, stop everything else that has the volume: another container, a
+  `sqlite3` on the host.
+
+**Upgrade** to an image `NEW`:
+
+```sh
+docker exec techo techo backup /backups/before-upgrade.db
+docker stop techo && docker rm techo
+docker run --rm -v techo-data:/data NEW migrate
+```
+
+Then start it as above, with `NEW`. An older image refuses a database a
+newer one migrated.
+
+What to know:
+
+- **One server a volume.** Nothing stops a second one. One-off commands
+  beside the server are fine, but stop it for `migrate` and `restore`.
+- **Mount a directory at `/data`, never the database file alone.** The
+  database has files beside it, and the lock is the directory's.
+- **A fresh named volume at `/data` or `/backups` belongs to user 10001.**
+  A directory you bind from the host does not: give it to 10001, or run
+  with `--user` as its owner.
+- **Memory:** 256 MiB, [as above](#memory).
+- **Stopping:** `docker stop` is a clean stop. Give it 30 seconds, as the
+  lines above do: Docker's own 10 can cut a request in hand. `--init` is
+  not needed.
+- **Health:** the image runs `techo health` every 30 seconds, and
+  `docker ps` shows the result. It says the server answers,
+  [no more](#check-it). Each check writes one line in the request log.
+- **Addresses:** a client keeps its address through a published port. One
+  that comes through the host's own loopback, as from a proxy on the host,
+  shows as Docker's gateway: [set `TECHO_BEHIND_PROXY`](#behind-a-proxy),
+  and publish on `127.0.0.1` as above so nobody reaches Techo past the
+  proxy. A port published on every address is open past most host
+  firewalls.
+- **A read-only root works:** `--read-only --tmpfs /tmp`. Techo writes to
+  the volumes, and SQLite may put a large sort in `/tmp`.
+- **Not tested:** Docker Desktop, rootless Docker, Podman, Kubernetes, a
+  volume on a network disk.
 
 ## Stop it
 
@@ -488,7 +626,8 @@ the old database is at /var/lib/techo/techo.db.before-restore-20261130T101346.12
   damage it.
 - **Restore looks for such programs, as a seatbelt.** It refuses and
   names each by its process id. It is not a promise. It cannot see:
-  - another user's programs, unless it runs as root;
+  - another user's programs, unless it runs as root (and in a container
+    root needs more: `--cap-add SYS_PTRACE`);
   - a program outside its container: on the host, or in another one;
   - a program that opens the file in the instant after it looked.
 - **The restored file keeps the old file's permissions.** Run as root, it
@@ -621,5 +760,6 @@ wrong setting: the server's own error is printed, and the status is 1.
 | `techo search rebuild` | Builds the search index again. See [the search index](#the-search-index). |
 | `techo backup PATH [--scrub]` | Copies the database to `PATH`. The server may run. See [back up and restore](#back-up-and-restore). |
 | `techo restore FILE` | Puts the backup `FILE` in place. Stop the server first. |
+| `techo health` | Asks the running server's `/health`. See [check it](#check-it). |
 | `techo version` | Prints the version. |
 | `techo help` | Lists the commands. |

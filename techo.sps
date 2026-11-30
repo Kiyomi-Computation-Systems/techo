@@ -8,14 +8,16 @@
 ;;; Exit status: 0 when a command ends well, 2 for a command line or an
 ;;; environment that is refused, 1 for a database that a command refuses or
 ;;; cannot use (ADR-0012), and for a `user`, `search`, `backup` or
-;;; `restore` command that is refused or fails. Refusals go to standard
-;;; error, and nothing listens before the environment and the database are
-;;; accepted.
+;;; `restore` command that is refused or fails, and for `health` when the
+;;; server does not answer 200. Refusals go to standard error, and nothing
+;;; listens before the environment and the database are accepted.
 ;;; The run lock (slice 9a's fix round, V2): every command that opens the
 ;;; database takes its directory's lock shared, by locked-config!, before
 ;;; it opens the file, and holds it to its end; `techo restore` takes it
-;;; exclusive inside its own table; version and help take none. A command
-;;; that finds a restore at work ends 1 with one line.
+;;; exclusive inside its own table; version, health and help take none.
+;;; `health` (slice 9b) is a client of the running server's /health: it
+;;; reads no TECHO_DB_PATH and opens no database. A command that finds a
+;;; restore at work ends 1 with one line.
 ;;; Without libsodium every command, `help` and `version` too, ends before
 ;;; its first line with chez-sodium's own message and status 255: this
 ;;; program imports its verbs (slice 3's plan, "Smaller choices").
@@ -34,6 +36,7 @@
         (only (techo search-rebuild) search-rebuild-command!)
         (only (techo backup) backup-command!)
         (only (techo restore) restore-command!)
+        (only (techo health) health-command!)
         (only (techo files) process-id sync-directory! link-target symbolic-link? lock-directory!
               directory-lock?)
         (only (techo wiring) id-source sodium-hasher program-login-kit program-app
@@ -180,6 +183,7 @@
   (cond ((eq? command 'serve) (serve!))
         ((eq? command 'migrate) (migrate-command!))
         ((eq? command 'version) (say (current-output-port) "techo " techo-version))
+        ((eq? command 'health) (exit (health-command! getenv)))
         ((eq? command 'search-rebuild)
          (exit (search-rebuild-command! (config-db-path (locked-config! command)) migrations)))
         ((eq? (car command) 'user-add)

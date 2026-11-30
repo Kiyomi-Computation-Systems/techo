@@ -60,3 +60,15 @@ Plan: [slice 6](../2026-11-27-slice-6-kinds-and-props.md)
 - **Why:** stored props are read back and written in one canonical form, and
   circuit's JSON reads a request and writes an answer only. A Contact's link
   must be a URI as RFC 3986 has it, and `uri-string?` judges that.
+
+## Amendment, 2026-11-30: chez-libuv is the server's own
+
+Status: accepted (owner, 2026-11-30, as slice 9b's I5)
+Plan: [slice 9b](../2026-11-30-slice-9b-image.md)
+
+- **`src/` may import `(libuv)`,** chez-libuv. It comes from the Akku index
+  and is in `Akku.lock` already, as chez-http-server's own. No pin moves.
+- **Why:** `techo health` is a client of the server's `/health`, so the
+  image needs no `curl`. chez-libuv has the TCP client and the timer, and
+  every command loads it today.
+- **Only `(techo health)` imports it.**

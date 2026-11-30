@@ -279,11 +279,12 @@
 
   ;; password-from-stdin : -> (U String 'empty 'mismatch 'no-echo)
   ;; Prompts on standard error; `stty` switches the terminal's echo, and
-  ;; its exit status says whether that worked.
+  ;; its exit status says whether that worked. Its own words are dropped:
+  ;; where there is no stty, as in the image, the one line is Techo's.
   (define (password-from-stdin)
     (read-password (current-input-port) (current-error-port)
                    (zero? (system "test -t 0"))
-                   (lambda (on?) (zero? (system (if on? "stty echo" "stty -echo"))))))
+                   (lambda (on?) (zero? (system (if on? "stty echo 2>/dev/null" "stty -echo 2>/dev/null"))))))
 
   ;; print-lines! : (Listof String) (Listof String) -> Void
   ;; Each line is one write; standard error's start with "techo: ".

@@ -176,7 +176,7 @@ TIMEOUT ?= $(or $(shell command -v timeout 2>/dev/null),$(shell command -v gtime
 
 # One physical line: check-help reads it with awk, and fails if it ends in
 # a backslash.
-.PHONY: help submodules check-help check-makefile check-guix check-guix-inside akku-deps lock check-akku-lock fetch check-pins check-chez deps dev libdirs test check-suites check-test-fails check-ci run machines clean
+.PHONY: help submodules check-help check-makefile check-guix check-guix-inside akku-deps lock check-akku-lock fetch check-pins check-chez deps dev libdirs test check-suites check-test-fails check-ci run program run-program check-program image check-image image-push machines clean
 
 .DEFAULT_GOAL := help
 
@@ -490,17 +490,144 @@ check-suites: deps ## Fail unless every tests/test-*.sps ends with the shared ex
 run: deps ## Run techo on the library path: make run ARGS="serve" (ARGS="help" lists the commands)
 	@$(CHEZ) --libdirs $(LIBDIRS) --program techo.sps $(ARGS)
 
+# Techo as one compiled file, $(PROGRAM_DIR)/techo.so, which runs with no
+# library path: scripts/compile-program.ss folds techo.sps and every library
+# it imports. It is what the image holds (guix/techo.scm runs the same
+# script). chez-libuv's config.sls names the shim by the path `make deps`
+# built it at, and that path is compiled in: the file runs on this machine.
+PROGRAM_DIR := $(BUILD_DIR)/program
+
+program: deps ## Compile techo.sps and every library it imports into one file, build/program/techo.so
+	@scripts/require-tools "$(GOAL)" $(CHEZ)
+	@rm -rf $(PROGRAM_DIR)
+	@mkdir -p $(PROGRAM_DIR)
+	@$(CHEZ) --script scripts/compile-program.ss $(LIBDIRS) $(PROGRAM_DIR) > $(PROGRAM_DIR)/compile.log 2>&1 \
+	  || { tail -20 $(PROGRAM_DIR)/compile.log >&2; exit 1; }
+	@echo "program: $(PROGRAM_DIR)/techo.so"
+
+run-program: ## Run the compiled program, after make program: make run-program ARGS="serve"
+	@test -f $(PROGRAM_DIR)/techo.so || { echo "run-program: no $(PROGRAM_DIR)/techo.so: run make program first" >&2; exit 1; }
+	@$(CHEZ) --program $(PROGRAM_DIR)/techo.so $(ARGS)
+
+# Holds the compiled program (tests/check-program.sh names each case): two
+# builds are byte-equal, and the file answers version, migrates, serves,
+# answers `techo health` and stops, from an empty directory.
+check-program: deps ## Compile techo twice and fail unless the two are byte-equal and the program migrates, serves, answers health and stops
+	@scripts/require-tools "$(GOAL)" $(CHEZ)
+	@CHEZ='$(CHEZ)' LIBDIRS='$(LIBDIRS)' sh tests/check-program.sh
+
+# --- the image ----------------------------------------------------------------
+# The Docker image (ADR-0009), built on the host: it needs Guix's daemon,
+# git and Docker, and the container has none of them. guix/techo.scm is
+# Techo as a Guix package; `guix pack -f docker`, at the pinned Guix, packs
+# it with tini as techo-pack:latest; image/Dockerfile adds the last layer:
+# /data and /backups, the settings, the user, the entry point and the health
+# check. The result is techo:VERSION, VERSION read from (techo version).
+#
+# It is built from the commit: check-pins first, then the tree. A changed
+# tracked file or submodule, or an untracked file under IMAGE_SOURCES,
+# refuses it; IMAGE_DIRTY=1 builds it anyway, tagged VERSION-dirty. The
+# layer's dates are the commit's (SOURCE_DATE_EPOCH), and it carries no
+# build attestation, whose time differs at every build: so the same tree
+# gives the same image id.
+TECHO_VERSION = $(shell sed -n 's/^ *(define techo-version "\(.*\)").*/\1/p' src/techo/version.sls)
+IMAGE_DIR := $(BUILD_DIR)/image
+IMAGE_REPO := techo
+IMAGE_REGISTRY := ghcr.io/kiyomi-computation-systems/techo
+IMAGE_SOURCES := techo.sps src scripts/compile-program.ss scripts/image-context.sh guix image manifest.scm channels.scm LICENSE
+
+# What the tree has that the commit has not, one line each; nothing when
+# they agree.
+IMAGE_TREE_CHANGES = { git status --porcelain=v1 --untracked-files=no --ignore-submodules=none; \
+  git status --porcelain=v1 --untracked-files=all -- $(IMAGE_SOURCES) | grep '^??'; }
+
+# IMAGE: the image check-image holds and image-push pushes. By default the
+# tag make image makes of this tree.
+IMAGE ?= $(IMAGE_REPO):$(TECHO_VERSION)$(shell $(IMAGE_TREE_CHANGES) 2>/dev/null | grep -q . && echo -dirty)
+
+# Stops a host-only target inside the Guix container.
+define on-host
+@if [ -n "$${GUIX_ENVIRONMENT:-}" ]; then \
+  echo "make $@ runs on the host, not in the Guix container: it needs Docker, and Guix's daemon and git for the build" >&2; \
+  exit 2; \
+fi
+endef
+
+image: ## (host) Build the Docker image techo:VERSION from the commit (guix pack, then image/Dockerfile); IMAGE_DIRTY=1 builds a changed tree as VERSION-dirty
+	$(on-host)
+	@scripts/require-tools "$(GOAL)" guix git docker
+	@mkdir -p $(IMAGE_DIR)
+	@$(MAKE) --no-print-directory check-pins > $(IMAGE_DIR)/check-pins.log 2>&1 \
+	  || { cat $(IMAGE_DIR)/check-pins.log >&2; echo "image: check-pins failed, so the trees are not what the pins name" >&2; exit 1; }
+	@changes=$$($(IMAGE_TREE_CHANGES)); \
+	tag=$(TECHO_VERSION); \
+	if [ -n "$$changes" ]; then \
+	  printf '%s\n' "$$changes" >&2; \
+	  if [ "$(IMAGE_DIRTY)" != 1 ]; then \
+	    echo "image: the tree differs from the commit (above), so the image would not be what its tag says. Commit, or run IMAGE_DIRTY=1 make image for $(IMAGE_REPO):$(TECHO_VERSION)-dirty" >&2; \
+	    exit 1; \
+	  fi; \
+	  tag=$(TECHO_VERSION)-dirty; \
+	  echo "image: IMAGE_DIRTY=1: building the tree above as $(IMAGE_REPO):$$tag" >&2; \
+	fi; \
+	LIBDIRS='$(LIBDIRS)' LIBUV_DIR='$(LIBUV_DIR)' LIBUV_TREE='$(LIBUV_TREE)' \
+	  sh scripts/image-context.sh $(IMAGE_DIR)/ctx || exit 1; \
+	echo "image: guix pack (log: $(IMAGE_DIR)/pack.log)"; \
+	pack=$$(TECHO_IMAGE_CONTEXT='$(CURDIR)/$(IMAGE_DIR)/ctx' guix time-machine -C channels.scm -- \
+	  pack -f docker --image-tag=techo-pack -S /bin=bin -m guix/techo.scm 2> $(IMAGE_DIR)/pack.log) \
+	  || { tail -30 $(IMAGE_DIR)/pack.log >&2; echo "image: guix pack failed" >&2; exit 1; }; \
+	docker load -q < "$$pack" || exit 1; \
+	epoch=$$(git log -1 --format=%ct HEAD); \
+	rm -rf $(IMAGE_DIR)/layer && mkdir -p $(IMAGE_DIR)/layer/data $(IMAGE_DIR)/layer/backups && \
+	cp image/Dockerfile $(IMAGE_DIR)/layer/ && \
+	touch -d "@$$epoch" $(IMAGE_DIR)/layer/data $(IMAGE_DIR)/layer/backups && \
+	docker build -q --no-cache --provenance=false -t $(IMAGE_REPO):$$tag \
+	  --build-arg SOURCE_DATE_EPOCH=$$epoch \
+	  --build-arg REVISION=$$(git rev-parse HEAD) \
+	  --build-arg VERSION=$$tag \
+	  $(IMAGE_DIR)/layer > /dev/null || exit 1; \
+	echo "image: $(IMAGE_REPO):$$tag, $$(docker image inspect -f '{{.Id}}' $(IMAGE_REPO):$$tag)"; \
+	echo "image: the pack is $$(( $$(wc -c < "$$pack") / 1000000 )) MB gzipped ($$pack)"; \
+	docker image ls $(IMAGE_REPO):$$tag
+
+# The image's cases, one each (tests/check-image.sh names them), against
+# IMAGE. Everything it makes is named techo-check-<pid>-..., published on
+# 127.0.0.1 only, and removed at its end, pass or fail. CASES="3 9" runs
+# only those.
+check-image: ## (host) Run the image's cases against IMAGE, by default the tag make image makes of this tree (CASES="1 2" runs those)
+	$(on-host)
+	@scripts/require-tools "$(GOAL)" docker git curl
+	@IMAGE='$(IMAGE)' VERSION='$(TECHO_VERSION)' REVISION=$$(git rev-parse HEAD) \
+	  LICENSES=$(IMAGE_DIR)/ctx/licenses WORK=$(IMAGE_DIR)/check sh tests/check-image.sh
+
+# Only the owner runs it. It pushes IMAGE under the version its label
+# names, and refuses an image built from a changed tree.
+image-push: ## (host, the owner) Tag IMAGE as ghcr.io/kiyomi-computation-systems/techo:VERSION and push it; refuses a -dirty image, and one not built from this commit
+	$(on-host)
+	@scripts/require-tools "$(GOAL)" docker
+	@version=$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' '$(IMAGE)') \
+	  || { echo "image-push: no image $(IMAGE): run make image" >&2; exit 1; }; \
+	case "$(IMAGE):$$version" in \
+	  *-dirty*|*:) echo "image-push: $(IMAGE) (version '$$version') was built from a changed tree; push only an image make image built from a commit" >&2; exit 1 ;; \
+	esac; \
+	revision=$$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' '$(IMAGE)'); \
+	[ "$$revision" = "$$(git rev-parse HEAD)" ] \
+	  || { echo "image-push: $(IMAGE) was built from $$revision, not this commit: run make image" >&2; exit 1; }; \
+	docker tag '$(IMAGE)' $(IMAGE_REGISTRY):$$version && \
+	docker push $(IMAGE_REGISTRY):$$version
+
 # Renders the machines' diagrams from their tables into
 # .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md,
 # lifecycle.md, task.md, read-cell.md and restore.md (scripts/render-machines.sps prints
 # the text of the one it is named, the migrate one by default). tests/test-migrations.sps,
 # tests/test-transaction.sps, tests/test-keys.sps, tests/test-login.sps,
 # tests/test-nodes.sps, tests/test-tasks.sps, tests/test-read-cell.sps and
-# tests/test-restore-steps.sps fail when a file differs.
-machines: deps ## Write .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md, lifecycle.md, task.md, read-cell.md and restore.md from the tables
+# tests/test-restore-steps.sps fail when a file differs; health.md is held by
+# tests/test-health-steps.sps.
+machines: deps ## Write .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md, lifecycle.md, task.md, read-cell.md, restore.md and health.md from the tables
 	@scripts/require-tools "$(GOAL)" $(CHEZ)
 	@mkdir -p .plans/machines
-	@for m in migrate doorway key login write lifecycle task read-cell restore; do \
+	@for m in migrate doorway key login write lifecycle task read-cell restore health; do \
 	  $(CHEZ) --libdirs $(LIBDIRS) --program scripts/render-machines.sps $$m > .plans/machines/$$m.md.tmp || exit 1; \
 	  mv .plans/machines/$$m.md.tmp .plans/machines/$$m.md; \
 	done

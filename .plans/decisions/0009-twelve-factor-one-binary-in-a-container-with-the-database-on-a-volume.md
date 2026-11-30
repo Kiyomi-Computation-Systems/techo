@@ -117,7 +117,8 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
     frames, by name, beside whatever has the name later. While it holds
     the file, restore looks through `/proc` for another process with it
     open, and refuses, naming the pid (owner, 2026-11-30). It cannot see
-    another user's process when not root, a process in another pid
+    another user's process when not root (nor as root in a container
+    without `CAP_SYS_PTRACE`: slice 9b), a process in another pid
     namespace, or one that opens the file between the scan and the move.
     The model states these as limits.
 14. **The copy takes the old file's mode,** and its owner and group when
@@ -137,3 +138,42 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
 - The image is slice 9b: one compiled program, `guix pack -f docker` with a
   thin layer, built on the owner's machine and sent to ghcr when wanted
   (owner, 2026-11-29, B7 to B10).
+
+## Amendment, 2026-11-30: the image
+
+Status: accepted (owner, 2026-11-29 as B7 to B10; 2026-11-30 as slice 9b's
+I1 to I5)
+Plan: [slice 9b](../2026-11-30-slice-9b-image.md)
+
+1. **Techo is compiled to one file** for the image, by
+   `scripts/compile-program.ss`. Two builds of one tree are byte-equal;
+   `make check-program` holds it, in CI too.
+2. **The image is `guix pack -f docker`,** from `guix/techo.scm` and the
+   pinned channels, with one thin layer, `image/Dockerfile`. `make image`
+   builds it on the owner's machine. CI builds no image.
+3. **It runs as uid 10001,** writes only to `/data` and `/backups` (SQLite
+   may put a large sort in `/tmp`), listens
+   on 8080, and holds no shell at `/bin/sh` and no `curl`.
+4. **`tini` is its entry point** (owner, I1, in place of B10's `--init`):
+   a stop in Chez's first 50 ms would otherwise be lost, and the container
+   killed after the grace period.
+5. **`techo health`** is a client of `/health`, and the image's
+   `HEALTHCHECK` runs it (owner, I2). It says the loop answers, no more.
+   It exits 2 on a refused address setting, as every command does; Docker counts
+   that as unhealthy.
+6. **A container needs 256 MiB.** Every command run by `docker exec`
+   counts against the server's limit. Measured: killed at 192 MiB, passes
+   at 224.
+7. **An image is built from a commit.** `make image` refuses a changed
+   tree, or tags it `-dirty`; the image carries its commit as a label.
+   `make image-push` sends it to ghcr and is the owner's to run.
+8. **The run lock holds between containers on one volume;** restore's scan
+   does not reach across them. `make check-image` shows both.
+
+**Consequences**
+
+- An image is as new as the owner's last build. No release is cut by this
+  slice.
+- The image carries Guix's SQLite (3.53.1), not CI's (3.45.1). No suite
+  runs inside it: `make check-image`'s fifteen cases are what holds it.
+- amd64 only.
