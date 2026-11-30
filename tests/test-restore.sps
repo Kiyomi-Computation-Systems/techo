@@ -309,6 +309,43 @@
       " that no program holds the database"))
 (define unsupported (cons 'lock (lambda (dir mode) 'unsupported)))
 
+;; The scan's answer for a file nothing has open, here: '(clear) where /proc
+;; lists the processes (Linux); (unseen REASON) where it cannot (a Mac).
+;; Under a guard: a raise would kill the suite, and answers (raised).
+(define scan-here
+  (guard (e (#t (list 'raised)))
+    (scan-processes (list 0 0))))
+
+;; unseen-reason : (U (List String) #f)     the one-element list of why, when the scan cannot see
+(define unseen-reason
+  (and (pair? scan-here) (eq? (car scan-here) 'unseen) (list (cadr scan-here))))
+
+;; no-proc? : Boolean     /proc cannot be used here: the tests that read it are skipped
+(define no-proc? (and unseen-reason #t))
+
+;; unseen-note : String -> (Listof String)
+;; The line restore prints, after any other note, when its scan cannot see
+;; the processes (restore-steps.sls, `notes`), for LIVE; none where it can.
+(define (unseen-note live)
+  (if unseen-reason
+      (list (s+ "cannot see which programs have " live " open (" (car unseen-reason)
+                "): restore goes on; make sure none has"))
+      '()))
+
+;; unseen-text : String -> String     those lines as standard output has them
+(define (unseen-text live)
+  (apply s+ (map (lambda (l) (s+ l "\n")) (unseen-note live))))
+
+;; after-note : String (Listof String) -> (Listof String)
+;; LINES without its first lines, when they are exactly LIVE's unseen note;
+;; else LINES whole, so that a wrong or missing note still fails the test.
+(define (after-note live lines)
+  (let ((note (unseen-note live)))
+    (if (and (list? lines) (>= (length lines) (length note))
+             (equal? note (first-n lines (length note))))
+        (list-tail lines (length note))
+        lines)))
+
 ;;; Children
 
 (define (chez) (let ((c (getenv "CHEZ"))) (if (and c (> (string-length c) 0)) c "scheme")))
@@ -483,7 +520,7 @@
              (let* ((s (setup "over")) (live (cadr s)) (file (caddr s))
                     (before (read-bytes live)) (stamp (next-stamp))
                     (r (restore file live)) (aside (aside-of live stamp)))
-               (list (if (equal? r (list 0 (list (restored-line file live) (old-line live stamp)) '())) 'lines r)
+               (list (if (equal? r (list 0 (append (unseen-note live) (list (restored-line file live) (old-line live stamp))) '())) 'lines r)
                      (and (there? aside) (bytevector=? before (read-bytes aside)))
                      (side-files aside) (file-size (s+ aside "-wal"))
                      (side-files live)
@@ -501,7 +538,7 @@
                     (r2 (restore file live)) (m2 (mark-of live)) (m0 (mark-of file)))
                (list (car r1) (car r2) (length (asides live))
                      (and (not (= m1 m2)) (not (= m1 m0)) (not (= m2 m0)))
-                     (equal? (caddr (cadr r2)) (s+ "an earlier restore set a database aside at " (car (asides live)))))))))
+                     (equal? (caddr (after-note live (cadr r2))) (s+ "an earlier restore set a database aside at " (car (asides live)))))))))
 
 (test-equal "an older backup (version 9): restored at 9, the last line says to run techo migrate; migrate takes it to this binary's version with a mark of migration 10's; then serve's check takes it"
   (list (list 0 (list 'restored 'aside (s+ "the backup is at version 9 and this binary at " (number->string latest)
@@ -511,11 +548,12 @@
              (let* ((s (setup "older")) (live (cadr s)) (file (s+ (car s) "/old.db")))
                (copy! (template 3) file)
                (let* ((r (restore file live))
-                      (r (if (and (= (length (cadr r)) 3)
-                                  (equal? (car (cadr r)) (restored-line file live))
-                                  (starts? (cadr (cadr r)) "the old database is at "))
-                             (list (car r) (list 'restored 'aside (caddr (cadr r))) (caddr r))
-                             r))
+                      (r (let ((ls (after-note live (cadr r))))
+                        (if (and (= (length ls) 3)
+                                 (equal? (car ls) (restored-line file live))
+                                  (starts? (cadr ls) "the old database is at "))
+                             (list (car r) (list 'restored 'aside (caddr ls)) (caddr r))
+                             r)))
                       (v (peek live (lambda (db) (value db "PRAGMA user_version"))))
                       (m (mode-of live))
                       (mig (migrate! live migrations)))
@@ -601,7 +639,7 @@
              (let* ((s (setup "sync-fail")) (live (cadr s)) (file (caddr s)))
                (let ((r (answers (lambda () (restore! file live migrations now-ms random-bytes
                                                       (lambda (dir) '(failed "Input/output error")) '())))))
-                 (list (car r) (and (pair? (cadr r)) (equal? (car (cadr r)) (restored-line file live)))
+                 (list (car r) (and (pair? (cadr r)) (equal? (car (after-note live (cadr r))) (restored-line file live)))
                        (caddr r) (titles live)))))))
 
 (test-equal "after a backup taken with the server stopped (its read-only look leaves an empty -wal and -shm beside the live file): restored"
@@ -634,17 +672,18 @@
 
 (define (link-expect name)
   (let* ((d (path name)) (real (s+ d "/data/real.db")))
-    (list (list 0 (list (s+ d "/app/live.db is a link to " real) (restored-line (s+ d "/file.db") real)
-                        'old-line)
+    (list (list 0 (append (list (s+ d "/app/live.db is a link to " real)) (unseen-note real)
+                        (list (restored-line (s+ d "/file.db") real) 'old-line))
                 '())
           #t real '("from-file") (list 'aside) '("original") '("live.db") 'serve)))
 
 ;; shape : (List ...) -> (List ...)     the link run's result with its stamp-dependent parts named
 (define (shape r)
-  (if (and (pair? r) (pair? (car r)) (= (length (cadr (car r))) 3) (= (length (list-ref r 4)) 1))
-      (list (list (car (car r)) (list (car (cadr (car r))) (cadr (cadr (car r)))
-                                      (if (starts? (caddr (cadr (car r))) "the old database is at ") 'old-line
-                                          (caddr (cadr (car r)))))
+  (if (and (pair? r) (pair? (car r)) (= (length (cadr (car r))) (+ 3 (length (unseen-note "")))) (= (length (list-ref r 4)) 1))
+      (list (list (car (car r)) (let ((ls (cadr (car r))) (k (+ 2 (length (unseen-note "")))))
+                                  (append (first-n ls k)
+                                          (list (if (starts? (list-ref ls k) "the old database is at ") 'old-line
+                                                    (list-ref ls k)))))
                   (caddr (car r)))
             (list-ref r 1) (list-ref r 2) (list-ref r 3) (list 'aside) (list-ref r 5) (list-ref r 6) (list-ref r 7))
       r))
@@ -1036,6 +1075,11 @@
             (await c 60000)
             (if (< n 20) (try (+ n 1)) (list 'missed got (child-status c) (child-err c))))))))
 
+;; /proc/locks is Linux's; elsewhere (a Mac, for development: ADR-0001) the test is
+;; skipped by name and a line says so, so the skip is never silent.
+(unless (there? "/proc/locks")
+  (display "restore: no /proc/locks here, so the test 'a restore while migrate, search rebuild and backup each hold the lock' is skipped\n")
+  (test-skip 1))
 (test-equal "a restore while migrate, search rebuild and backup each hold the lock (each stopped there): refused by the lock, every name and byte as it was; each command then ends 0"
   (let ((r (lambda (name) (list 'ran (list (list 1 '() (list (lock-busy-line (path name)))) #t) 0))))
     (list (r "beside-migrate") (r "beside-rebuild") (r "beside-backup")))
@@ -1133,6 +1177,11 @@
 (define (open-line live pid)
   (s+ live " is open in another program (pid " (number->string pid) "): stop it, then run restore again"))
 
+;; The scan lists /proc, which only Linux has; where it answers unseen the test is
+;; skipped by name and a line says so.
+(when no-proc?
+  (display "restore: the scan cannot see the processes here (no /proc), so the test 'a program that opened the live file without a lock ... is found by the scan' is skipped\n")
+  (test-skip 1))
 (test-equal "a program that opened the live file without a lock before the restore (as an idle sqlite3 shell) is found by the scan: refused, its pid named; the live file and the names beside it as they were, the copy removed; its later write lands in the live file"
   (list 1 '() #t #t "ok" 0 '("from-lazy"))
   (attempt (lambda ()
@@ -1174,7 +1223,7 @@
                                              (vector-set! tries 0 (cons (lazy-try d (vector-ref k 0))
                                                                         (vector-ref tries 0)))))))))
                (await (car child) 20000)
-               (list (reverse (vector-ref tries 0)) (equal? (vector-ref saw 0) (list 'open (cadr child)))
+               (list (reverse (vector-ref tries 0)) (equal? (vector-ref saw 0) (if unseen-reason (list 'unseen (car unseen-reason)) (list 'open (cadr child))))
                      (car r) (integrity live) (titles live))))))
 
 (test-equal "the release lets go (F2): just after it answers, a connection in this process takes the exclusive lock on the set-aside file at once"
@@ -1410,13 +1459,13 @@
       (list v (out-text) (err-text)))))
 
 (test-equal "restore-command!: its lines on standard output, status 0; a refusal on standard error after \"techo: \", status 1, the set-aside database the look saw named after it"
-  (list (list 0 (s+ (restored-line (path "cmd/file.db") (path "cmd/live.db")) "\n" "<aside>") "")
+  (list (list 0 (s+ (unseen-text (path "cmd/live.db")) (restored-line (path "cmd/file.db") (path "cmd/live.db")) "\n" "<aside>") "")
         (list 1 "" (s+ "techo: " (path "cmd/none.db") ": no such file\n")))
   (attempt (lambda ()
              (let* ((s (setup "cmd"))
                     (r1 (with-output (lambda () (restore-command! (caddr s) (cadr s) migrations now-ms random-bytes 7 sync-directory!))))
-                    (r1 (if (and (string? (cadr r1)) (starts? (cadr r1) (s+ (restored-line (caddr s) (cadr s)) "\nthe old database is at ")))
-                            (list (car r1) (s+ (restored-line (caddr s) (cadr s)) "\n" "<aside>") (caddr r1))
+                    (r1 (if (and (string? (cadr r1)) (starts? (cadr r1) (s+ (unseen-text (cadr s)) (restored-line (caddr s) (cadr s)) "\nthe old database is at ")))
+                            (list (car r1) (s+ (unseen-text (cadr s)) (restored-line (caddr s) (cadr s)) "\n" "<aside>") (caddr r1))
                             r1)))
                (list r1 (let ((r2 (with-output (lambda () (restore-command! (s+ (car s) "/none.db") (cadr s) migrations now-ms
                                                                             random-bytes 7 sync-directory!)))))
@@ -1436,8 +1485,8 @@
                     (r3 (run-program (car s) "none" "techo.sps" env (list "restore" (s+ (car s) "/none.db"))))
                     (u (map (lambda (args) (car (run-program (car s) "u" "techo.sps" env args)))
                             '(("restore") ("restore" "a.db" "b.db") ("restore" "--force")))))
-               (list (car r1) (starts? (cadr r1) (s+ (restored-line (caddr s) (cadr s)) "\n"))
-                     (car r2) (starts? (cadr r2) (s+ (restored-line rel (cadr s)) "\n"))
+               (list (car r1) (starts? (cadr r1) (s+ (unseen-text (cadr s)) (restored-line (caddr s) (cadr s)) "\n"))
+                     (car r2) (starts? (cadr r2) (s+ (unseen-text (cadr s)) (restored-line rel (cadr s)) "\n"))
                      (if (equal? (caddr r3) (apply string-append (s+ "techo: " (path "sps/none.db") ": no such file\n")
                                                    (map (lambda (a) (s+ "techo: an earlier restore set a database aside at " a "\n"))
                                                         (asides (cadr s)))))

@@ -12,7 +12,7 @@ package, then run it again.
 SQLite 3.44 or later, built with FTS5, its full-text search. Most builds
 have it.
 
-Linux with glibc 2.33 or later, for `backup` and `restore`. On an older
+On Linux, glibc 2.33 or later, for `backup` and `restore`. On an older
 one they stop with a line that names the missing call.
 
 ## Prepare the database
@@ -502,7 +502,7 @@ the old database is at /var/lib/techo/techo.db.before-restore-20261130T101346.12
 | `another techo command is using a database in DIR` | A server, a backup, a migrate or another restore is running there. Stop the server, or wait. |
 | `the database is in use: stop the server first` | Another program has the file open and is using it. |
 | `is open in another program (pid 123)` | That program has the file open. Stop it, then run restore again. |
-| `cannot see which programs have ... open: restore goes on` | Not an error. This system has no `/proc`. Make sure nothing else has the file open. |
+| `cannot see which programs have ... open: restore goes on` | Not an error. This system has no `/proc` (macOS has none). Make sure nothing else has the file open. |
 | `the directory DIR cannot be locked here: restore goes on` | Not an error. This disk cannot lock a directory, so restore checks the database's own lock only. Make sure nothing else is running. |
 | `changed while restore ran` / `went away while restore ran` | Something else replaced or moved the database. Run restore again. |
 | `cannot write the directory DIR` | Run it as a user who may write there. |

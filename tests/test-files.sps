@@ -202,14 +202,18 @@
                  (list (identity? ia) (equal? ia (file-identity h)) (equal? ia (file-identity s))
                        (equal? ia (file-identity o))))))))
 
-(test-equal "identity: the inode is the shell's own (stat -c %i)"
+(test-equal "identity: the inode is the shell's own (ls -i)"
   #t
   (attempt (lambda ()
              (let ((a (path "i-ino")) (out (path "i-ino.out")))
                (write-text! a "a")
-               (system (string-append "stat -c %i " (quote-word a) " > " (quote-word out)))
-               (let ((text (text-of out)))
-                 (equal? (string->number (substring text 0 (- (string-length text) 1)))
+               (system (string-append "ls -i " (quote-word a) " > " (quote-word out)))
+               ;; ls -i prints "INODE NAME": the first word is the inode (both GNU and BSD)
+               (let* ((text (text-of out))
+                      (n (string-length text))
+                      (from (let loop ((i 0)) (if (and (< i n) (char=? (string-ref text i) #\space)) (loop (+ i 1)) i)))
+                      (to (let loop ((i from)) (if (and (< i n) (char-numeric? (string-ref text i))) (loop (+ i 1)) i))))
+                 (equal? (string->number (substring text from to))
                          (cadr (file-identity a))))))))
 
 (test-equal "identity: nothing there is #f; a dangling link is (dangling name), not #f"
@@ -366,7 +370,8 @@
                (symlink! "m-file" (path "m-link"))
                (symlink! "nowhere-at-all" (path "m-dangle"))
                (let ((st (file-status f))
-                     (shell (shell-line (string-append "stat -c '%a %u %g' " (quote-word f)))))
+                     (shell (shell-line (string-append "stat -c '%a %u %g' " (quote-word f)
+                                                                      " 2>/dev/null || stat -f '%Lp %u %g' " (quote-word f)))))
                  (list (equal? (list (number->string (car st) 8) (number->string (cadr st))
                                      (number->string (caddr st)))
                                (let loop ((cs (string->list shell)) (cur '()) (acc '()))

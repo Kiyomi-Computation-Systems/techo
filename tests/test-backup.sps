@@ -855,6 +855,11 @@
                                        (list (string->number (list-ref ws 4)) (list-ref ws 3)))))))
                        (lines (file-text "/proc/locks"))))))))
 
+;; /proc/locks is Linux's; elsewhere (a Mac, for development: ADR-0001) the test is
+;; skipped by name and a line says so, so the skip is never silent.
+(unless (there? "/proc/locks")
+  (display "backup: no /proc/locks here, so the test 'techo backup while a techo restore holds the database's directory' is skipped\n")
+  (test-skip 1))
 (test-equal "techo backup while a techo restore holds the database's directory (the restore stopped there): the backup is refused, 1 and its line, no PATH made; the restore then ends 0"
   (list (list 1 "" "techo: a techo restore is running on this database: wait for it to finish\n") #f 0)
   (attempt (lambda ()
