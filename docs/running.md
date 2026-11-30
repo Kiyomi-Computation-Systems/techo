@@ -445,7 +445,21 @@ backed up to /backups/techo-2026-11-30.db: 1204 nodes, 8437760 bytes
 
 ### Restore
 
-**Stop the server first.** Then:
+**The deal.** Restore keeps Techo's own commands apart. Everything else
+that has the database open is yours to stop.
+
+- **Restore's part:**
+  - it refuses while a server, or any other `techo` command, runs on the
+    database;
+  - it keeps the old database, and never changes the backup;
+  - killed part way, it is finished by running it again.
+- **Your part:**
+  - stop the server;
+  - close every other program that has the database open, an idle
+    `sqlite3` shell too;
+  - keep one database in a directory, on a local disk.
+
+Then:
 
 ```sh
 TECHO_DB_PATH=/var/lib/techo/techo.db make run ARGS='restore /backups/techo-2026-11-30.db'
@@ -461,18 +475,22 @@ the old database is at /var/lib/techo/techo.db.before-restore-20261130T101346.12
   you are sure. To undo a restore, copy that one file (not its `-wal` or
   `-shm`: it holds everything) to another name and restore the copy.
 - **The backup file is not changed.** You can restore it again.
-- **It refuses while a server runs,** or any other `techo` command: each
-  holds a lock on the database's directory while it runs, and restore
-  wants it alone. Run it as the user the server runs as.
-- **Close every other program that has the database open,** an idle
-  `sqlite3` shell too. One left open can write the old database's pages
-  beside the restored file later, and damage it. Restore looks for such
-  programs and refuses, naming each by its process id. It cannot see
-  another user's programs unless it runs as root, nor one outside its
-  container (on the host, or in another container). Those are yours to
-  stop.
-- **Keep one database in a directory.** The lock is the directory's, so a
-  server on another database in the same directory blocks a restore too.
+- **How it keeps Techo's commands apart:** each holds a lock on the
+  database's directory while it runs, and restore wants it alone. Run it
+  as the user the server runs as.
+- **Why one database in a directory:** the lock is the directory's, so a
+  server on another database there blocks a restore too.
+- **Why a local disk:** some network disks cannot lock a directory.
+  Restore says so and goes on, and then two restores at once are not kept
+  apart.
+- **Why every other program must close the file:** one left open can
+  write the old database's pages beside the restored file later, and
+  damage it.
+- **Restore looks for such programs, as a seatbelt.** It refuses and
+  names each by its process id. It is not a promise. It cannot see:
+  - another user's programs, unless it runs as root;
+  - a program outside its container: on the host, or in another one;
+  - a program that opens the file in the instant after it looked.
 - **The restored file keeps the old file's permissions.** Run as root, it
   keeps the owner and group too. With no old file, it gets the usual ones.
 - **A link is kept.** If `TECHO_DB_PATH` is a link, restore works beside
