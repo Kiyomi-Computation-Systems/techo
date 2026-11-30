@@ -12,11 +12,14 @@
 ;;; 6's task table, for .plans/machines/task.md; with `read-cell`,
 ;;; (read-cell-document) renders slice 7c's read cell, for
 ;;; .plans/machines/read-cell.md; with `restore`, (restore-document) renders
-;;; slice 9a's restore table, for .plans/machines/restore.md. `make machines`
-;;; writes the nine files, and tests/test-migrations.sps,
-;;; tests/test-transaction.sps, tests/test-keys.sps, tests/test-login.sps,
-;;; tests/test-nodes.sps, tests/test-tasks.sps, tests/test-read-cell.sps and
-;;; tests/test-restore-steps.sps hold each to its function.
+;;; slice 9a's restore table, for .plans/machines/restore.md; with `health`,
+;;; (health-document) renders slice 9b's health table, for
+;;; .plans/machines/health.md. `make machines` writes the files, and
+;;; tests/test-migrations.sps, tests/test-transaction.sps,
+;;; tests/test-keys.sps, tests/test-login.sps, tests/test-nodes.sps,
+;;; tests/test-tasks.sps, tests/test-read-cell.sps,
+;;; tests/test-restore-steps.sps and tests/test-health-steps.sps hold each
+;;; to its function.
 (import (rnrs)
         (techo keys)
         (only (techo login) login-document)
@@ -24,6 +27,7 @@
         (only (techo tasks) task-document)
         (only (techo read-cell) read-cell-document)
         (only (techo restore-steps) restore-document)
+        (only (techo health-steps) health-document)
         (techo migrations)
         (techo transaction))
 
@@ -39,7 +43,8 @@
                   ((string=? which "task") (task-document))
                   ((string=? which "read-cell") (read-cell-document))
                   ((string=? which "restore") (restore-document))
+                  ((string=? which "health") (health-document))
                   (else (assertion-violation 'render-machines
-                          "name `migrate`, `doorway`, `key`, `login`, `write`, `lifecycle`, `task`, `read-cell` or `restore`"
+                          "name `migrate`, `doorway`, `key`, `login`, `write`, `lifecycle`, `task`, `read-cell`, `restore` or `health`"
                           which))))
 (flush-output-port (current-output-port))

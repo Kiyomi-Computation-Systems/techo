@@ -143,6 +143,18 @@ Each release's changes. Dates are UTC.
   `migrate` used to make the database where the link pointed.
 - The tenth migration: a restore mark for each database file. Run
   `techo migrate` with the server stopped.
+- `techo health`: asks the running server's `/health`, for a health check
+  where there is no `curl`. `ok` and exit 0 when it answers; one line and
+  exit 1 when it does not; exit 2 on an address setting the server would
+  refuse.
+- A Docker image, built by `make image` with Guix: Techo compiled to one
+  file, run as user 10001 under `tini`, the database on a volume at
+  `/data`, a health check built in. `make check-image` tests it.
+  `docs/running.md` has "Run it in Docker". A container needs 256 MiB.
+- `make program` compiles Techo to one file, the same bytes every time;
+  `make check-program` holds that, in CI too.
+- `techo user add` and `user password` at a terminal with no `stty` now
+  print one line, not `stty`'s own as well.
 
 ### Changed
 

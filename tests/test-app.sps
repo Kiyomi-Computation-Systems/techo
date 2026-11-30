@@ -16,7 +16,8 @@
 ;;;   imports           only techo.sps and serve.sls name db-read or db-write;
 ;;;                     (techo store) takes three names from the doorway (P5);
 ;;;                     only the doorway names interrupt-database! or a read
-;;;                     cell's procedures (slice 7c)
+;;;                     cell's procedures (slice 7c); only (techo health)
+;;;                     imports chez-libuv (slice 9b)
 ;;;   a key check cut   a write's key-check read on a real doorway, stopped by
 ;;;                     its deadline or its client's close: nothing written,
 ;;;                     the reader free at once (slice 7c)
@@ -949,6 +950,19 @@
 (test-equal "imports: only (techo app) imports (techo node-routes)"
   '("src/techo/app.sls")
   (attempt (lambda () (importers-of '(techo node-routes)))))
+
+;; chez-libuv is loaded by every command, through chez-http-server, but
+;; only the health client names it (slice 9b; ADR-0001, amended
+;; 2026-11-30): (libuv) or any library of its.
+(test-equal "imports: no source under src/, nor techo.sps, but (techo health) imports chez-libuv"
+  '("src/techo/health.sls")
+  (attempt (lambda ()
+             (filter (lambda (path)
+                       (exists (lambda (spec)
+                                 (let-values (((target visible?) (import-target spec)))
+                                   (and (pair? target) (eq? (car target) 'libuv))))
+                               (import-specs path)))
+                     sources))))
 
 
 ;;; --- a write's key check, cut (slice 7c) ---------------------------------------

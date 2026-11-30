@@ -310,14 +310,29 @@
   #t
   (attempt (lambda () (contains? usage-text "--scrub leaves out"))))
 
+;;; techo health (slice 9b)
+
+(test-equal "health parses to health"
+  'health
+  (parse '("health")))
+(test-equal "health takes no argument and no option"
+  '((usage "unexpected argument after health: extra") (usage "unexpected argument after health: --port"))
+  (list (parse '("health" "extra")) (parse '("health" "--port"))))
+(test-equal "usage-text: the health line says it asks the running server's /health, and is one short line"
+  #t
+  (attempt (lambda ()
+             (let ((l (line-for "health")))
+               (and l (contains? l "running server's /health") (< (string-length l) 80))))))
+
 ;;; The run lock (slice 9a's fix round, V2)
 
-(test-equal "command-lock: every command that opens the database takes the lock shared; restore none here (its table takes it exclusive); version, help and a usage none"
-  '(shared shared shared shared shared shared none none none none)
+(test-equal "command-lock: every command that opens the database takes the lock shared; restore none here (its table takes it exclusive); version, health, help and a usage none"
+  '(shared shared shared shared shared shared none none none none none)
   (attempt (lambda ()
              (map command-lock
                   (list 'serve 'migrate 'search-rebuild '(user-add "a" "b") '(user-password "b")
-                        '(backup "b.db" #f) '(restore "f.db") 'version '(usage "") '(usage "unknown command: x"))))))
+                        '(backup "b.db" #f) '(restore "f.db") 'version (parse-command '("health"))
+                        '(usage "") '(usage "unknown command: x"))))))
 
 (define restore-line "a techo restore is running on this database: wait for it to finish")
 (define unsupported-line

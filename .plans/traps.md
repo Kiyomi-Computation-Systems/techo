@@ -749,6 +749,57 @@ it.
   the directory the file was made in.
 - **Rule:** a command that takes the run lock refuses a link to nothing.
 
+## A connect to `0.0.0.0` reaches this machine
+
+- **What:** on Linux a client that connects to `0.0.0.0:P` reaches a server
+  on `127.0.0.1:P`.
+- **Why it matters:** a test with the server and `techo health` both on
+  `0.0.0.0` passes whether or not health maps the address.
+- **Rule:** test the mapping by the `Host` the listener received.
+
+## A server that closes hides a client that waits for the end
+
+- **What:** `techo serve` closes after an answer to `Connection: close`,
+  and keeps the connection open without it.
+- **Why it matters:** a client that waits for end of stream looks right
+  against the real server, and waits out its timer against one that holds
+  the connection.
+- **Rule:** end at what was asked for, here a whole status line. Test
+  against a listener that answers and holds the connection open.
+
+## `uv-tcp-connect!` can raise at the call
+
+- **What:** chez-libuv's `uv-tcp-connect!` raises at once for an address
+  that is no literal (`localhost`: `bad-address`), and for some it cannot
+  route (`ENETUNREACH`). Other failures come through its callback.
+- **Rule:** a client guards the call and handles the callback.
+
+## Two builds of one Chez program differ
+
+- **What:** `compile-whole-program` twice on the same sources gives
+  different bytes: Chez names what it generates by a session key drawn at
+  random.
+- **Rule:** `scripts/compile-program.ss` sets `$session-key`, a Chez
+  internal. `make check-program` fails when two builds differ; on a new
+  Chez, look there first.
+
+## Root in a container cannot read another user's `/proc/PID/fd`
+
+- **What:** with a process of uid 10001 holding a file, `docker run --pid
+  container:THAT debian ls -l /proc/1/fd/0` as root says `Permission
+  denied`. As uid 10001, or with `--cap-add SYS_PTRACE`, it shows the link.
+- **Why it matters:** restore's scan, run as root in a container, does not
+  see the server's user's programs.
+- **Rule:** run restore as the user the server runs as, which the image
+  does.
+
+## A command run by `docker exec` is charged to the server's memory limit
+
+- **What:** an exec'd process is in the container's cgroup. At 192 MiB, a
+  `user add` by exec during logins got the server killed, with no line
+  from Techo.
+- **Rule:** 256 MiB. `make check-image`'s case 6 holds it.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

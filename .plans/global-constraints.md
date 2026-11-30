@@ -14,7 +14,8 @@ disagree, the record wins and this file gets fixed.
   `ORDER BY`, `octet_length`). CI runs 3.45.1.
 - **The stack is fixed:** circuit, chez-sqlite3, chez-curl, threading, SRFI-64,
   chez-sodium, unique-id; and from the index, jsonparse and chez-uri (ADR-0001,
-  amended 2026-11-27). A new dependency needs a decision record (ADR-0001).
+  amended 2026-11-27), and chez-libuv, which only `(techo health)` imports
+  (ADR-0001, amended 2026-11-30). A new dependency needs a decision record (ADR-0001).
 - **Akku 1.2.0** manages what the Akku index holds (ADR-0001).
 - **The owner's libraries outside the index are git submodules under `vendor/`,** each
   pinned at a commit. Techo's `Akku.manifest` names the index dependencies each one
@@ -199,7 +200,8 @@ disagree, the record wins and this file gets fixed.
   amended 2026-11-30).
 - **Restore needs every other program to have closed the database.** It
   scans `/proc` while it holds the file and refuses on a hit. It cannot
-  see another user's process when not root, one in another pid namespace
+  see another user's process when not root (in a container, root needs
+  `CAP_SYS_PTRACE` too), one in another pid namespace
   (the host, another container), or one that opens the file after the
   scan (ADR-0009, amended 2026-11-30).
 - **A command that takes the run lock refuses a `TECHO_DB_PATH` that is a
@@ -263,6 +265,18 @@ disagree, the record wins and this file gets fixed.
   Chez must agree on whether it exists (ADR-0012).
 - **The server logs to standard output** (ADR-0009). A line is one write, from the
   loop's thread: lines from two threads run together (ADR-0013's plan, probed).
+- **`techo health` opens no database and takes no run lock.** It reads the
+  server's address by chez-http-server's `address-from-environment`
+  (ADR-0009, amended 2026-11-30, the image).
+- **The image is built by `make image`, on the host, from a commit,** and
+  held by `make check-image`. Its case 1 holds the image's settings whole:
+  a change to `image/Dockerfile` changes that text too. Everything `check-image` makes is named
+  `techo-check-`, and it removes only that, with its containers' unnamed
+  volumes (ADR-0009, amended 2026-11-30).
+- **A container needs 256 MiB:** commands run by `docker exec` count
+  against the server's limit (ADR-0009, amended 2026-11-30).
+- **The compiled program is the same twice.** `scripts/compile-program.ss`
+  sets Chez's session key; `make check-program` holds it (traps.md).
 - **One binary is the server and the CLI** (ADR-0009). Backup and restore are
   commands of it (ADR-0009, amended 2026-11-30).
 
