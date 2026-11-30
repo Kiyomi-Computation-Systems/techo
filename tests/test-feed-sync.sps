@@ -16,7 +16,8 @@
 ;;;   2. a restore: the file copied with the doorway closed, more written
 ;;;      and paged into, the copy put back, other changes written; the
 ;;;      client's next page is 410, and after the rule 7 rebuild it
-;;;      converges
+;;;      converges. A raw copy keeps the file's restore mark (slice 9a), so
+;;;      the 410 is the digest's alone
 ;;;   3. old link rows, their type and target NULL as before migration 9:
 ;;;      the client reads the source's links
 ;;;   4. rule 5 on its own: a node archived with a link before the scan and
@@ -644,10 +645,15 @@
             (else (loop (+ k 1)))))))
 
 ;; cursor-newest : (U String #f) -> (U Natural #f)
-;; A cursor's middle 16 digits, the newest seq its page saw: the test peeks
-;; at the format (48 hex digits, resume, newest, digest), a client never.
+;; A cursor's second 16 digits, the newest seq its page saw: the test peeks
+;; at the format (64 hex digits, resume, newest, digest, mark), a client
+;; never.
 (define (cursor-newest c)
-  (and (string? c) (= (string-length c) 48) (string->number (substring c 16 32) 16)))
+  (and (string? c) (= (string-length c) 64) (string->number (substring c 16 32) 16)))
+
+;; cursor-mark : (U String #f) -> (U Natural #f)     a cursor's last 16 digits, the file's mark
+(define (cursor-mark c)
+  (and (string? c) (= (string-length c) 64) (string->number (substring c 48 64) 16)))
 
 ;;; The oracle: the database, by SQL
 
@@ -757,7 +763,10 @@
 ;; more rows than were lost (an odd seed) or one (an even one); the
 ;; client's next page must be 410, and after the rebuild and the poll it
 ;; must hold the restored file's nodes and links. Extra: the copy's
-;; newest seq, the newest the client paged to, the next page's status.
+;; newest seq, the newest the client paged to, the next page's status,
+;; and whether the file's restore mark, by SQL, is the same before the
+;; copy and once it is put back, and is the one the client's cursor held
+;; (a raw copy keeps it: the 410 is the digest's).
 (define (restore-run seed)
   (let* ((rng (make-rng (+ seed 500000)))
          (stats (new-stats))
@@ -772,7 +781,9 @@
           (start! c)
           (replay! c #f 400)
           (quiet! c #f)
-          (let ((newest (lambda () (sql-read s (lambda (tx) (vector-ref (tx-query-row tx "SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?" account) 0))))))
+          (let* ((newest (lambda () (sql-read s (lambda (tx) (vector-ref (tx-query-row tx "SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?" account) 0)))))
+                 (mark (lambda () (sql-read s (lambda (tx) (vector-ref (tx-query-row tx "SELECT mark FROM restores WHERE id = 1") 0)))))
+                 (mark-before (mark)))
             (close-doorway! s)
             (let ((left (filter (lambda (x) (file-exists? (string-append (server-path s) x))) '("-wal" "-shm"))))
               (copy-file! (server-path s) backup)
@@ -787,7 +798,8 @@
                            (list (cons "If-None-Match" "*"))))
                     (loop (- k 1))))
                 (quiet! c #f)
-                (let ((paged (cursor-newest (client-saved c))))
+                (let ((paged (cursor-newest (client-saved c)))
+                      (held (cursor-mark (client-saved c))))
                   (close-doorway! s)
                   (for-each (lambda (x) (remove-file! (string-append (server-path s) x))) '("-wal" "-shm"))
                   (copy-file! backup (server-path s))
@@ -805,14 +817,18 @@
                                                (if (and (eq? done 'caught-up) quiet) '() '(quiet))
                                                (if (null? left) '() '(wal-left))
                                                (breaks s c))
-                                  stats (list b paged next)))))))))
+                                  stats (list b paged next (and (equal? mark-before (mark)) (equal? held mark-before)))))))))))
       (lambda () (close-doorway! s)))))
 
 ;; old-links-run : Natural Symbol -> Outcome
 ;; Links made and removed by the device, then every link and unlink row's
 ;; type and target set NULL by SQL, as rows from before migration 9; then
 ;; MODE's client, as sync-run's, with no crash. For the issue's client
-;; the start cursor is taken first, so the old rows are in its replay.
+;; the start cursor is taken first, so the old rows are in its replay;
+;; only the rows after its newest seq are set NULL. The digest covers
+;; type and target (slice 9a), so a row changed under a cursor bound to it
+;; expires the cursor, which no file from before migration 9 does: its
+;; old rows were NULL before any cursor saw them.
 (define (old-links-run seed mode)
   (let* ((rng (make-rng (+ seed 900000)))
          (stats (new-stats))
@@ -841,8 +857,8 @@
                     (device-write! s rng stats)))
               (loop (- k 1))))
           (sql-write s (lambda (tx)
-                         (tx-execute! tx "UPDATE changes SET type = NULL, target = NULL WHERE owner = ? AND op IN ('link', 'unlink')"
-                                      account)))
+                         (tx-execute! tx "UPDATE changes SET type = NULL, target = NULL WHERE owner = ? AND op IN ('link', 'unlink') AND seq > ?"
+                                      account (or (cursor-newest start) 0))))
           (when (eq? mode 'issue)
             (client-saved-set! c start)
             (scan! c))
@@ -914,11 +930,12 @@
 
 ;;; 2. A restore
 
-(test-equal "restore: no -wal or -shm with the doorway closed; the client paged past the copy's newest seq; its next page after the copy is put back is 410"
+(test-equal "restore: no -wal or -shm with the doorway closed; the client paged past the copy's newest seq; its next page after the copy is put back is 410; the copy kept the file's restore mark, the one the client's cursor held, so the 410 is the digest's"
   (map (lambda (o) #t) restores)
   (map (lambda (o) (and (outcome? o)
                         (let ((x (outcome-extra o)))
-                          (and (not (memq 'wal-left (outcome-broke o))) (> (cadr x) (car x)) (eq? (caddr x) 'expired)))))
+                          (and (not (memq 'wal-left (outcome-broke o))) (> (cadr x) (car x)) (eq? (caddr x) 'expired)
+                               (eq? (cadddr x) #t)))))
        restores))
 
 (test-equal "restore: after rule 7's rebuild and the poll, every run's copy is the restored file's"

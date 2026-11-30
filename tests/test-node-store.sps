@@ -1036,14 +1036,19 @@
 ;; reads a JSON text, no table); and the search index's own three (slice
 ;; 7b), its rebuild, the count of its view's rows and its integrity check,
 ;; which the `search rebuild` command and the tests run, and no client
-;; reaches (ADR-0003, amended 2026-11-28).
+;; reaches (ADR-0003, amended 2026-11-28); and the file's restore mark
+;; (slice 9a), its read and its write, each its whole text: the mark is the
+;; file's, not an account's, and its one row is id 1 (ADR-0003, amended
+;; 2026-11-30).
 (define owner-exempt
   '((node-in-use . "SELECT id FROM nodes ") (rows-changed . "SELECT changes()")
     (insert-node . "INSERT ") (insert-snapshot . "INSERT ") (insert-change . "INSERT ")
     (insert-link . "INSERT ") (insert-tag . "INSERT ") (insert-tags-json . "INSERT ")
     (rebuild-index . "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')")
     (index-rows . "SELECT count(*) FROM nodes_text")
-    (index-check . "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")))
+    (index-check . "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")
+    (restore-mark . "SELECT mark FROM restores WHERE id = 1")
+    (set-restore-mark . "UPDATE restores SET mark = ? WHERE id = 1")))
 
 (test-equal "statements: each one not exempt by name names the owner in its WHERE, a snapshot's through its node (H19)"
   '()
@@ -1052,7 +1057,7 @@
      (map car (filter (lambda (s) (not (or (assq (car s) owner-exempt) (owner-scoped? (cdr s)))))
                       node-store-statements)))))
 
-(test-equal "statements: each exempt one is listed and begins as it is exempt for: node-in-use a SELECT of the id, rows-changed changes(), the index's rebuild, count and check their own text, the rest INSERTs"
+(test-equal "statements: each exempt one is listed and begins as it is exempt for: node-in-use a SELECT of the id, rows-changed changes(), the index's rebuild, count and check their own text, the restore mark's read a SELECT of the mark of row 1 and its write an UPDATE of row 1's mark, the rest INSERTs"
   '()
   (attempt
    (lambda ()
@@ -3902,7 +3907,7 @@
 ;;; Migration 8 on an old file (S10)
 
 (test-equal "migration 8 on a file at version 7: its nodes are found in their own states by title, newest body and tags, never an older body; a Contact by its words, but not by a skipped member's; an old purged Contact's words stay '' and it is found by none; the other account's by its own; the index is whole (S10)"
-  (list '(applied (8 9) #f 9)
+  (list '(applied (8 9 10) #f 10)
         (list "" "" "" "Ada Main St" "" "")
         '((1) () (1) (1) (2) (3) (4) () () () () () (6))
         '(ok #t))
@@ -4185,11 +4190,12 @@
   (list (feed-row-seq f) (feed-row-op f) (first-byte (feed-row-id f))
         (feed-row-revision f) (feed-row-created f)))
 
-;; change->list : (U ChangeRow #f) -> (U (List Natural Natural Bytevector Natural String) #f)
-;; (seq created id revision op), the id whole
+;; change->list : (U ChangeRow #f)
+;;                 -> (U (List Natural Natural Bytevector Natural String (U String #f) (U Bytevector #f)) #f)
+;; (seq created id revision op type target), the ids whole
 (define (change->list c)
   (and c (list (change-row-seq c) (change-row-created c) (change-row-id c)
-               (change-row-revision c) (change-row-op c))))
+               (change-row-revision c) (change-row-op c) (change-row-type c) (change-row-target c))))
 
 ;; node->full : (U Node #f) -> (U (List ...) #f)     every field of a Node
 (define (node->full n)
@@ -4397,8 +4403,8 @@
 
 (test-equal "changes: another account's rows never appear: B's page is B's rows alone, the newest row and the row at a seq are each owner's own, the same seq in two accounts is two rows; a row of A's that names B's node has no Node, and B's page is as it was"
   (list feed-b-rows
-        (list (list 18 118 A4 3 "purge") (list 4 204 B1 2 "link"))
-        (list (list 2 102 A2 1 "create") (list 2 202 B2 1 "create"))
+        (list (list 18 118 A4 3 "purge" #f #f) (list 4 204 B1 2 "link" "related" B2))
+        (list (list 2 102 A2 1 "create" #f #f) (list 2 202 B2 1 "create" #f #f))
         '(((19 "update" 4 2 119) #f #f))
         feed-b-rows)
   (attempt
@@ -4447,7 +4453,7 @@
                  (feed-walk r acct-a 5))))))))
 
 (test-equal "changes-newest, change-at and changes-page: an account with no change has no newest row, none at 0 or 1, and an empty page; at 0 and above the newest there is no row; at the newest, its row"
-  (list #f #f #f '() #f #f #f (list 18 118 A4 3 "purge") (list 18 118 A4 3 "purge"))
+  (list #f #f #f '() #f #f #f (list 18 118 A4 3 "purge" #f #f) (list 18 118 A4 3 "purge" #f #f))
   (attempt
    (lambda ()
      (with-store "feed-edges.db"
@@ -4460,8 +4466,8 @@
                            (change->list (change-at tx acct-a 18))
                            (change->list (changes-newest tx acct-a)))))))))))
 
-(test-equal "rows: a ChangeRow is a record of seq, created, the node's id, revision and op; a FeedRow one of seq, op, id, revision, created, type, target, snapshot and Node; the ids are whole, 16 bytes"
-  (list #t #f (list 11 111 A1 4 "link")
+(test-equal "rows: a ChangeRow is a record of seq, created, the node's id, revision, op, type and target; a FeedRow one of seq, op, id, revision, created, type, target, snapshot and Node; the ids are whole, 16 bytes"
+  (list #t #f (list 11 111 A1 4 "link" "mentions" A2)
         #t #f (list 13 "link" A1 4 113 "related" A4 6 #t) '(16 16))
   (attempt
    (lambda ()
@@ -4476,10 +4482,128 @@
                        (feed-row-type f) (feed-row-target f) (feed-row-snapshot f) (node? (feed-row-node f)))
                  (list (bytevector-length (change-row-id c)) (bytevector-length (feed-row-target f))))))))))
 
+(test-equal "changes-newest and change-at: a link's and an unlink's row carry its type and other end, whole, as the table holds them; every other row #f for both; so does a link row with neither, as one written before migration 9"
+  (list (list (list 11 "mentions" A2) (list 12 "mentions" A2) (list 13 "related" A4) (list 5 #f #f) (list 18 #f #f))
+        (list 4 "related" B2)
+        (list (list 11 "mentions" A2) (list 12 "mentions" A2) (list 13 "related" A4) (list 5 #f #f) (list 18 #f #f))
+        (list 19 "link" #f #f))
+  (attempt
+   (lambda ()
+     (with-store "feed-change-link.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let* ((tt (lambda (c) (list (change-row-seq c) (change-row-type c) (change-row-target c))))
+                (at (ok-of (r (lambda (tx) (map (lambda (s) (tt (change-at tx acct-a s))) '(11 12 13 5 18))))))
+                (b (ok-of (r (lambda (tx) (tt (changes-newest tx acct-b))))))
+                (sql (ok-of (r (lambda (tx)
+                                 (map (lambda (s)
+                                        (map (lambda (v) (if (sql-null? v) #f v))
+                                             (car (raw tx "SELECT seq, type, target FROM changes WHERE owner = ? AND seq = ?" acct-a s))))
+                                      '(11 12 13 5 18)))))))
+           (w (lambda (tx)
+                (tx-execute! tx "INSERT INTO changes(owner, seq, node, revision, op, created) VALUES (?, 19, ?, 6, 'link', 119)"
+                             acct-a A1)))
+           (list at b sql
+                 (ok-of (r (lambda (tx) (let ((c (changes-newest tx acct-a)))
+                                          (list (change-row-seq c) (change-row-op c) (change-row-type c)
+                                                (change-row-target c)))))))))))))
+
+;; violation-of : (-> Any) -> (U (List 'assertion Any (Listof Any)) (List 'other String) 'no-raise)
+;; What THUNK raised: an assertion violation as its who and irritants;
+;; anything else as its text; 'no-raise when it did not.
+(define (violation-of thunk)
+  (guard (e ((assertion-violation? e)
+             (list 'assertion (and (who-condition? e) (condition-who e))
+                   (if (irritants-condition? e) (condition-irritants e) '())))
+            (#t (list 'other (describe e))))
+    (thunk)
+    'no-raise))
+
+;; links-and-changes : Tx -> (List ...)     every row of links and of changes
+(define (links-and-changes tx)
+  (list (raw tx "SELECT owner, source, type, target, created FROM links ORDER BY owner, source, type, target")
+        (raw tx "SELECT owner, seq, node, revision, op, created, type, target FROM changes ORDER BY owner, seq")))
+
+;; A link's type is at most 254 bytes of UTF-8 (slice 9a): the digest leads
+;; each field by its length in one byte, 255 for NULL. The three types are
+;; far below it; the store holds the bound, the table has no CHECK.
+(test-equal "insert-change!: a link's type of 254 bytes is written whole, its change row carries it; one of 255 bytes, and one of 128 two-byte characters (256 bytes, 128 characters), are an assertion violation of insert-change! naming the byte count, and the job, its link with it, is undone"
+  (list (list "link" 254 254)
+        (list (list 'assertion 'insert-change! '(255)) #t)
+        (list (list 'assertion 'insert-change! '(256)) #t))
+  (attempt
+   (lambda ()
+     (with-store "feed-type-cap.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let* ((t254 (make-string 254 #\a))
+                (ok (ok-of (w (lambda (tx)
+                                (insert-link! tx acct-a A2 t254 A3 4 120)
+                                (let ((c (changes-newest tx acct-a)))
+                                  (list (change-row-op c) (string-length (change-row-type c))
+                                        (bytevector-length (string->utf8 (change-row-type c)))))))))
+                (refused (lambda (type)
+                           (let* ((before (ok-of (r links-and-changes)))
+                                  (seen (rolled-back w (lambda (tx) (violation-of (lambda () (insert-link! tx acct-a A2 type A3 4 121))))
+                                                     (lambda (tx) #f))))
+                             (list (cadr (car seen)) (equal? before (ok-of (r links-and-changes))))))))
+           (list ok
+                 (refused (make-string 255 #\a))
+                 (refused (make-string 128 (integer->char #xE9))))))))))
+
+;;; The restore mark (slice 9a)
+;;;
+;;; Migration 10's one row, the file's mark, read by restore-mark and
+;;; written by set-restore-mark!, each one statement on the row id 1, no
+;;; owner (ADR-0003, amended 2026-11-30). The mark is 1 to 2^63 - 1: every
+;;; cursor carries it, and parse-cursor takes no mark from 2^63.
+
+;; mark-by-sql : Tx -> (List (List Natural Natural))     restores' rows, (id mark)
+(define (mark-by-sql tx) (raw tx "SELECT id, mark FROM restores ORDER BY id"))
+
+(test-equal "restore-mark: a fresh file's mark is its one row's, read in a read job: in 1 to 2^63 - 1 and odd, as migration 10 drew it; by the key, one row"
+  (list #t #t #t '("SEARCH restores USING INTEGER PRIMARY KEY (rowid=?)"))
+  (attempt
+   (lambda ()
+     (with-store "mark-fresh.db"
+       (lambda (w r p)
+         (let ((m (ok-of (r restore-mark)))
+               (rows (ok-of (r mark-by-sql))))
+           (list (equal? rows (list (list 1 m)))
+                 (and (integer? m) (exact? m) (<= 1 m) (< m (expt 2 63)))
+                 (and (integer? m) (odd? m))
+                 (plan-of p (statement-of 'restore-mark)))))))))
+
+(test-equal "set-restore-mark!: 1, 2^63 - 1 and an even mark are each written to the one row and read back by restore-mark and by SQL; the table stays one row"
+  (list (list 1 '((1 1))) (list (- (expt 2 63) 1) (list (list 1 (- (expt 2 63) 1)))) (list 1234 '((1 1234))))
+  (attempt
+   (lambda ()
+     (with-store "mark-set.db"
+       (lambda (w r p)
+         (map (lambda (m)
+                (w (lambda (tx) (set-restore-mark! tx m)))
+                (list (ok-of (r restore-mark)) (ok-of (r mark-by-sql))))
+              (list 1 (- (expt 2 63) 1) 1234)))))))
+
+(test-equal "set-restore-mark!: 0, 2^63, -1, an inexact 5.0, 3/2, a string and #f are each an assertion violation of set-restore-mark! naming the mark sent, before any statement; the mark is as it was"
+  (list (map (lambda (m) (list 'assertion 'set-restore-mark! (list m)))
+             (list 0 (expt 2 63) -1 5.0 3/2 "5" #f))
+        #t)
+  (attempt
+   (lambda ()
+     (with-store "mark-bounds.db"
+       (lambda (w r p)
+         (let* ((before (ok-of (r mark-by-sql)))
+                (seen (map (lambda (m)
+                             (car (rolled-back w (lambda (tx) (violation-of (lambda () (set-restore-mark! tx m))))
+                                               (lambda (tx) #f))))
+                           (list 0 (expt 2 63) -1 5.0 3/2 "5" #f))))
+           (list (map cadr seen) (equal? before (ok-of (r mark-by-sql))))))))))
+
 ;;; Migration 9 on a file at version 8
 
 (test-equal "migration 9 on a file at version 8: its link row reads #f type and target, its other columns as they were; a link made after writes both; a target of 15 or 17 bytes is refused"
-  (list '(applied (9) #f 9)
+  (list '(applied (9 10) #f 10)
         '((1 "create" 1 1 10 #f #f) (2 "create" 2 1 11 #f #f) (3 "link" 1 1 12 #f #f) (4 "link" 1 1 13 "mentions" 2))
         '((raised (sqlite constraint)) (raised (sqlite constraint))))
   (attempt
@@ -4517,9 +4641,9 @@
 
 ;;; The feed's statements, their text and their plans
 
-(test-equal "statements: the feed's three have exactly the decided text: the newest row by ORDER BY seq DESC LIMIT 1, no aggregate; the row at a seq by the key; the page, the list's columns of a node joined only where it is not purged, by the owner and the id, then the change's, then its newest snapshot's revision"
-  (list "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1"
-        "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? AND seq = ?"
+(test-equal "statements: the feed's three have exactly the decided text: the newest row by ORDER BY seq DESC LIMIT 1, no aggregate; the row at a seq by the key, each the whole row, type and target last (slice 9a: the digest covers them); the page, the list's columns of a node joined only where it is not purged, by the owner and the id, then the change's, then its newest snapshot's revision"
+  (list "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1"
+        "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? AND seq = ?"
         (string-append "SELECT n.id, n.owner, n.author, n.kind, n.title, n.content_type, n.props, n.revision, n.created, n.updated, n.state, n.parent,"
                        " c.seq, c.op, c.node, c.revision, c.created, c.type, c.target,"
                        " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"

@@ -970,8 +970,8 @@
 (define first-only (list (car migrations)))
 
 ;; objects in the shipped schema: accounts, api_keys, the index, and the
-;; automatic indexes of the primary and unique keys, then migration 3, migration 5's index, migration 6's two and migration 7's two (a WITHOUT ROWID table's key has no row of its own), then migration 8's six: the view, the index and its four tables, data, idx, docsize and config (counted from sqlite_schema: 25).
-(define shipped-objects 25)
+;; automatic indexes of the primary and unique keys, then migration 3, migration 5's index, migration 6's two and migration 7's two (a WITHOUT ROWID table's key has no row of its own), then migration 8's six: the view, the index and its four tables, data, idx, docsize and config; then migration 10's table, whose INTEGER PRIMARY KEY is its rowid and has no index (counted from sqlite_schema: 26).
+(define shipped-objects 26)
 
 (let ((p (path "m-missing.db")))
   (clean! p)
@@ -1360,7 +1360,7 @@
 (let ((p (path "m-v3.db")))
   (clean! p)
   (test-equal "migration 4: a file at version 3 holding nodes with snapshots migrates to 4; every node is active and still reads its body"
-    (list '(applied (4 5 6 7 8 9) #f 9)
+    (list '(applied (4 5 6 7 8 9 10) #f 10)
           '((1 "active" "first v2") (2 "active" "second v1"))
           '(constraint ok))
     (attempt
@@ -1393,7 +1393,7 @@
 (let ((p (path "m-v4.db")))
   (clean! p)
   (test-equal "migration 5: a file at version 4 holding nodes with snapshots migrates to 5; every parent is NULL and every node still reads its body"
-    (list '(applied (5 6 7 8 9) #f 9)
+    (list '(applied (5 6 7 8 9 10) #f 10)
           '((1 1 "first v2") (2 1 "second v1"))
           '(constraint constraint ok))
     (attempt
@@ -1427,7 +1427,7 @@
 (let ((p (path "m-v5.db")))
   (clean! p)
   (test-equal "migration 6: a file at version 5 holding nodes migrates to 6; it has no links, the table and its index are there, and the key, the foreign keys and STRICT hold"
-    (list '(applied (6 7 8 9) #f 9)
+    (list '(applied (6 7 8 9 10) #f 10)
           0
           '(("links" "table") ("links_target" "index"))
           '(constraint constraint constraint constraint ok constraint))
@@ -1459,6 +1459,72 @@
                              (refused-kind db ins acct n1 "related" n2)
                              (refused-kind db ins acct n1 "related" n2))))))
          (list (list (car r) (cadr r) (caddr r) (cadddr r)) (car got) (cadr got) bad))))))
+
+;;; migration 10: the restore mark (slice 9a)
+
+;; restores-of : String -> (List ...)
+;; The file's restores table, read-only: its rows as (id mark), by id.
+(define (restores-of p)
+  (with-db (open-techo-db p 'read-only)
+    (lambda (db) (rows db "SELECT id, mark FROM restores ORDER BY id"))))
+
+;; mark-shape : (List ...) -> (U (List Boolean Boolean) Any)
+;; Of restores-of's rows: one row, id 1, its mark an exact integer in 1 to
+;; 2^63 - 1, and odd. Anything else comes back as it was.
+(define (mark-shape rs)
+  (if (and (= (length rs) 1) (equal? (car (car rs)) 1))
+      (let ((m (cadr (car rs))))
+        (list (and (integer? m) (exact? m) (<= 1 m) (< m (expt 2 63))) (and (integer? m) (odd? m))))
+      rs))
+
+(let ((p (path "m-v9.db")))
+  (clean! p)
+  (test-equal "migration 10: a file at version 9 holding a change row migrates to 10; restores is one row, id 1, its mark in 1 to 2^63 - 1 and odd; the change row is as it was; the table is STRICT"
+    (list '(applied (10) #f 10)
+          '(#t #t)
+          '((1 1 "create" 7))
+          '(("restores" "table")))
+    (attempt
+     (lambda ()
+       (migrate! p (filter (lambda (m) (<= (car m) 9)) migrations))
+       (with-db (plain p)
+         (lambda (db)
+           (execute! db "PRAGMA foreign_keys = off")
+           (execute! db "INSERT INTO accounts(id, username, email, password_hash, created) VALUES (x'01010101010101010101010101010101', 'a', 'a@x', 'h', 1)")
+           (execute! db "INSERT INTO changes(owner, seq, node, revision, op, created) VALUES (x'01010101010101010101010101010101', 1, x'0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a', 1, 'create', 7)")))
+       (let ((r (migrate! p migrations)))
+         (list (list (car r) (cadr r) (caddr r) (cadddr r))
+               (mark-shape (restores-of p))
+               (with-db (open-techo-db p 'read-only)
+                 (lambda (db) (rows db "SELECT seq, revision, op, created FROM changes")))
+               (with-db (open-techo-db p 'read-only)
+                 (lambda (db) (rows db "SELECT name, type FROM sqlite_schema WHERE name = 'restores' AND sql LIKE '%) STRICT'"))))))))
+  (test-equal "migration 10: the table takes no second row, by its key (id 1 again) or its CHECK (id 2, or none given), and no mark NULL or of text; the row and its mark are as they were"
+    (list '(constraint constraint constraint constraint constraint ok) #t)
+    (attempt
+     (lambda ()
+       (let* ((before (restores-of p))
+              (bad (with-db (open-techo-db p 'read-write 0)
+                     (lambda (db)
+                       (list (refused-kind db "INSERT INTO restores (id, mark) VALUES (1, 5)")
+                             (refused-kind db "INSERT INTO restores (id, mark) VALUES (2, 5)")
+                             (refused-kind db "INSERT INTO restores (mark) VALUES (5)")
+                             (refused-kind db "UPDATE restores SET mark = NULL WHERE id = 1")
+                             (refused-kind db "UPDATE restores SET mark = 'x' WHERE id = 1")
+                             (refused-kind db "UPDATE restores SET mark = mark WHERE id = 1"))))))
+         (list bad (equal? before (restores-of p))))))))
+
+(let ((ps (map path '("m-mark-1.db" "m-mark-2.db" "m-mark-3.db"))))
+  (for-each clean! ps)
+  (test-equal "migration 10: three new files, each migrated on its own, each get one mark, in range and odd, and no two the same (a chance of 3 in 2^62 that this is wrong)"
+    (list '((#t #t) (#t #t) (#t #t)) 3)
+    (attempt
+     (lambda ()
+       (for-each (lambda (p) (migrate! p migrations)) ps)
+       (let ((rs (map restores-of ps)))
+         (list (map mark-shape rs)
+               (let ((marks (map cadar rs)))
+                 (length (fold-left (lambda (acc m) (if (member m acc) acc (cons m acc))) '() marks)))))))))
 
 ;;; wal-size-limit
 

@@ -179,7 +179,16 @@
           ;; 0.5 s a column on 6 million rows, not one page more).
           (list 9 "a link's change names its other end"
                 (list "ALTER TABLE changes ADD COLUMN target BLOB CHECK (target IS NULL OR length(target) = 16)"
-                      "ALTER TABLE changes ADD COLUMN type TEXT"))))
+                      "ALTER TABLE changes ADD COLUMN type TEXT"))
+          ;; Slice 9a. The file's restore mark, one row, id 1: every cursor
+          ;; carries it, and `techo restore` and `techo backup` write a new
+          ;; one, so a cursor from before is expired (ADR-0004, amended
+          ;; 2026-11-30). Seeded at random, below 2^63 and odd, so never 0:
+          ;; a backup from before this migration, restored and then
+          ;; migrated, gets a mark of its own, not the live file's.
+          (list 10 "the restore mark"
+                (list "CREATE TABLE restores (id INTEGER PRIMARY KEY CHECK (id = 1), mark INTEGER NOT NULL) STRICT"
+                      "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)"))))
 
   ;; latest-version : (Listof Migration) -> Natural
   (define (latest-version ms)

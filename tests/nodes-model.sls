@@ -159,11 +159,12 @@
 ;;; latest, and its new items are held to the log's new rows and the world
 ;;; after the request; one request in four is followed by a probe, drawn
 ;;; by a generator of the feed's own (so a seed makes the same requests it
-;;; made before): one of 15 refused afters and limits (400, no job), one of
-;;; three expired cursors (410), or latest (its seq, and its cursor as an
+;;; made before): one of 17 refused afters and limits (400, no job), one of
+;;; five expired cursors (410), or latest (its seq, and its cursor as an
 ;;; after an empty page that gives it back). At each sequence's end each
 ;;; account's feed is read whole from no after, a page of 7, 37 or 100,
-;;; and held to the whole log in the final world.
+;;; and held to the whole log in the final world. Every cursor answered is
+;;; 64 digits and ends in the file's restore mark, read by SQL (slice 9a).
 ;;;
 ;;; A Twist stands between the decision and its performance. The run uses
 ;;; `as-planned`, which changes nothing; the suite's teeth pass a twisted
@@ -6673,14 +6674,23 @@
   ;;; link, on a link or an unlink row alone, its type and other end; node,
   ;;; the node as the list shows it NOW, without its body, and snapshot, its
   ;;; newest snapshot's revision; null once the node is purged, on every row
-  ;;; of it. latest is {"seq": the newest} alone. A page's cursor is a
-  ;;; string: an empty page's is the after sent, or the zero cursor, 48
-  ;;; zeros, for none. A cursor is 48 lower-case hex digits, three parts of
-  ;;; 16: the model writes one by hand only to send it refused or expired,
-  ;;; and reads latest's first two parts.
+  ;;; of it. latest is {"seq": the newest} alone. A cursor is 64 lower-case
+  ;;; hex digits, four parts of 16, the last the file's restore mark (slice
+  ;;; 9a), which the model reads by SQL and every cursor answered must end
+  ;;; in: an empty page's is the after sent, or the zero cursor of the mark,
+  ;;; 48 zeros then the mark, for none. The model writes one by hand only to
+  ;;; send it refused or expired, and reads latest's first two parts.
 
-  ;; zero-cursor : String     48 zeros
-  (define zero-cursor (make-string 48 #\0))
+  ;; zero-cursor : Natural -> String     48 zeros, then MARK in 16 digits
+  (define (zero-cursor mark) (string-append (make-string 48 #\0) (hex16 mark)))
+
+  ;; file-mark : Store -> Natural     the file's restore mark, by SQL
+  (define (file-mark store)
+    (run-read store (lambda (tx) (vector-ref (car (tx-query tx "SELECT mark FROM restores WHERE id = 1")) 0))))
+
+  ;; marked? : Any Natural -> Boolean     C is 64 characters ending in MARK's 16 digits
+  (define (marked? c mark)
+    (and (string? c) (= (string-length c) 64) (string=? (substring c 48 64) (hex16 mark))))
 
   ;; hex16 : Natural -> String     N's low 64 bits as 16 lower-case hex digits
   (define (hex16 n)
@@ -6735,16 +6745,17 @@
                                 '()))))
                 items)))
 
-  ;; feed-breaks : Handler World Tag (U String #f) Natural Natural Natural
+  ;; feed-breaks : Handler World Tag Natural (U String #f) Natural Natural Natural
   ;;               -> (values (Listof String) (U String #f) Natural (Listof Symbol))
   ;; TAG's feed read from AFTER, the cursor saved (#f: none), SEEN rows of
   ;; its log read already, LIMIT a page, page by page until a page is empty
   ;; or its last seq reaches its latest (the client's rule 6), at most
   ;; CAP pages. Each page's latest must be the log's newest seq; its items
-  ;; the log's next rows, each feed-expected's in W; an empty page's cursor
-  ;; the after sent, the zero cursor for none. Answers the breaks, the
-  ;; cursor to save, the rows read, and what was seen, for the counts.
-  (define (feed-breaks h w tag after seen limit cap)
+  ;; the log's next rows, each feed-expected's in W; its cursor 64 digits
+  ;; ending in MARK, the file's; an empty page's cursor the after sent, the
+  ;; zero cursor of MARK for none. Answers the breaks, the cursor to save,
+  ;; the rows read, and what was seen, for the counts.
+  (define (feed-breaks h w tag mark after seen limit cap)
     (let* ((log (world-changes-of w tag))
            (n (length log))
            (auth (feed-auth tag)))
@@ -6769,9 +6780,10 @@
                          (list (format "~a: the page's members are ~s, not items, cursor, latest" where (map car j))))
                      (if (equal? latest (list (cons "seq" n))) '()
                          (list (format "~a: latest is ~s; the model's newest seq is ~a" where latest n)))
-                     (if (string? cursor) '() (list (format "~a: the cursor ~s is no string" where cursor)))
-                     (if (and (null? page) (not (equal? cursor (or after zero-cursor))))
-                         (list (format "~a: an empty page's cursor is ~s, not the after sent, ~s" where cursor (or after zero-cursor)))
+                     (if (marked? cursor mark) '()
+                         (list (format "~a: the cursor ~s is not 64 digits ending in the file's mark, ~a" where cursor (hex16 mark))))
+                     (if (and (null? page) (not (equal? cursor (or after (zero-cursor mark)))))
+                         (list (format "~a: an empty page's cursor is ~s, not the after sent, ~s" where cursor (or after (zero-cursor mark))))
                          '())
                      (if (<= (length page) limit) '()
                          (list (format "~a: ~a items, over the limit" where (length page))))
@@ -6792,36 +6804,44 @@
                                    cursor seen aims)
                            (loop cursor seen (+ pages 1) aims))))))))))))
 
-  ;; feed-probes : Natural (U Natural #f) -> (Listof (List Symbol String Natural (U String #f)))
+  ;; feed-probes : Natural (U Natural #f) Natural -> (Listof (List Symbol String Natural (U String #f)))
   ;; The refused and expired requests a step may add, for an account of N
-  ;; rows, DIGEST a 32-bit number the run drew: each name, its query, and
-  ;; the status and code the plan answers. A malformed after or limit, and
-  ;; either twice, are the 400 before any job; a cursor ahead of the
-  ;; newest, one at the newest with a digest drawn (not the row's, but by
-  ;; a chance of 2^-64), and one of seq 0 that is not the zero cursor, the
-  ;; 410.
-  (define (feed-probes n digest)
+  ;; rows, DIGEST a 32-bit number the run drew, MARK the file's: each name,
+  ;; its query, and the status and code the plan answers. A malformed
+  ;; after or limit, and either twice, are the 400 before any job: 63 or 65
+  ;; digits, capitals, a -, a +, #x, a / or an @, a part of 2^63, resume
+  ;; above newest, and 48 characters that slice 8 refused too. The 410,
+  ;; each but the last of the file's mark: a cursor ahead of the newest,
+  ;; one at the newest with a digest drawn (not the row's, but by a chance
+  ;; of 2^-64), one of seq 0 that is not the zero cursor, a cursor of
+  ;; slice 8 (48 digits it took: its zero cursor), and the zero cursor of
+  ;; a mark not the file's (slice 9a).
+  (define (feed-probes n digest mark)
     (append
      (map (lambda (p) (list (car p) (cdr p) 400 "invalid_request"))
-          (list (cons 'feed-400-after-47 (string-append "after=" (make-string 47 #\0)))
-                (cons 'feed-400-after-49 (string-append "after=" (make-string 49 #\0)))
-                (cons 'feed-400-after-capitals (string-append "after=" (hex16 0) (hex16 0) "ABCDEF0123456789"))
-                (cons 'feed-400-after-minus (string-append "after=-" (make-string 47 #\0)))
-                (cons 'feed-400-after-plus (string-append "after=%2B" (make-string 47 #\0)))
-                (cons 'feed-400-after-radix (string-append "after=%23x" (make-string 46 #\0)))
-                (cons 'feed-400-after-slash (string-append "after=" (make-string 20 #\0) "%2F" (make-string 27 #\0)))
-                (cons 'feed-400-after-at (string-append "after=" (make-string 20 #\0) "%40" (make-string 27 #\0)))
-                (cons 'feed-400-after-2^63 (string-append "after=8000000000000000" "8000000000000000" (hex16 0)))
-                (cons 'feed-400-after-resume-above (string-append "after=" (hex16 2) (hex16 1) (hex16 0)))
+          (list (cons 'feed-400-after-63 (string-append "after=" (make-string 63 #\0)))
+                (cons 'feed-400-after-65 (string-append "after=" (make-string 65 #\0)))
+                (cons 'feed-400-after-capitals (string-append "after=" (hex16 0) (hex16 0) "ABCDEF0123456789" (hex16 mark)))
+                (cons 'feed-400-after-minus (string-append "after=-" (make-string 63 #\0)))
+                (cons 'feed-400-after-plus (string-append "after=%2B" (make-string 63 #\0)))
+                (cons 'feed-400-after-radix (string-append "after=%23x" (make-string 62 #\0)))
+                (cons 'feed-400-after-slash (string-append "after=" (make-string 20 #\0) "%2F" (make-string 43 #\0)))
+                (cons 'feed-400-after-at (string-append "after=" (make-string 20 #\0) "%40" (make-string 43 #\0)))
+                (cons 'feed-400-after-2^63 (string-append "after=8000000000000000" "8000000000000000" (hex16 0) (hex16 mark)))
+                (cons 'feed-400-after-mark-2^63 (string-append "after=" (hex16 0) (hex16 0) (hex16 0) "8000000000000000"))
+                (cons 'feed-400-after-resume-above (string-append "after=" (hex16 2) (hex16 1) (hex16 0) (hex16 mark)))
+                (cons 'feed-400-after-48-capitals (string-append "after=" (hex16 0) (hex16 0) "ABCDEF0123456789"))
                 (cons 'feed-400-after-empty "after=")
-                (cons 'feed-400-after-twice (string-append "after=" zero-cursor "&after=" zero-cursor))
+                (cons 'feed-400-after-twice (string-append "after=" (zero-cursor mark) "&after=" (zero-cursor mark)))
                 (cons 'feed-400-limit-0 "limit=0")
                 (cons 'feed-400-limit-junk "limit=x")
                 (cons 'feed-400-limit-twice "limit=5&limit=5")))
-     (list (list 'feed-410-ahead (string-append "after=" (hex16 0) (hex16 (+ n 1)) (hex16 0)) 410 "cursor_expired")
-           (list 'feed-410-seq-0-digest (string-append "after=" (hex16 0) (hex16 0) (hex16 5)) 410 "cursor_expired"))
+     (list (list 'feed-410-ahead (string-append "after=" (hex16 0) (hex16 (+ n 1)) (hex16 0) (hex16 mark)) 410 "cursor_expired")
+           (list 'feed-410-seq-0-digest (string-append "after=" (hex16 0) (hex16 0) (hex16 5) (hex16 mark)) 410 "cursor_expired")
+           (list 'feed-410-slice-8 (string-append "after=" (make-string 48 #\0)) 410 "cursor_expired")
+           (list 'feed-410-other-mark (string-append "after=" (zero-cursor (if (= mark 1) 3 1))) 410 "cursor_expired"))
      (if (> n 0)
-         (list (list 'feed-410-other-digest (string-append "after=" (hex16 n) (hex16 n) (hex16 digest)) 410
+         (list (list 'feed-410-other-digest (string-append "after=" (hex16 n) (hex16 n) (hex16 digest) (hex16 mark)) 410
                      "cursor_expired"))
          '())))
 
@@ -6836,12 +6856,13 @@
           (list (format "the feed of ~a, GET ~a: the plan answers ~a ~s; the handlers ~a ~s"
                         tag target (caddr probe) (cadddr probe) (answer-status a) code)))))
 
-  ;; latest-breaks : Handler World Tag -> (Listof String)
+  ;; latest-breaks : Handler World Tag Natural -> (Listof String)
   ;; GET /v1/changes/latest as TAG: 200 and exactly {"cursor", "seq"}, seq
-  ;; the log's newest, the cursor 48 digits whose first two parts are that
-  ;; seq (the zero cursor for none); then that cursor as after: an empty
-  ;; page that gives it back, its latest the same seq.
-  (define (latest-breaks h w tag)
+  ;; the log's newest, the cursor 64 digits whose first two parts are that
+  ;; seq and whose last is MARK, the file's (the zero cursor of MARK for
+  ;; none); then that cursor as after: an empty page that gives it back,
+  ;; its latest the same seq.
+  (define (latest-breaks h w tag mark)
     (let* ((n (length (world-changes-of w tag)))
            (a (exchange h 'GET "/v1/changes/latest" (list (feed-auth tag))))
            (j (answer-json a))
@@ -6849,9 +6870,9 @@
            (where (format "the feed of ~a, GET /v1/changes/latest" tag)))
       (cond
        ((not (and (= (answer-status a) 200) (list? j) (equal? (map car j) '("cursor" "seq"))
-                  (equal? (member-or j "seq" #f) n) (string? c) (= (string-length c) 48)
+                  (equal? (member-or j "seq" #f) n) (marked? c mark)
                   (string=? (substring c 0 32) (string-append (hex16 n) (hex16 n)))
-                  (or (> n 0) (string=? c zero-cursor))))
+                  (or (> n 0) (string=? c (zero-cursor mark)))))
         (list (format "~a: ~a ~s; the model's newest seq is ~a" where (answer-status a) j n)))
        (else
         (let* ((b (exchange h 'GET (string-append "/v1/changes?after=" c) (list (feed-auth tag))))
@@ -7564,11 +7585,19 @@
            ;; the same as before the feed was checked.
            (feed-saved (vector #f #f))
            (feed-seen (vector 0 0))
-           (feed-rng (make-rng (+ seed 1000003))))
+           (feed-rng (make-rng (+ seed 1000003)))
+           ;; The file's restore mark, read by SQL once the store is
+           ;; reset; no request changes it (slice 9a).
+           (mark-cell (vector #f)))
 
       (define (count! t k) (hashtable-update! t k (lambda (c) (+ c 1)) 0))
 
       (define (tag-index tag) (if (eq? tag 'a) 0 1))
+
+      ;; mark : -> Natural     the file's restore mark, read once
+      (define (mark)
+        (or (vector-ref mark-cell 0)
+            (let ((m (file-mark store))) (vector-set! mark-cell 0 m) m)))
 
       ;; feed-step-breaks : World Event Natural -> (Listof String)
       ;; After a request that agreed: when it made a write job, each
@@ -7586,7 +7615,7 @@
                           acc
                           (let ((k (tag-index (car tags))))
                             (let-values (((breaks cursor seen seen-aims)
-                                          (feed-breaks h w (car tags) (vector-ref feed-saved k) (vector-ref feed-seen k)
+                                          (feed-breaks h w (car tags) (mark) (vector-ref feed-saved k) (vector-ref feed-seen k)
                                                        100 100)))
                               (vector-set! feed-saved k cursor)
                               (vector-set! feed-seen k seen)
@@ -7599,11 +7628,11 @@
                     '()
                     (let* ((tag (event-tag e))
                            (n (length (world-changes-of w tag)))
-                           (probes (feed-probes n (feed-rng)))
+                           (probes (feed-probes n (feed-rng) (mark)))
                            (pick (rng-below! feed-rng (+ 1 (length probes)))))
                       (set! requests (+ requests 1))
                       (if (= pick (length probes))
-                          (begin (count! aims 'feed-latest) (latest-breaks h w tag))
+                          (begin (count! aims 'feed-latest) (latest-breaks h w tag (mark)))
                           (let ((p (list-ref probes pick)))
                             (count! aims (car p))
                             (probe-breaks h tag p)))))))
@@ -7620,7 +7649,7 @@
           (let each ((tags '(a b)))
             (if (null? tags)
                 '()
-                (let-values (((breaks cursor seen seen-aims) (feed-breaks h w (car tags) #f 0 limit 2000)))
+                (let-values (((breaks cursor seen seen-aims) (feed-breaks h w (car tags) (mark) #f 0 limit 2000)))
                   (count! aims 'feed-whole-read)
                   (for-each (lambda (a) (case a
                                           ((feed-null-before-purge) (count! aims 'feed-whole-null-before-purge))

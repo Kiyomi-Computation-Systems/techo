@@ -207,8 +207,11 @@ be built as written.
 3. **The set-aside file has a new name each run:**
    `LIVE.before-restore-<UTC time>`. A fixed name that refuses told the
    person to delete the only copy of the old database after a kill.
-4. **A run after a kill resumes.** No live file and a whole `LIVE.part`:
-   carry on from the rename.
+4. **A run after a kill starts over from FILE** (the owner, 2026-11-30,
+   replacing "resumes"). A `LIVE.part` left behind, whole or not, is
+   removed and FILE copied again: the part may be a copy of another backup.
+   A failed rename into place removes the copy too, and says where the old
+   database is.
 5. **Side files are checked.** With the lock held, and when no live file is
    there: a `LIVE-wal` or `LIVE-journal` left is a refusal. A journal of a
    killed copy beside a restored file led, by Techo's own advice, to an
@@ -306,6 +309,15 @@ Backup, with a unique name, is a straight line and needs no table.
 | R6 | One foreign call to libc for the directory sync and the no-replace rename, Techo's first | yes; no sync, and a check-then-rename | Yes |
 | R7 | Changes 2, 3 and 11 alter B3 and B4 as decided: a random seed, a dated set-aside name, a zero cursor that can expire | accept; other | Accept |
 | R8 | `--scrub` on a copy below version 8 (no index yet) | refuse; do nothing | Refuse |
+
+### Decided in the build (the owner, 2026-11-30)
+
+- No resume: change 4 above.
+- A set-aside file given as FILE stays refused. To undo a restore, copy
+  `LIVE.before-restore-<time>` to another name and restore the copy.
+- The mark is written before the switch to WAL (the table's builder): the
+  other order leaves, after a kill, a copy that looks whole with the
+  backup's own mark.
 
 ### Not checked by anyone (added)
 

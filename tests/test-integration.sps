@@ -270,14 +270,15 @@
 
 ;; The shipped schema, as the file's facts count it: accounts, api_keys, the
 ;; index, and the automatic indexes of the primary and unique keys, and migration 5's index;
-;; migration 8 adds six: the view, the index and its four tables.
+;; migration 8 adds six: the view, the index and its four tables; migration
+;; 10 one, restores, whose key is its rowid.
 (define shipped-latest (latest-version migrations))
-(define shipped-objects 25)
+(define shipped-objects 26)
 ;; A version no shipped migration reaches: what "a file from a newer Techo" holds.
 (define ahead-version (+ shipped-latest 1))
 (define shipped-tables '("accounts" "api_keys" "changes" "links" "node_tags" "nodes"
                          "nodes_fts" "nodes_fts_config" "nodes_fts_data" "nodes_fts_docsize" "nodes_fts_idx"
-                         "revisions"))
+                         "restores" "revisions"))
 
 ;; applied-lines : (Listof Natural) -> (Listof String)
 ;; The lines `techo migrate` prints for the versions it applied.
@@ -2196,8 +2197,19 @@
 (define (fd-doc title)
   (string-append "{\"kind\":\"note\",\"title\":\"" title "\",\"body\":\"b\",\"content_type\":\"text/plain\"}"))
 
-;; fd-zero : String     the cursor before any change, 48 zeros, written here
-(define fd-zero (make-string 48 #\0))
+;; fd-hex16 : Natural -> String     N as 16 lower-case hex digits, written here
+(define (fd-hex16 n)
+  (let ((s (string-downcase (number->string n 16))))
+    (string-append (make-string (- 16 (string-length s)) #\0) s)))
+
+;; fd-mark : -> (U String Any)
+;; The file's restore mark as a cursor's last 16 digits, as observed by
+;; SQL after `techo migrate`; what was observed when it is no number.
+(define (fd-mark) (let ((m (obs "fd:mark"))) (if (and (integer? m) (exact? m) (>= m 0)) (fd-hex16 m) m)))
+
+;; fd-zero : -> (U String Any)
+;; The cursor before any change, 48 zeros then the file's mark, written here
+(define (fd-zero) (let ((m (fd-mark))) (if (string? m) (string-append (make-string 48 #\0) m) m)))
 
 ;; observe-feed! : String -> Void
 ;; The issue's four acceptance cases (#21), as a client meets them over
@@ -2209,7 +2221,9 @@
 ;; checkpoint lost, reads it again from its prior cursor and sees the same
 ;; items, though another device wrote between; (4) an empty account gets
 ;; the zero cursor and seq 0, then sees its first create. Then a cursor
-;; ahead of the newest (410), a malformed one (400), and no key (401).
+;; ahead of the newest (410), a malformed one (400), no key (401), and a
+;; cursor of slice 8, 48 digits (410). Every cursor carries the file's
+;; restore mark (slice 9a), read by SQL once migrate has made the file.
 (define (observe-feed! dir)
   (define db (string-append dir "/feed.db"))
   (define env (list (string-append "TECHO_DB_PATH=" db)))
@@ -2217,6 +2231,9 @@
     (id-of-added (run-cli-in dir name (string-append pw "\n") '() env
                              (list "user" "add" "--username" user "--email" (string-append user "@example.com")))))
   (obs-set! "fd:migrate" (car (run-cli-in dir "fdmigrate" "" '() env '("migrate"))))
+  (obs-set! "fd:mark" (attempt (lambda ()
+                                 (with-db (open-techo-db db 'read-only)
+                                   (lambda (c) (vector-ref (query-row c "SELECT mark FROM restores WHERE id = 1") 0))))))
   (obs-set! "fd:a-id" (add! "fd-add-a" nd-fd-a "feeda"))
   (obs-set! "fd:b-id" (add! "fd-add-b" nd-fd-b "feedb"))
   (with-server dir "fdsrv" db #f
@@ -2270,7 +2287,9 @@
         (call! kb "fd:b-page1" 'get (string-append "/v1/changes?after=" (cursor-of "fd:b-page0")) '() #f)
         (g! "fd:a-all" "/v1/changes?limit=100")
         ;; --- the refusals
-        (g! "fd:ahead" (string-append "/v1/changes?after=" (make-string 16 #\0) "00000000000003e7" (make-string 16 #\0)))
+        (g! "fd:ahead" (string-append "/v1/changes?after=" (make-string 16 #\0) "00000000000003e7" (make-string 16 #\0)
+                                      (let ((m (fd-mark))) (if (string? m) m "nomark"))))
+        (g! "fd:old" (string-append "/v1/changes?after=" (make-string 16 #\0) "0000000000000001" (make-string 16 #\0)))
         (g! "fd:bad" "/v1/changes?after=nope")
         (call! #f "fd:no-key" 'get "/v1/changes" '() #f)))))
 
@@ -4404,8 +4423,8 @@
           (list (first-rev "fd:crash-a") (first-rev "fd:crash-b")))))
 
 (test-equal "feed (#21, case 4): an empty account gets the zero cursor and seq 0, and an empty page that gives it back with latest seq 0; then, from that cursor, its first create; the other account's feed never shows it"
-  (list (list 200 fd-zero 0)
-        (list 200 '() fd-zero '(("seq" . 0)))
+  (list (list 200 (fd-zero) 0)
+        (list 200 '() (fd-zero) '(("seq" . 0)))
         201
         (list 200 (list (list 1 "create" (fd-id 7) "active")) '(("seq" . 1)))
         #f)
@@ -4416,12 +4435,21 @@
         (list (lg-st "fd:b-page1") (fd-items "fd:b-page1") (jget (nd-j "fd:b-page1") "latest"))
         (let ((is (fd-items "fd:a-all"))) (and (list? is) (exists (lambda (i) (equal? (caddr i) (fd-id 7))) is)))))
 
-(test-equal "feed: a cursor ahead of the newest is 410 cursor_expired; a malformed one 400 invalid_request; no key 401"
-  (list (pw-problem 410 "cursor_expired") (pw-problem 400 "invalid_request") (pw-problem 401 "unauthorized"))
-  (list (pw-got "fd:ahead") (pw-got "fd:bad") (pw-got "fd:no-key")))
+(test-equal "feed: a cursor ahead of the newest is 410 cursor_expired; a malformed one 400 invalid_request; no key 401; a cursor of slice 8 (48 digits) 410 cursor_expired"
+  (list (pw-problem 410 "cursor_expired") (pw-problem 400 "invalid_request") (pw-problem 401 "unauthorized")
+        (pw-problem 410 "cursor_expired"))
+  (list (pw-got "fd:ahead") (pw-got "fd:bad") (pw-got "fd:no-key") (pw-got "fd:old")))
+
+(test-equal "feed: the file has a restore mark, in 1 to 2^63 - 1, and every cursor the server answered is 64 digits ending in it: latest's, a page's, an empty page's, both accounts'"
+  (list #t (map (lambda (k) #t) '("fd:start" "fd:c1" "fd:replay1" "fd:crash-b" "fd:a-all" "fd:b-latest" "fd:b-page0" "fd:b-page1")))
+  (let ((m (obs "fd:mark")))
+    (list (and (integer? m) (exact? m) (<= 1 m) (< m (expt 2 63)))
+          (map (lambda (k) (let ((c (jget (nd-j k) "cursor")))
+                             (and (string? c) (= (string-length c) 64) (equal? (substring c 48 64) (fd-mark)))))
+               '("fd:start" "fd:c1" "fd:replay1" "fd:crash-b" "fd:a-all" "fd:b-latest" "fd:b-page0" "fd:b-page1")))))
 
 (test-equal "feed: the server's log holds no query string and no cursor; each feed request is a line on /v1/changes or /v1/changes/latest"
-  (list #f #f 10 3)
+  (list #f #f 11 3)
   (let ((o (obs "fdsrv:out")))
     (if (string? o)
         (list (exists (lambda (l) (contains? l "?")) (request-lines o))

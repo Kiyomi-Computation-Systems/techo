@@ -10,12 +10,12 @@
 ;;; tests/test-node-store.sps reads the list, and reads this file for SQL
 ;;; written anywhere else.
 ;;;
-;;; Every statement but `node-in-use?`'s, the INSERTs, `SELECT changes()`
-;;; and the search index's rebuild, count and check names the owner in its
-;;; WHERE (ADR-0003, H19): another account's node is a node that is not
-;;; there. A snapshot has no owner column; it is reached through its node's
-;;; owner, by a join. No statement holds an OR: a filter is a coalesce or a
-;;; CASE.
+;;; Every statement but `node-in-use?`'s, the INSERTs, `SELECT changes()`,
+;;; the search index's rebuild, count and check, and the restore mark's
+;;; read and write names the owner in its WHERE (ADR-0003, H19): another
+;;; account's node is a node that is not there. A snapshot has no owner
+;;; column; it is reached through its node's owner, by a join. No
+;;; statement holds an OR: a filter is a coalesce or a CASE.
 ;;;
 ;;; A link (slice 5b) is a row of `links`: owner, source, type, target, created.
 ;;; It bumps no node's revision and writes no snapshot; it writes a change row
@@ -67,6 +67,14 @@
 ;;; link's type and other end (migration 9); every other row, and a link
 ;;; row from before it, names neither. No statement on `changes` holds
 ;;; both min and max: together they read every row of the owner (traps.md).
+;;; The newest row and the row at a seq are read whole, type and target
+;;; too: the feed's digest covers the whole row (slice 9a). A link's type
+;;; is at most 254 bytes of UTF-8, which `insert-change!` holds.
+;;;
+;;; The restore mark (slice 9a) is the one row of `restores` (migration
+;;; 10), the file's, not an account's: `restore-mark` reads it, and
+;;; `set-restore-mark!` writes a new one, 1 to 2^63 - 1. Every cursor the
+;;; feed answers carries it.
 ;;;
 ;;; No condition raised here carries a title, a body, props, a tag or a
 ;;; search's match text: a job's raise is logged whole. A refused write
@@ -89,11 +97,12 @@
 ;;;               tags)
 ;;;     body: (U String #f), #f in a list page
 ;;;     tags: (U String #f), the JSON array as stored; #f in a list page
-;;;   ChangeRow = (seq created id revision op)
-;;;     a row of `changes`, as change-at and changes-newest answer it: seq:
-;;;     Natural, the owner's number  created: Natural (whole milliseconds)
-;;;     id: Bytevector (16), the node's  revision: Natural, the change's
-;;;     op: String
+;;;   ChangeRow = (seq created id revision op type target)
+;;;     a row of `changes`, whole, as change-at and changes-newest answer
+;;;     it: seq: Natural, the owner's number  created: Natural (whole
+;;;     milliseconds)  id: Bytevector (16), the node's  revision: Natural,
+;;;     the change's  op: String  type: (U String #f)  target: (U Bytevector
+;;;     #f), as in a FeedRow
 ;;;   FeedRow = (seq op id revision created type target snapshot node)
 ;;;     a row of a page: seq, op, id, revision, created as in a ChangeRow
 ;;;     type: (U String #f)  target: (U Bytevector #f), a link's type and
@@ -111,6 +120,7 @@
           rarest-first tag-counts tagged-query
           search-page rebuild-index! index-intact?
           changes-newest change-at changes-page
+          restore-mark set-restore-mark!
           node-store-statements
           node? node-id node-owner node-author node-kind node-title node-body
           node-content-type node-props node-revision node-created node-updated
@@ -119,7 +129,7 @@
           snapshot-title snapshot-body snapshot-content-type snapshot-props
           snapshot-created snapshot-tags
           change-row? change-row-seq change-row-created change-row-id
-          change-row-revision change-row-op
+          change-row-revision change-row-op change-row-type change-row-target
           feed-row? feed-row-seq feed-row-op feed-row-id feed-row-revision
           feed-row-created feed-row-type feed-row-target feed-row-snapshot
           feed-row-node)
@@ -177,13 +187,17 @@
   ;; change-row-seq, change-row-created, change-row-revision : ChangeRow -> Natural
   ;; change-row-id : ChangeRow -> Bytevector
   ;; change-row-op : ChangeRow -> String
+  ;; change-row-type : ChangeRow -> (U String #f)
+  ;; change-row-target : ChangeRow -> (U Bytevector #f)
   (define-record-type (change-row make-change-row change-row?)
     (sealed #t)
     (fields (immutable seq change-row-seq)
             (immutable created change-row-created)
             (immutable id change-row-id)
             (immutable revision change-row-revision)
-            (immutable op change-row-op)))
+            (immutable op change-row-op)
+            (immutable type change-row-type)
+            (immutable target change-row-target)))
 
   ;; feed-row? : Any -> Boolean
   ;; feed-row-seq, feed-row-revision, feed-row-created : FeedRow -> Natural
@@ -536,9 +550,9 @@
      ;; node by nodes_owner and its snapshot's revision by the snapshots'
      ;; key; its tags are tags-of's. Never a body.
      (cons 'changes-newest
-           "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1")
+           "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1")
      (cons 'change-at
-           "SELECT seq, created, node, revision, op FROM changes WHERE owner = ? AND seq = ?")
+           "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? AND seq = ?")
      (cons 'changes-page
            (string-append "SELECT " node-small ", c.seq, c.op, c.node, c.revision, c.created, c.type, c.target,"
                           " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
@@ -687,7 +701,11 @@
      ;; The check is a write: with rank 1 it reads the content too (B2).
      (cons 'rebuild-index "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')")
      (cons 'index-rows "SELECT count(*) FROM nodes_text")
-     (cons 'index-check "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")))
+     (cons 'index-check "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")
+     ;; The file's restore mark (slice 9a), its one row of `restores`: no
+     ;; owner, for the mark is the file's (ADR-0003, amended 2026-11-30).
+     (cons 'restore-mark "SELECT mark FROM restores WHERE id = 1")
+     (cons 'set-restore-mark "UPDATE restores SET mark = ? WHERE id = 1")))
 
   ;; statement : Symbol -> String
   ;; NAME's text in node-store-statements. An assertion violation, its
@@ -946,10 +964,10 @@
   ;;; The feed (slice 8)
 
   ;; row->change : (U (Vectorof Any) #f) -> (U ChangeRow #f)
-  ;; A row of: seq, created, node, revision, op.
+  ;; A row of: seq, created, node, revision, op, type, target; NULL as #f.
   (define (row->change r)
     (and r (make-change-row (vector-ref r 0) (vector-ref r 1) (vector-ref r 2)
-                            (vector-ref r 3) (vector-ref r 4))))
+                            (vector-ref r 3) (vector-ref r 4) (col (vector-ref r 5)) (col (vector-ref r 6)))))
 
   ;; changes-newest : Tx Bytevector -> (U ChangeRow #f)
   ;; owner -> the owner's newest change row, by ORDER BY seq DESC LIMIT 1:
@@ -964,6 +982,27 @@
   ;; past it.
   (define (change-at tx owner seq)
     (row->change (tx-query-row tx (statement 'change-at) owner seq)))
+
+  ;;; The restore mark (slice 9a)
+
+  ;; two63 : Natural
+  (define two63 (expt 2 63))
+
+  ;; restore-mark : Tx -> Natural
+  ;; The file's restore mark, its one row's (migration 10): 1 to 2^63 - 1.
+  ;; Every cursor the feed answers carries it. No owner: the mark is the
+  ;; file's, every account's cursors carry the same one.
+  (define (restore-mark tx)
+    (vector-ref (tx-query-row tx (statement 'restore-mark)) 0))
+
+  ;; set-restore-mark! : Tx Natural -> Void
+  ;; Writes MARK as the file's restore mark, so every cursor answered
+  ;; before is expired. MARK is an exact integer, 1 to 2^63 - 1, else an
+  ;; assertion violation naming it, before any statement.
+  (define (set-restore-mark! tx mark)
+    (unless (and (integer? mark) (exact? mark) (<= 1 mark) (< mark two63))
+      (assertion-violation 'set-restore-mark! "a restore mark is an exact integer, 1 to 2^63 - 1" mark))
+    (tx-execute! tx (statement 'set-restore-mark) mark))
 
   ;; changes-page : Tx Bytevector Natural Natural -> (Listof FeedRow)
   ;; owner after n -> up to N of the owner's change rows with seq above
@@ -1046,11 +1085,17 @@
   ;; number is max(seq) + 1 over the owner's rows, 1 for the first. TYPE
   ;; and TARGET are a link's type and other end, on a link's or an
   ;; unlink's row (slice 8); without them, or #f, both are NULL, as on
-  ;; every change of a node itself.
+  ;; every change of a node itself. A TYPE over 254 bytes of UTF-8 is an
+  ;; assertion violation naming its length (slice 9a): the feed's digest
+  ;; leads the field by its length in one byte, and 255 is NULL's.
   (define insert-change!
     (case-lambda
       ((tx owner id revision op now) (insert-change! tx owner id revision op now #f #f))
       ((tx owner id revision op now type target)
+       (when type
+         (let ((n (bytevector-length (string->utf8 type))))
+           (when (> n 254)
+             (assertion-violation 'insert-change! "a link's type is at most 254 bytes of UTF-8" n))))
        (tx-execute! tx (statement 'insert-change)
                     owner id revision op now (or type sql-null) (or target sql-null) owner))))
 

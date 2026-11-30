@@ -1847,13 +1847,15 @@
         (cons search-rule-aims 5) (cons rare-search-aims 1)))
 (define search-aims-all (apply append (map car search-floors)))
 
-;; feed-probe-aims : each probe of the feed (slice 8): 15 refusals, 3
-;; expired cursors, latest
+;; feed-probe-aims : each probe of the feed (slice 8, its cursor 64 digits
+;; since slice 9a): 17 refusals, 5 expired cursors (a slice 8 cursor's and
+;; another mark's among them), latest
 (define feed-probe-aims
-  '(feed-400-after-47 feed-400-after-49 feed-400-after-capitals feed-400-after-minus feed-400-after-plus
-    feed-400-after-radix feed-400-after-slash feed-400-after-at feed-400-after-2^63 feed-400-after-resume-above
+  '(feed-400-after-63 feed-400-after-65 feed-400-after-capitals feed-400-after-minus feed-400-after-plus
+    feed-400-after-radix feed-400-after-slash feed-400-after-at feed-400-after-2^63 feed-400-after-mark-2^63
+    feed-400-after-resume-above feed-400-after-48-capitals
     feed-400-after-empty feed-400-after-twice feed-400-limit-0 feed-400-limit-junk feed-400-limit-twice
-    feed-410-ahead feed-410-other-digest feed-410-seq-0-digest feed-latest))
+    feed-410-ahead feed-410-other-digest feed-410-seq-0-digest feed-410-slice-8 feed-410-other-mark feed-latest))
 
 ;; feed-item-aims : an item of each op read on from a saved cursor
 (define feed-item-aims

@@ -492,15 +492,15 @@ run: deps ## Run techo on the library path: make run ARGS="serve" (ARGS="help" l
 
 # Renders the machines' diagrams from their tables into
 # .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md,
-# lifecycle.md, task.md and read-cell.md (scripts/render-machines.sps prints the text of
-# the one it is named, the migrate one by default). tests/test-migrations.sps,
+# lifecycle.md, task.md, read-cell.md and restore.md (scripts/render-machines.sps prints
+# the text of the one it is named, the migrate one by default). tests/test-migrations.sps,
 # tests/test-transaction.sps, tests/test-keys.sps, tests/test-login.sps,
-# tests/test-nodes.sps, tests/test-tasks.sps and tests/test-read-cell.sps fail
-# when a file differs.
-machines: deps ## Write .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md, lifecycle.md, task.md and read-cell.md from the tables
+# tests/test-nodes.sps, tests/test-tasks.sps, tests/test-read-cell.sps and
+# tests/test-restore-steps.sps fail when a file differs.
+machines: deps ## Write .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md, lifecycle.md, task.md, read-cell.md and restore.md from the tables
 	@scripts/require-tools "$(GOAL)" $(CHEZ)
 	@mkdir -p .plans/machines
-	@for m in migrate doorway key login write lifecycle task read-cell; do \
+	@for m in migrate doorway key login write lifecycle task read-cell restore; do \
 	  $(CHEZ) --libdirs $(LIBDIRS) --program scripts/render-machines.sps $$m > .plans/machines/$$m.md.tmp || exit 1; \
 	  mv .plans/machines/$$m.md.tmp .plans/machines/$$m.md; \
 	done
