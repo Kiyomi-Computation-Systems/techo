@@ -862,10 +862,10 @@
 (test-equal "shipped list: the list equals its recorded copy"
   (read-datum "tests/shipped-migrations.scm")
   migrations)
-(test-equal "shipped list: the copy is one datum, a list of nine migrations, versions 1 to 9"
-  '(1 2 3 4 5 6 7 8 9)
+(test-equal "shipped list: the copy is one datum, a list of ten migrations, versions 1 to 10"
+  '(1 2 3 4 5 6 7 8 9 10)
   (let ((r (read-datum "tests/shipped-migrations.scm")))
-    (if (and (list? r) (= (length r) 9)) (map car r) r)))
+    (if (and (list? r) (= (length r) 10)) (map car r) r)))
 (test-equal "shipped list: migration 1 is the one that sets the id"
   '(1 "techo's database" ("PRAGMA application_id = 1952801640"))
   (car migrations))
@@ -941,6 +941,15 @@
         (list "ALTER TABLE changes ADD COLUMN target BLOB CHECK (target IS NULL OR length(target) = 16)"
               "ALTER TABLE changes ADD COLUMN type TEXT"))
   (let ((m (if (> (length migrations) 8) (list-ref migrations 8) '(9 "none" ())))) (list (cadr m) (caddr m))))
+;; Slice 9a's two statements, frozen by its plan's review (change 2): the
+;; one-row table of the file's restore mark, then its row, the mark drawn
+;; at random below 2^63 and made odd, so never 0. No CHECK on the mark:
+;; the store holds its bounds (ADR-0004, amended 2026-11-30).
+(test-equal "shipped list: migration 10 is two statements, named for the restore mark: the one-row table, then its row with a random odd mark"
+  (list "the restore mark"
+        (list "CREATE TABLE restores (id INTEGER PRIMARY KEY CHECK (id = 1), mark INTEGER NOT NULL) STRICT"
+              "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)"))
+  (let ((m (if (> (length migrations) 9) (list-ref migrations 9) '(10 "none" ())))) (list (cadr m) (caddr m))))
 ;; holds? : String String -> Boolean     NEEDLE is somewhere in HAY
 (define (holds? hay needle)
   (let ((n (string-length needle)) (h (string-length hay)))

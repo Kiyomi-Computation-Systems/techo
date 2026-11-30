@@ -84,4 +84,7 @@
      "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')"))
  (9 "a link's change names its other end"
     ("ALTER TABLE changes ADD COLUMN target BLOB CHECK (target IS NULL OR length(target) = 16)"
-     "ALTER TABLE changes ADD COLUMN type TEXT")))
+     "ALTER TABLE changes ADD COLUMN type TEXT"))
+ (10 "the restore mark"
+     ("CREATE TABLE restores (id INTEGER PRIMARY KEY CHECK (id = 1), mark INTEGER NOT NULL) STRICT"
+      "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)")))

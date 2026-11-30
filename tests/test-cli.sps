@@ -1,10 +1,15 @@
 #!r6rs
 ;;; The cli suite: (techo cli) turns the arguments after the program's name
-;;; into a command, or into a usage line saying what was wrong.
+;;; into a command, or into a usage line saying what was wrong; and says
+;;; which run lock each command takes and what it does with the lock's
+;;; answer (slice 9a's fix round, V2), which techo.sps is held to here by
+;;; real processes in a directory a child holds locked.
 ;;;
 ;;; Everything that can raise is computed under a guard, and a raise comes
 ;;; out as a sentinel the expected value never is.
 (import (rnrs)
+        (only (chezscheme) mkdir directory-list file-directory? current-directory current-time
+                           time-second system getenv library-directories sleep make-time)
         (srfi :64)
         (techo-testing)
         (techo cli))
@@ -263,6 +268,209 @@
   (attempt (lambda ()
              (let ((l (line-for "search rebuild")))
                (and l (contains? l "index") (< (string-length l) 80))))))
+
+;;; techo backup and techo restore (slice 9a)
+
+(test-equal "backup PATH parses, the PATH passed through; --scrub before or after it"
+  '((backup "b.db" #f) (backup "/x/it's a b.db" #f) (backup "b.db" #t) (backup "b.db" #t))
+  (list (parse '("backup" "b.db")) (parse '("backup" "/x/it's a b.db"))
+        (parse '("backup" "--scrub" "b.db")) (parse '("backup" "b.db" "--scrub"))))
+(test-equal "backup: no PATH; --scrub alone"
+  '((usage "backup needs a PATH") (usage "backup needs a PATH"))
+  (list (parse '("backup")) (parse '("backup" "--scrub"))))
+(test-equal "backup: an unknown option, before and after the PATH; a flag in another case"
+  '((usage "unknown option for backup: --force") (usage "unknown option for backup: -s")
+    (usage "unknown option for backup: --SCRUB"))
+  (list (parse '("backup" "--force" "b.db")) (parse '("backup" "b.db" "-s")) (parse '("backup" "--SCRUB" "b.db"))))
+(test-equal "backup: two PATHs; --scrub twice; an empty PATH"
+  '((usage "unexpected argument for backup: c.db") (usage "backup: --scrub given twice")
+    (usage "backup: the PATH is empty"))
+  (list (parse '("backup" "b.db" "c.db")) (parse '("backup" "--scrub" "b.db" "--scrub"))
+        (parse '("backup" ""))))
+(test-equal "restore FILE parses, the FILE passed through"
+  '((restore "b.db") (restore "/x/it's a b.db"))
+  (list (parse '("restore" "b.db")) (parse '("restore" "/x/it's a b.db"))))
+(test-equal "restore: no FILE; two; an option; an empty FILE"
+  '((usage "restore needs a FILE") (usage "unexpected argument for restore: c.db")
+    (usage "unknown option for restore: --force") (usage "restore: the FILE is empty"))
+  (list (parse '("restore")) (parse '("restore" "b.db" "c.db")) (parse '("restore" "--force"))
+        (parse '("restore" ""))))
+
+(test-equal "usage-text: the backup line names PATH and --scrub, and is one short line"
+  #t
+  (attempt (lambda ()
+             (let ((l (line-for "backup")))
+               (and l (contains? l "PATH") (contains? l "--scrub") (< (string-length l) 80))))))
+(test-equal "usage-text: the restore line names FILE, tells you to stop the server first, and is one short line"
+  #t
+  (attempt (lambda ()
+             (let ((l (line-for "restore")))
+               (and l (contains? l "FILE") (contains? l "stop the server first") (< (string-length l) 80))))))
+(test-equal "usage-text: says what --scrub leaves out"
+  #t
+  (attempt (lambda () (contains? usage-text "--scrub leaves out"))))
+
+;;; The run lock (slice 9a's fix round, V2)
+
+(test-equal "command-lock: every command that opens the database takes the lock shared; restore none here (its table takes it exclusive); version, help and a usage none"
+  '(shared shared shared shared shared shared none none none none)
+  (attempt (lambda ()
+             (map command-lock
+                  (list 'serve 'migrate 'search-rebuild '(user-add "a" "b") '(user-password "b")
+                        '(backup "b.db" #f) '(restore "f.db") 'version '(usage "") '(usage "unknown command: x"))))))
+
+(define restore-line "a techo restore is running on this database: wait for it to finish")
+(define unsupported-line
+  "the directory /v cannot be locked: a techo restore cannot see this server by the lock, only by the database's own lock")
+
+(test-equal "lock-verdict: held and failed go on (a failure is the command's to meet in its own words); busy is a restore at work, refused with its line; unsupported goes on, serve with one log line"
+  (list 'go 'go (list 'refuse restore-line) (list 'refuse restore-line) 'go (list 'note unsupported-line)
+        'go)
+  (attempt (lambda ()
+             (list (lock-verdict 'migrate 'held "/v")
+                   (lock-verdict 'migrate '(failed "No such file or directory") "/v")
+                   (lock-verdict 'migrate 'busy "/v")
+                   (lock-verdict 'serve 'busy "/v")
+                   (lock-verdict '(backup "b.db" #f) 'unsupported "/v")
+                   (lock-verdict 'serve 'unsupported "/v")
+                   (lock-verdict 'serve 'held "/v")))))
+
+(define dangling-line "TECHO_DB_PATH is a link to nothing: /v/techo.db")
+
+(test-equal "link-verdict (F3): every command that takes the lock shared refuses a link to nothing, with its line; a link to a file and no link go on; restore, version and help go on (restore refuses a link to nothing at its look)"
+  (list (list 'refuse dangling-line) (list 'refuse dangling-line) (list 'refuse dangling-line)
+        (list 'refuse dangling-line) (list 'refuse dangling-line) (list 'refuse dangling-line)
+        'go 'go 'go 'go 'go 'go 'go)
+  (attempt (lambda ()
+             (append (map (lambda (c) (link-verdict c 'dangling "/v/techo.db"))
+                          (list 'serve 'migrate 'search-rebuild '(user-add "a" "b") '(user-password "b")
+                                '(backup "b.db" #f)))
+                     (list (link-verdict '(restore "f.db") 'dangling "/v/techo.db")
+                           (link-verdict 'version 'dangling "/v/techo.db")
+                           (link-verdict '(usage "") 'dangling "/v/techo.db")
+                           (link-verdict 'migrate 'link "/v/techo.db")
+                           (link-verdict 'migrate 'none "/v/techo.db")
+                           (link-verdict 'serve 'link "/v/techo.db")
+                           (link-verdict '(backup "b.db" #t) 'none "/v/techo.db"))))))
+
+(test-equal "database-directory: an absolute path's directory; the root's"
+  '("/v" "/" "/a/b")
+  (attempt (lambda () (map database-directory '("/v/techo.db" "/techo.db" "/a/b/c")))))
+
+;;; techo.sps with the lock held by a child (tests/lock-child.sps)
+
+(define (s+ . xs) (apply string-append xs))
+(define (quote-word s)
+  (s+ "'" (apply string-append (map (lambda (c) (if (char=? c #\') "'\\''" (string c))) (string->list s))) "'"))
+(define (chez) (let ((c (getenv "CHEZ"))) (if (and c (> (string-length c) 0)) c "scheme")))
+(define (libdirs)
+  (let ((ds (map car (library-directories))))
+    (fold-left (lambda (acc d) (s+ acc ":" d)) (car ds) (cdr ds))))
+(define (file-text p)
+  (guard (e (#t ""))
+    (call-with-input-file p (lambda (i) (let ((s (get-string-all i))) (if (eof-object? s) "" s))))))
+
+(define test-dir
+  (let ((t (current-time)))
+    (guard (e (#t #f))
+      (unless (file-directory? "build") (mkdir "build" #o755))
+      (system "rm -rf build/test-cli")
+      (mkdir "build/test-cli" #o755)
+      (let ((d (s+ "build/test-cli/" (number->string (time-second t)))))
+        (mkdir d #o755)
+        (s+ (current-directory) "/" d)))))
+
+;; techo : String (Listof String) -> (List Status String String)
+;; techo.sps ARGS with TECHO_DB_PATH=DB, standard input empty.
+(define (techo db args)
+  (let ((out (s+ test-dir "/run.out")) (err (s+ test-dir "/run.err")) (st (s+ test-dir "/run.status")))
+    (system (s+ "env TECHO_DB_PATH=" (quote-word db) " CHEZ_HTTP_HOST=127.0.0.1 CHEZ_HTTP_PORT=0 "
+                (quote-word (chez)) " --libdirs " (quote-word (libdirs)) " --program techo.sps"
+                (fold-left (lambda (acc a) (s+ acc " " (quote-word a))) "" args)
+                " </dev/null >" (quote-word out) " 2>" (quote-word err) "; echo $? > " (quote-word st)))
+    (list (string->number (car (lines (file-text st)))) (file-text out) (file-text err))))
+
+;; with-child-lock : String Symbol (-> A) -> A
+;; DIR locked by a child holding it MODE while THUNK runs; the child killed after.
+(define (with-child-lock dir mode thunk)
+  (let ((out (s+ dir ".lock.out")) (pid (s+ dir ".lock.pid")))
+    (system (s+ "( exec " (quote-word (chez)) " --libdirs " (quote-word (libdirs))
+                " --program tests/lock-child.sps " (quote-word dir) " " (symbol->string mode)
+                " ) > " (quote-word out) " 2>&1 & echo $! > " (quote-word pid)))
+    (let wait ((n 0))
+      (when (and (< n 1000) (not (string=? (file-text out) "locked\n")))
+        (sleep (make-time 'time-duration 10000000 0))
+        (wait (+ n 1))))
+    (dynamic-wind
+      (lambda () #f)
+      thunk
+      (lambda () (system (s+ "kill -9 $(cat " (quote-word pid) ") >/dev/null 2>&1; sleep 0.2"))))))
+
+(define refused (list 1 "" (s+ "techo: " restore-line "\n")))
+
+(test-equal "a directory a restore holds (exclusive, by a child): migrate, search rebuild, backup, user add, user password and serve are each refused before they open the database: 1 and the one line; the directory as it was"
+  (list refused refused refused refused refused refused '())
+  (attempt (lambda ()
+             (let ((d (s+ test-dir "/held")) (db (s+ test-dir "/held/techo.db")))
+               (mkdir d #o755)
+               (with-child-lock d 'exclusive
+                 (lambda ()
+                   (list (techo db '("migrate"))
+                         (techo db '("search" "rebuild"))
+                         (techo db (list "backup" (s+ test-dir "/held-backup.db")))
+                         (techo db '("user" "add" "--username" "ann" "--email" "a@example.com"))
+                         (techo db '("user" "password" "--email" "a@example.com"))
+                         (techo db '("serve"))
+                         (directory-list d))))))))
+
+(test-equal "version and help take no lock: they answer 0 in a directory a restore holds"
+  '((0 #t) (0 #t) (0 #t))
+  (attempt (lambda ()
+             (let ((d (s+ test-dir "/held2")) (db (s+ test-dir "/held2/techo.db")))
+               (mkdir d #o755)
+               (with-child-lock d 'exclusive
+                 (lambda ()
+                   (map (lambda (args) (let ((r (techo db args))) (list (car r) (string=? (caddr r) ""))))
+                        '(("version") ("help") ("--help")))))))))
+
+(test-equal "a directory another command holds shared (a child): migrate is not refused, and makes the database"
+  (list 0 #t)
+  (attempt (lambda ()
+             (let ((d (s+ test-dir "/shared")) (db (s+ test-dir "/shared/techo.db")))
+               (mkdir d #o755)
+               (with-child-lock d 'shared
+                 (lambda ()
+                   (let ((r (techo db '("migrate"))))
+                     (list (car r) (and (member "techo.db" (directory-list d)) #t)))))))))
+
+(test-equal "TECHO_DB_PATH a link to nothing (F3): serve, search rebuild, backup, user add, user password and migrate each refuse it before they open anything: 1 and the one line; no file made at the link's target"
+  (let ((link (s+ test-dir "/dangling-a/link.db")))
+    (let ((r (list 1 "" (s+ "techo: TECHO_DB_PATH is a link to nothing: " link "\n"))))
+      (list r r r r r r '() '())))
+  (attempt (lambda ()
+             (let ((a (s+ test-dir "/dangling-a")) (b (s+ test-dir "/dangling-b")))
+               (mkdir a #o755)
+               (mkdir b #o755)
+               (system (s+ "ln -s ../dangling-b/target.db " (quote-word (s+ a "/link.db"))))
+               (let ((db (s+ a "/link.db")))
+                 ;; serve first and migrate last: a build that lets them
+                 ;; through then fails at once (nothing at the target yet)
+                 ;; and never leaves a server running.
+                 (list (techo db '("serve"))
+                       (techo db '("search" "rebuild"))
+                       (techo db (list "backup" (s+ test-dir "/dangling-backup.db")))
+                       (techo db '("user" "add" "--username" "ann" "--email" "a@example.com"))
+                       (techo db '("user" "password" "--email" "a@example.com"))
+                       (techo db '("migrate"))
+                       (directory-list b)
+                       (filter (lambda (n) (not (string=? n "link.db"))) (directory-list a))))))))
+
+(test-equal "a database's directory that is missing: migrate fails in its own words, as before the lock"
+  (list 1 #f)
+  (attempt (lambda ()
+             (let ((r (techo (s+ test-dir "/no-such-dir/techo.db") '("migrate"))))
+               (list (car r) (and (> (string-length (caddr r)) 0)
+                                  (contains? (caddr r) "restore")))))))
 
 (test-end "cli")
 

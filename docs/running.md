@@ -12,6 +12,9 @@ package, then run it again.
 SQLite 3.44 or later, built with FTS5, its full-text search. Most builds
 have it.
 
+On Linux, glibc 2.33 or later, for `backup` and `restore`. On an older
+one they stop with a line that names the missing call.
+
 ## Prepare the database
 
 ```sh
@@ -31,7 +34,8 @@ Run it:
 
 - before the first start;
 - after each upgrade;
-- after restoring a backup.
+- after restoring a backup older than this Techo ([restore](#back-up-and-restore)
+  says when).
 
 **Stop the server first** ([Upgrading](#upgrading) says what happens if you
 do not). Running it twice is safe: the second run prints `nothing to do`.
@@ -50,8 +54,12 @@ It exits 0 when the database is ready, and 1 when it is not:
 A failed migration is undone, and the file stays at the version before it.
 
 If it says `an interrupted write is still in the database`, the file was
-restored or copied while something was writing it. Open it once with
+copied by hand while something was writing it. Open it once with
 `sqlite3 FILE 'select 1'`, then run `techo migrate` again.
+
+If it says `the file is a copy or a backup that did not finish and holds
+nothing`, believe it: do not open it with `sqlite3`, which would empty it.
+Make the backup again with [`techo backup`](#back-up-and-restore).
 
 Migrations only go forward. To undo one, restore a backup.
 
@@ -313,6 +321,9 @@ Three files live side by side: the database, `-wal` and `-shm`.
   its words in the search index: they stay until
   [a rebuild](#the-search-index) with the server stopped. The text can stay
   in the `-wal` until the next write, and it stays in any backup you took.
+- **A backup is about the size of the database.** `techo restore` needs room
+  for the database twice over, and each restore leaves the old database
+  beside the new one until you remove it.
 
 ## Check it
 
@@ -355,7 +366,8 @@ at all. The next start takes a moment longer.
 In this order:
 
 1. Stop the server.
-2. Back up the database file.
+2. Back it up: [`techo backup`](#back-up-and-restore). The new Techo's
+   `backup` reads an older database.
 3. Run the new `techo migrate`.
 4. Start the new `techo serve`.
 
@@ -384,22 +396,151 @@ up to the size of your nodes' text, and as much again for the
 log of changes: about a second for 6 million changes. Links made
 before it show in [the feed](api.md#changes) with `link: null`.
 
-**Restoring a backup is different.** The server cannot see a file swapped
-under it, and keeps writing to the old one. Always stop the server before a
-restore.
+**Upgrading to the restore mark (migration 10)** is instant. Every
+[feed](api.md#changes) cursor saved before it gets one `410`, so each
+syncing client syncs again once.
 
-**A restore and syncing clients.** A client that follows
-[the feed](api.md#changes) holds a cursor. After a restore, a cursor that
-points past the backup gets a `410`, and the client syncs again from the
-start. Two cases get no `410`:
+## Back up and restore
 
-- a backup taken after the page that gave the client its saved cursor, and
-  before the client finished what followed: that page's bodies and links,
-  or a later page it applied and crashed on;
-- a backup taken while the client was doing its first read of the nodes.
+### Back up
 
-Such a client can keep a title, a body or a link the server no longer has. After a restore,
-tell your clients to sync again from the start.
+```sh
+TECHO_DB_PATH=/var/lib/techo/techo.db make run ARGS='backup /backups/techo-2026-11-30.db'
+```
+
+```
+backed up to /backups/techo-2026-11-30.db: 1204 nodes, 8437760 bytes
+```
+
+- **The server may keep running.** No request waits. The backup is the
+  database at one moment.
+- **The backup is one file.** It appears under its name only when it is
+  whole. `backup` never replaces a file: pick a new name each time.
+- **A backup may hold the words of deleted nodes,** in the search index's
+  part of the file. Add `--scrub` to leave them out. It takes about three
+  times as long (5 s against 2 s for 200 MB).
+- If it is killed part way, it leaves `PATH.<numbers>.part`, and perhaps a
+  `-journal` beside it. Delete them.
+- **It refuses while a restore runs,** as `serve` and every other command
+  do. Run it again afterwards.
+- Run with the server stopped, it leaves an empty `-wal` and `-shm` beside
+  the database. They are harmless.
+
+| Status | Meaning |
+|---|---|
+| `0` | Done. |
+| `1` | Refused or failed, with a line on standard error. No file named `PATH` was made. |
+| `2` | The command line or a setting is wrong. |
+
+| It says | What it means |
+|---|---|
+| `PATH is already there: backup never replaces a file` | Pick another name. |
+| `the directory DIR does not exist` | Make it first. |
+| `the database file is missing` / `is empty` | Check `TECHO_DB_PATH`. |
+| `not Techo's database` | The file belongs to another program. |
+| `PATH is the database's own -wal file` (or `-journal`, `-shm`) | Pick a name that is not beside the database under its name. |
+| `a techo restore is running on this database: wait for it to finish` | Run it again when the restore is done. |
+| `--scrub needs version 8 or later` | The database is from before search. Back up without `--scrub`. |
+| `--scrub needs a techo that knows it` | The database is newer than this Techo. Back up without `--scrub`, or use the newer one. |
+
+### Restore
+
+**The deal.** Restore keeps Techo's own commands apart. Everything else
+that has the database open is yours to stop.
+
+- **Restore's part:**
+  - it refuses while a server, or any other `techo` command, runs on the
+    database;
+  - it keeps the old database, and never changes the backup;
+  - killed part way, it is finished by running it again.
+- **Your part:**
+  - stop the server;
+  - close every other program that has the database open, an idle
+    `sqlite3` shell too;
+  - keep one database in a directory, on a local disk.
+
+Then:
+
+```sh
+TECHO_DB_PATH=/var/lib/techo/techo.db make run ARGS='restore /backups/techo-2026-11-30.db'
+```
+
+```
+restored /backups/techo-2026-11-30.db to /var/lib/techo/techo.db
+the old database is at /var/lib/techo/techo.db.before-restore-20261130T101346.123Z
+```
+
+- **The old database is kept,** under the name the second line gives. A
+  `-wal` and a `-shm` may sit beside it: delete all three together, when
+  you are sure. To undo a restore, copy that one file (not its `-wal` or
+  `-shm`: it holds everything) to another name and restore the copy.
+- **The backup file is not changed.** You can restore it again.
+- **How it keeps Techo's commands apart:** each holds a lock on the
+  database's directory while it runs, and restore wants it alone. Run it
+  as the user the server runs as.
+- **Why one database in a directory:** the lock is the directory's, so a
+  server on another database there blocks a restore too.
+- **Why a local disk:** some network disks cannot lock a directory.
+  Restore says so and goes on, and then two restores at once are not kept
+  apart.
+- **Why every other program must close the file:** one left open can
+  write the old database's pages beside the restored file later, and
+  damage it.
+- **Restore looks for such programs, as a seatbelt.** It refuses and
+  names each by its process id. It is not a promise. It cannot see:
+  - another user's programs, unless it runs as root;
+  - a program outside its container: on the host, or in another one;
+  - a program that opens the file in the instant after it looked.
+- **The restored file keeps the old file's permissions.** Run as root, it
+  keeps the owner and group too. With no old file, it gets the usual ones.
+- **A link is kept.** If `TECHO_DB_PATH` is a link, restore works beside
+  the file it leads to and leaves the link alone.
+- If the last line says `run techo migrate`, the backup is older than this
+  Techo. Run [`techo migrate`](#prepare-the-database), then start the server.
+- If it is killed part way, run it again. It starts over from the backup
+  and removes the unfinished copy (`techo.db.<numbers>.<letters>.part`).
+  Every run lists the databases earlier runs set aside. The time in each
+  name (UTC) tells them apart: the oldest of them is the database from
+  before the first try.
+- A killed restore may leave a `-shm`, `-wal` or `-journal` under a
+  `.before-restore-` name with no database beside it. It holds nothing:
+  delete it.
+- **Never copy a backup over the database by hand.** A leftover `-wal`
+  beside it can corrupt the copy, and a running server keeps writing to the
+  file it had.
+
+| Status | Meaning |
+|---|---|
+| `0` | Done. |
+| `1` | Refused or failed, with a line on standard error that says where the old database is when it is not in its place. |
+| `2` | The command line or a setting is wrong. |
+
+| It says | What it means |
+|---|---|
+| `another techo command is using a database in DIR` | A server, a backup, a migrate or another restore is running there. Stop the server, or wait. |
+| `the database is in use: stop the server first` | Another program has the file open and is using it. |
+| `is open in another program (pid 123)` | That program has the file open. Stop it, then run restore again. |
+| `cannot see which programs have ... open: restore goes on` | Not an error. This system has no `/proc` (macOS has none). Make sure nothing else has the file open. |
+| `the directory DIR cannot be locked here: restore goes on` | Not an error. This disk cannot lock a directory, so restore checks the database's own lock only. Make sure nothing else is running. |
+| `changed while restore ran` / `went away while restore ran` | Something else replaced or moved the database. Run restore again. |
+| `cannot write the directory DIR` | Run it as a user who may write there. |
+| `cannot write ..., so cannot tell whether a server holds it` | Run it as the server's user. |
+| `...-wal is left` / `...-journal is left` | A stray file sits beside the database's path. Move it away, then run restore again. |
+| `...-wal is beside it: restore a file techo backup made` | The backup was copied by hand from a live database. Use a `techo backup` file. |
+| `is not a Techo database` / `holds another program's database` | Wrong file, or wrong `TECHO_DB_PATH`. |
+| `newer than this binary's` | The backup came from a newer Techo. Restore it with that one. |
+| `fails its check` | The backup is damaged. Use another. |
+| `was set aside by an earlier restore` | Copy it to another name, then restore the copy. |
+
+### A restore and syncing clients
+
+A client that follows [the feed](api.md#changes) holds a cursor. After
+`techo restore`, every cursor gets a `410`, and each client syncs again
+from the start. So no client keeps a note the server lost.
+
+- This happens even when the restore lost nothing, and when you move the
+  database to another machine by backup and restore.
+- A database swapped in by hand does not promise it. Use the command.
 
 ## The search index
 
@@ -459,7 +600,7 @@ Every setting is an environment variable. There is no configuration file.
 
 | Variable | Needed | What it is |
 |---|---|---|
-| `TECHO_DB_PATH` | yes | Where the database file lives. An absolute path to a file. |
+| `TECHO_DB_PATH` | yes | Where the database file lives. An absolute path to a file. It may be a link to the file. A link to nothing is refused: `TECHO_DB_PATH is a link to nothing`. |
 | `TECHO_DB_READERS` | no | How many threads read the database: 1 to 16. Default `2`. One more thread always writes. A read is stopped once nobody waits for its answer ([above](#when-a-request-fails)). |
 | `CHEZ_HTTP_HOST` | no | The address to listen on. Default `127.0.0.1`. |
 | `CHEZ_HTTP_PORT` | no | The port. Default `8080`. `0` picks a free one, and the `listening` line says which. |
@@ -478,5 +619,7 @@ wrong setting: the server's own error is printed, and the status is 1.
 | `techo user add --username NAME --email EMAIL` | Makes an account. The password is read from standard input. |
 | `techo user password --email EMAIL` | Sets a password and revokes the account's keys. |
 | `techo search rebuild` | Builds the search index again. See [the search index](#the-search-index). |
+| `techo backup PATH [--scrub]` | Copies the database to `PATH`. The server may run. See [back up and restore](#back-up-and-restore). |
+| `techo restore FILE` | Puts the backup `FILE` in place. Stop the server first. |
 | `techo version` | Prints the version. |
 | `techo help` | Lists the commands. |

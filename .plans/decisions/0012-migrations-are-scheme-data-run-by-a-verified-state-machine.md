@@ -111,3 +111,20 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 
 - Migration 8 takes about 20 s for 200,000 notes, and its `-wal` grows with
   the index until the commit.
+
+## Amendment, 2026-11-30: an unfinished copy, and `migrate` after a restore
+
+Status: accepted (owner, 2026-11-29 as slice 9a's B6, 2026-11-30 as R4)
+Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
+
+1. **The hot-journal refusal reads the journal's header.** Bytes 16 to 19
+   hold the database's size, in pages, before the interrupted write. Zero
+   means a copy that was killed part way: the line says the file is an
+   unfinished copy and holds nothing. Otherwise the line is as before.
+   Following the old line on a killed copy gave an empty database.
+2. **`migrate` on a file of 0 bytes is as before** (R4).
+3. **`techo restore` converts to WAL itself.** `migrate` is run after a
+   restore only when the backup is older than the binary; restore's last
+   line says so. This replaces "so `migrate` is run after a restore" above.
+4. **A migration may seed a row with SQLite's `random()`.** Migration 10
+   does: two files migrated from one backup must not share a mark.

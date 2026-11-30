@@ -130,9 +130,27 @@ Each release's changes. Dates are UTC.
 - The ninth migration: a link's type and target in the log of changes. Run
   `techo migrate` with the server stopped. Links made before show in the
   feed with `link: null`.
+- `techo backup PATH`: copies the database to one file while the server
+  runs. `--scrub` leaves deleted nodes' words out of the copy.
+- `techo restore FILE`: puts a backup in place with the server stopped, and
+  keeps the old database beside it. See `docs/running.md`.
+- Every command that opens the database locks its directory while it runs,
+  so a restore and a server (or a backup, or a migrate) never run on one
+  database together. Keep one database in a directory.
+- `techo restore` refuses while another program has the database open,
+  and names its process id.
+- Every command refuses a `TECHO_DB_PATH` that is a link to nothing.
+  `migrate` used to make the database where the link pointed.
+- The tenth migration: a restore mark for each database file. Run
+  `techo migrate` with the server stopped.
 
 ### Changed
 
+- A feed cursor is 64 characters, was 48. After `techo restore`, every
+  cursor gets a `410`, so no client keeps what the server lost. A cursor
+  saved before this release gets one `410`, once.
+- `migrate` and `serve` say when a file is a copy that did not finish,
+  where they used to advise opening it with `sqlite3`, which emptied it.
 - A read is stopped when its request passes the 10 second timeout (`504`) or
   its client hangs up, so it no longer holds a read thread to its end. A
   write is never stopped.

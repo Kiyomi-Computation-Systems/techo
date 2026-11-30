@@ -1,4 +1,30 @@
+# 0009: Twelve-factor, one binary, in a container, with the database on a volume
 
+Date: 2026-11-22
+Status: accepted (owner, 2026-11-22, in the planning discussion)
+Plan: [the outline](../outline.md) §10
+
+## Context
+
+- The owner deploys Docker containers, with SQLite files kept outside the container.
+- `AGENTS.md` asks for the 12 Factor Apps philosophy.
+
+## Decision
+
+1. **All configuration comes from the environment.** There is no configuration file.
+2. **One binary is the server and the admin CLI:** `techo serve`, `techo user add`,
+   and the rest.
+3. **SQLite runs in WAL mode.** The database's directory is the mounted volume, so its
+   `-wal` and `-shm` files sit beside it.
+4. **Backup is a CLI command** that runs `VACUUM INTO`, safe while the server runs.
+5. **Migrations run from the CLI.**
+6. **The server logs to standard output.**
+
+## Consequences
+
+- The server's host and port are chez-http-server's own variables, `CHEZ_HTTP_HOST`
+  and `CHEZ_HTTP_PORT`. Techo does not rename them.
+- The Docker image is slice 9.
 
 ## Amendment, 2026-11-24: the request log
 
@@ -27,3 +53,87 @@ proxies, well documented")
 - **The request log's `address` is that same address** (owner, 2026-11-25: "show the
   client's address when possible"): the client's when the count finds one, else the
   peer's.
+
+## Amendment, 2026-11-30: backup and restore are two commands
+
+Status: accepted (owner, 2026-11-29 as slice 9a's B1 to B6, 2026-11-30 as R1 to R8)
+Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
+
+1. **`techo backup PATH`** runs `VACUUM INTO` on a read-only connection,
+   beside a running server or without one. It copies to a temporary name of
+   its own and gives the copy the name `PATH` only when it is whole, by a
+   rename that never replaces. A file named `PATH` is whole or absent.
+2. **It backs up a database that is behind this binary,** or not in WAL: a
+   backup before an upgrade is its main use. It refuses a file that is
+   missing, empty, not Techo's or unreadable.
+3. **The copy gets a restore mark of its own** (ADR-0004, amended
+   2026-11-30), so a backup put back by hand expires every cursor too.
+4. **`--scrub` rebuilds the copy's search index,** so the copy holds no word
+   of a purged node. Without it the copy may. The live file is not touched.
+   Refused on a database from before the index (version 8).
+5. **`techo restore FILE`** puts a backup at `TECHO_DB_PATH`, with the server
+   stopped. It copies `FILE`, which it never writes; converts the copy to
+   WAL; gives it a new mark; moves the old database aside as
+   `<path>.before-restore-<UTC time>`; and renames the copy into place.
+6. **Restore refuses** when a server holds the database, when it cannot
+   write the file (it could not tell whether one does), when a `-wal` or
+   `-journal` is left with no database at the path, and when the file
+   there is another program's database. Beside a live file, the probe's
+   lock folds a `-wal` into it and rolls back a hot journal, whoever's
+   each is: SQLite cannot tell, as at any open. It goes ahead over a file that is no database at all.
+   It refuses a `FILE` with a `-wal` beside it (a hand copy of a live
+   database, whose main file alone may be old), and a `FILE` that is the
+   live file, its own unfinished copy, or a database an earlier restore set
+   aside.
+7. **Restore is a table** (ADR-0007). A run killed between any two steps
+   leaves no file that opens and is wrong. A second run starts over from
+   `FILE`: a copy left behind may be another backup's (owner, 2026-11-30).
+8. **Both commands sync the directory** after the rename, and rename without
+   replacing, by foreign calls into libc: Techo's first of its own. libc is
+   Chez's, so this is no new dependency. They need Linux with glibc 2.33
+   or later (owner, 2026-11-30).
+9. **The run lock.** Every command that opens the database takes `flock`
+   on its directory first, shared, and holds it to its end. Restore takes
+   it exclusive for its whole run. So no server, backup, migrate or second
+   restore runs on a database beside a restore. The lock is the
+   directory's: one database a directory. Where the file system cannot
+   lock, commands go on, and restore relies on the database's own lock
+   and says so (owner, 2026-11-30; the reach to every command is the
+   foreman's, told to the owner).
+10. **A link at `TECHO_DB_PATH` is followed once.** Restore works beside
+    the target and leaves the link. A link to nothing is refused by every
+    command that takes the lock: SQLite would make the file in a directory
+    the lock never saw.
+11. **The copy has a name of the run's own,** `<path>.<pid>.<16 hex>.part`.
+    Parts of dead runs are removed only with the lock held.
+12. **The old file is held from the last check until it is aside.** A
+    connection in exclusive locking mode stays open; it folds the `-wal`;
+    the `-shm`, `-wal` and `-journal` are renamed with the file, since
+    SQLite removes none of them once the file has moved; the connection
+    closes; only then is the copy placed. While it holds the file, restore
+    opens it no other way (traps.md).
+13. **Restore needs every other program to have closed the file.** An open
+    takes no lock, and a program that opened the file earlier writes its
+    frames, by name, beside whatever has the name later. While it holds
+    the file, restore looks through `/proc` for another process with it
+    open, and refuses, naming the pid (owner, 2026-11-30). It cannot see
+    another user's process when not root, a process in another pid
+    namespace, or one that opens the file between the scan and the move.
+    The model states these as limits.
+14. **The copy takes the old file's mode,** and its owner and group when
+    restore runs as root.
+15. **With the lock unsupported and two restores at once,** which backup
+    wins is not promised, and a file SQLite calls no database cannot be
+    held, so a line may name the wrong file as the old database. With the
+    lock, neither happens.
+
+**Consequences**
+
+- A restore needs room for twice the database, and leaves the old one
+  behind for the person to remove.
+- Moving a database to a new machine by backup and restore makes every
+  client sync again.
+- SQLite's backup API is not used: chez-sqlite3 does not bind it.
+- The image is slice 9b: one compiled program, `guix pack -f docker` with a
+  thin layer, built on the owner's machine and sent to ghcr when wanted
+  (owner, 2026-11-29, B7 to B10).

@@ -16,6 +16,13 @@
 ;;;   2. a restore: the file copied with the doorway closed, more written
 ;;;      and paged into, the copy put back, other changes written; the
 ;;;      client's next page is 410, and after the rule 7 rebuild it
+;;;      converges. A raw copy keeps the file's restore mark (slice 9a), so
+;;;      the 410 is the digest's alone
+;;;   2b. slice 8's three windows (E5): a backup taken after the page
+;;;      whose cursor the client saved, then the client reads on (a page
+;;;      applied and crashed, the bodies for a page, a first sync's scan),
+;;;      then the backup put back: by a raw copy the cursor stays good (the
+;;;      window), by `techo restore` (slice 9a) it is 410, and the client
 ;;;      converges
 ;;;   3. old link rows, their type and target NULL as before migration 9:
 ;;;      the client reads the source's links
@@ -41,7 +48,10 @@
 ;;; (traps.md). Its files are under build/test-feed-sync/<unique>/.
 (import (rnrs)
         (srfi :64)
-        (only (chezscheme) format real-time getenv)
+        (only (chezscheme) format real-time getenv current-directory)
+        (only (chez-sodium) random-bytes)
+        (only (techo files) sync-directory!)
+        (only (techo restore) restore!)
         (techo-testing)
         (only (http-support) exchange answer-status answer-json fresh-dir in-host step-clock byte-sequence
               bearer)
@@ -644,10 +654,15 @@
             (else (loop (+ k 1)))))))
 
 ;; cursor-newest : (U String #f) -> (U Natural #f)
-;; A cursor's middle 16 digits, the newest seq its page saw: the test peeks
-;; at the format (48 hex digits, resume, newest, digest), a client never.
+;; A cursor's second 16 digits, the newest seq its page saw: the test peeks
+;; at the format (64 hex digits, resume, newest, digest, mark), a client
+;; never.
 (define (cursor-newest c)
-  (and (string? c) (= (string-length c) 48) (string->number (substring c 16 32) 16)))
+  (and (string? c) (= (string-length c) 64) (string->number (substring c 16 32) 16)))
+
+;; cursor-mark : (U String #f) -> (U Natural #f)     a cursor's last 16 digits, the file's mark
+(define (cursor-mark c)
+  (and (string? c) (= (string-length c) 64) (string->number (substring c 48 64) 16)))
 
 ;;; The oracle: the database, by SQL
 
@@ -757,7 +772,10 @@
 ;; more rows than were lost (an odd seed) or one (an even one); the
 ;; client's next page must be 410, and after the rebuild and the poll it
 ;; must hold the restored file's nodes and links. Extra: the copy's
-;; newest seq, the newest the client paged to, the next page's status.
+;; newest seq, the newest the client paged to, the next page's status,
+;; and whether the file's restore mark, by SQL, is the same before the
+;; copy and once it is put back, and is the one the client's cursor held
+;; (a raw copy keeps it: the 410 is the digest's).
 (define (restore-run seed)
   (let* ((rng (make-rng (+ seed 500000)))
          (stats (new-stats))
@@ -772,7 +790,9 @@
           (start! c)
           (replay! c #f 400)
           (quiet! c #f)
-          (let ((newest (lambda () (sql-read s (lambda (tx) (vector-ref (tx-query-row tx "SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?" account) 0))))))
+          (let* ((newest (lambda () (sql-read s (lambda (tx) (vector-ref (tx-query-row tx "SELECT coalesce(max(seq), 0) FROM changes WHERE owner = ?" account) 0)))))
+                 (mark (lambda () (sql-read s (lambda (tx) (vector-ref (tx-query-row tx "SELECT mark FROM restores WHERE id = 1") 0)))))
+                 (mark-before (mark)))
             (close-doorway! s)
             (let ((left (filter (lambda (x) (file-exists? (string-append (server-path s) x))) '("-wal" "-shm"))))
               (copy-file! (server-path s) backup)
@@ -787,7 +807,8 @@
                            (list (cons "If-None-Match" "*"))))
                     (loop (- k 1))))
                 (quiet! c #f)
-                (let ((paged (cursor-newest (client-saved c))))
+                (let ((paged (cursor-newest (client-saved c)))
+                      (held (cursor-mark (client-saved c))))
                   (close-doorway! s)
                   (for-each (lambda (x) (remove-file! (string-append (server-path s) x))) '("-wal" "-shm"))
                   (copy-file! backup (server-path s))
@@ -805,14 +826,86 @@
                                                (if (and (eq? done 'caught-up) quiet) '() '(quiet))
                                                (if (null? left) '() '(wal-left))
                                                (breaks s c))
-                                  stats (list b paged next)))))))))
+                                  stats (list b paged next (and (equal? mark-before (mark)) (equal? held mark-before)))))))))))
+      (lambda () (close-doorway! s)))))
+
+;; absolute : String -> String     a relative path from the current directory
+(define (absolute p) (if (char=? (string-ref p 0) #\/) p (string-append (current-directory) "/" p)))
+
+;; window-run : Natural Symbol Symbol -> (List Status Any)
+;; One of slice 8's three windows (E5). Writes; then, by WINDOW:
+;;   crashed     the client syncs and is caught up, its cursor saved; the
+;;               backup; creates; the client applies the next page and
+;;               crashes before it saves the cursor
+;;   bodies      the same, caught up; the backup; creates; the client
+;;               fetches the body of every active node it holds
+;;   first-sync  the start cursor saved from latest; the backup; creates;
+;;               the scan
+;; The backup is the file copied with the doorway closed, its mark in it.
+;; It is put back with the doorway closed, by HOW: raw, the copy over the
+;; file, the -wal and -shm removed; command, `techo restore`'s procedure,
+;; which writes a new mark. Answers the status of the client's next page
+;; after the saved cursor, and, for command, what breaks after rule 7's
+;; rebuild and the poll (#f for raw: the window is what may break).
+(define (window-run seed window how)
+  (let* ((rng (make-rng (+ seed 700000)))
+         (stats (new-stats))
+         (s (new-server (format "window-~a-~a-~a.db" window how seed)))
+         (backup (string-append (server-path s) ".backup")))
+    (define (take-backup!)
+      (close-doorway! s)
+      (copy-file! (server-path s) backup)
+      (open-doorway! s))
+    (define (creates!)
+      (let loop ((k 3))
+        (when (> k 0)
+          (ask s device-auth 'PUT (node-path (fresh-id rng)) (doc "note" (text-of rng) (text-of rng) '() #f)
+               (list (cons "If-None-Match" "*")))
+          (loop (- k 1)))))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (let loop ((k (+ 20 (below rng 20)))) (when (> k 0) (device-write! s rng stats) (loop (- k 1))))
+        (let ((c (new-client s rng stats 5 7 0)))
+          (case window
+            ((first-sync)
+             (client-saved-set! c (member-or (answer-json (ask s client-auth 'GET "/v1/changes/latest")) "cursor" #f))
+             (take-backup!) (creates!) (scan! c))
+            ((bodies)
+             (start! c) (replay! c #f 400) (quiet! c #f)
+             (take-backup!) (creates!)
+             (for-each (lambda (n) (fetch-body! c (car n))) (client-copy c)))
+            ((crashed)
+             (start! c) (replay! c #f 400) (quiet! c #f)
+             (take-backup!) (creates!)
+             (let ((saved (client-saved c)))
+               (page! c #f)
+               (client-saved-set! c saved))))
+          (close-doorway! s)
+          (case how
+            ((raw)
+             (for-each (lambda (x) (remove-file! (string-append (server-path s) x))) '("-wal" "-shm"))
+             (copy-file! backup (server-path s)))
+            ((command)
+             (let-values (((status out err) (restore! backup (absolute (server-path s)) migrations
+                                                      (lambda () 1795515226123) random-bytes sync-directory!)))
+               (unless (= status 0) (error 'window-run "techo restore failed" err)))))
+          (open-doorway! s)
+          (let ((next (answer-status (ask s client-auth 'GET (string-append "/v1/changes?limit=5&after=" (client-saved c))))))
+            (if (eq? how 'raw)
+                (list next #f)
+                (begin (page! c #f) (quiet! c #f) (list next (breaks s c)))))))
       (lambda () (close-doorway! s)))))
 
 ;; old-links-run : Natural Symbol -> Outcome
 ;; Links made and removed by the device, then every link and unlink row's
 ;; type and target set NULL by SQL, as rows from before migration 9; then
 ;; MODE's client, as sync-run's, with no crash. For the issue's client
-;; the start cursor is taken first, so the old rows are in its replay.
+;; the start cursor is taken first, so the old rows are in its replay;
+;; only the rows after its newest seq are set NULL. The digest covers
+;; type and target (slice 9a), so a row changed under a cursor bound to it
+;; expires the cursor, which no file from before migration 9 does: its
+;; old rows were NULL before any cursor saw them.
 (define (old-links-run seed mode)
   (let* ((rng (make-rng (+ seed 900000)))
          (stats (new-stats))
@@ -841,8 +934,8 @@
                     (device-write! s rng stats)))
               (loop (- k 1))))
           (sql-write s (lambda (tx)
-                         (tx-execute! tx "UPDATE changes SET type = NULL, target = NULL WHERE owner = ? AND op IN ('link', 'unlink')"
-                                      account)))
+                         (tx-execute! tx "UPDATE changes SET type = NULL, target = NULL WHERE owner = ? AND op IN ('link', 'unlink') AND seq > ?"
+                                      account (or (cursor-newest start) 0))))
           (when (eq? mode 'issue)
             (client-saved-set! c start)
             (scan! c))
@@ -914,15 +1007,33 @@
 
 ;;; 2. A restore
 
-(test-equal "restore: no -wal or -shm with the doorway closed; the client paged past the copy's newest seq; its next page after the copy is put back is 410"
+(test-equal "restore: no -wal or -shm with the doorway closed; the client paged past the copy's newest seq; its next page after the copy is put back is 410; the copy kept the file's restore mark, the one the client's cursor held, so the 410 is the digest's"
   (map (lambda (o) #t) restores)
   (map (lambda (o) (and (outcome? o)
                         (let ((x (outcome-extra o)))
-                          (and (not (memq 'wal-left (outcome-broke o))) (> (cadr x) (car x)) (eq? (caddr x) 'expired)))))
+                          (and (not (memq 'wal-left (outcome-broke o))) (> (cadr x) (car x)) (eq? (caddr x) 'expired)
+                               (eq? (cadddr x) #t)))))
        restores))
 
 (test-equal "restore: after rule 7's rebuild and the poll, every run's copy is the restored file's"
   '() (broken restores))
+
+;;; 2b. Slice 8's three windows (E5), closed by `techo restore`
+
+(define window-seeds (seeds-from first-seed (max 2 (div trials 10))))
+(define windows
+  (map (lambda (w)
+         (list w
+               (map (lambda (k) (attempt (lambda () (window-run k w 'raw)))) window-seeds)
+               (map (lambda (k) (attempt (lambda () (window-run k w 'command)))) window-seeds)))
+       '(crashed bodies first-sync)))
+
+(test-equal "E5's three windows, a backup taken after the saved cursor's page: put back by a raw copy, the client's next page is 200 (the window is open); by techo restore, 410, and after rule 7's rebuild the client converges"
+  (map (lambda (w) (list w (map (lambda (k) 200) window-seeds) (map (lambda (k) (list 410 '())) window-seeds)))
+       '(crashed bodies first-sync))
+  (map (lambda (x) (list (car x) (map (lambda (r) (if (and (pair? r) (integer? (car r))) (car r) r)) (cadr x))
+                         (caddr x)))
+       windows))
 
 ;;; 3. Old link rows
 

@@ -659,6 +659,96 @@ it.
 - **Rule:** one aggregate a statement when it is meant to be a seek. A test
   holds that no statement on `changes` names both.
 
+## An `immutable` open says a WAL file is in `delete` mode
+
+- **What:** `PRAGMA journal_mode` on a connection opened with
+  `?immutable=1` answers `delete` for a file whose header says WAL.
+- **Why it matters:** `techo restore` tells a finished copy by its mode.
+  Read through an immutable open, every copy looks unfinished.
+- **Rule:** read the mode on a plain read-only connection, and remove the
+  `-wal` and `-shm` that open made; or read the header's bytes 18 and 19.
+
+## `file-exists?` follows links
+
+- **What:** `(file-exists? "dangling-link")` is `#f`. Chez's two-argument
+  form, `(file-exists? path #f)`, is `#t`. R6RS has only the first.
+- **Why it matters:** "nothing is at PATH" by the first form lets a backup
+  write through a dangling link, and lets a restore miss one at the
+  database's path.
+- **Rule:** absence is decided by `(techo files)`'s `file-identity`, which
+  uses `lstat`.
+
+## Closing any descriptor of a file drops SQLite's lock on it
+
+- **What:** a connection holds a file's exclusive lock, and `sqlite3` in
+  another process is refused. The holding process then opens the same file
+  another way and closes it (`open-file-input-port`, then `close-port`).
+  The other process now writes. POSIX record locks belong to the process
+  and the file, and the first close of any descriptor ends them all.
+- **Why it matters:** `techo restore` holds the old database while it
+  moves it aside. One read of its size by the same process let another
+  program checkpoint and delete the `-wal` under the hold.
+- **Rule:** while a connection holds a file, the process touches it only
+  by `stat`, `access` and `rename`: never an open.
+
+## SQLite leaves the `-wal` behind when the file was renamed under it
+
+- **What:** a connection writes, the main file is renamed, the connection
+  writes again and closes. Nothing is folded and nothing is deleted: the
+  `-wal` and `-shm` stay at the old name with both writes, and the renamed
+  file has neither. Measured on 3.45.1 and 3.53.1.
+- **Why it matters:** a file moved aside this way loses its last writes,
+  and the frames wait beside whatever takes the old name next.
+- **Rule:** checkpoint with `TRUNCATE` first, then rename the `-shm`, the
+  `-wal` and the `-journal` with the file, and close only then.
+
+## A rollback-mode file held in exclusive locking mode keeps a `-journal`
+
+- **What:** with `PRAGMA locking_mode = EXCLUSIVE`, a file in `delete`
+  mode keeps its `-journal` after a commit, the first bytes zeroed, until
+  the connection closes. A zeroed journal is not hot: SQLite ignores it.
+- **Why it matters:** "a `-journal` is beside the file" is not "a write
+  was interrupted". Restore moves it aside with the held file.
+- **Rule:** tell a hot journal by its header, never by the name alone.
+
+## A test that makes a directory read-only must give it back
+
+- **What:** a suite sets a directory to mode 555 and dies before it sets
+  it back. `rm -rf build/...` then fails, and so does the suite's next run.
+- **Rule:** change the mode inside `dynamic-wind`, and restore it on the
+  way out.
+
+## An open takes no lock, and binds the side files to the name
+
+- **What:** a `sqlite3` shell opens a database and waits. The file is
+  renamed and another put at its name. The shell then writes: the main
+  file's pages go to the file it opened, now elsewhere, and its `-wal` is
+  made by name, beside the new file. The next open of the new file reads
+  those frames: `malformed database schema`, or old rows in silence.
+- **Why it matters:** no lock on the database sees a connection that has
+  not read yet. `techo restore` looks through `/proc` for one.
+- **Rule:** before a database's name is given to another file, every
+  program must have closed it. Check `/proc/PID/fd` by `stat`.
+
+## SQLite folds any `-wal` that sits beside a file
+
+- **What:** another database's `-wal`, copied beside `b.db`, is applied at
+  `b.db`'s next open: `b.db` then holds the other's rows, and
+  `quick_check` says `ok`. A hot journal is rolled back the same way.
+- **Why it matters:** a stray side file is not refused by SQLite, and no
+  check tells afterwards.
+- **Rule:** never leave or put a `-wal` or `-journal` beside a database
+  it did not come from. A side file with no database at the path is
+  refused by `techo restore`; one beside a live file cannot be told.
+
+## SQLite makes the database at a dangling link's target
+
+- **What:** `sqlite3 link.db`, where `link.db` leads to a file that is not
+  there, creates the target.
+- **Why it matters:** a lock taken on the link's directory did not cover
+  the directory the file was made in.
+- **Rule:** a command that takes the run lock refuses a link to nothing.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

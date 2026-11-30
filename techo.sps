@@ -7,9 +7,15 @@
 ;;;
 ;;; Exit status: 0 when a command ends well, 2 for a command line or an
 ;;; environment that is refused, 1 for a database that a command refuses or
-;;; cannot use (ADR-0012), and for a `user` or `search` command that is
-;;; refused. Refusals go to standard error, and nothing listens before the
-;;; environment and the database are accepted.
+;;; cannot use (ADR-0012), and for a `user`, `search`, `backup` or
+;;; `restore` command that is refused or fails. Refusals go to standard
+;;; error, and nothing listens before the environment and the database are
+;;; accepted.
+;;; The run lock (slice 9a's fix round, V2): every command that opens the
+;;; database takes its directory's lock shared, by locked-config!, before
+;;; it opens the file, and holds it to its end; `techo restore` takes it
+;;; exclusive inside its own table; version and help take none. A command
+;;; that finds a restore at work ends 1 with one line.
 ;;; Without libsodium every command, `help` and `version` too, ends before
 ;;; its first line with chez-sodium's own message and status 255: this
 ;;; program imports its verbs (slice 3's plan, "Smaller choices").
@@ -26,6 +32,10 @@
         (only (techo hasher) hasher-open! hasher-stop!)
         (only (techo users) user-add-command! user-password-command!)
         (only (techo search-rebuild) search-rebuild-command!)
+        (only (techo backup) backup-command!)
+        (only (techo restore) restore-command!)
+        (only (techo files) process-id sync-directory! link-target symbolic-link? lock-directory!
+              directory-lock?)
         (only (techo wiring) id-source sodium-hasher program-login-kit program-app
               program-server program-user-kit)
         (techo version))
@@ -61,13 +71,47 @@
       (exit 2))
     config))
 
+;; locked-config! : Command -> Config
+;; config!, then the run lock COMMAND takes ((techo cli)'s command-lock),
+;; on the directory of the database's real path (a link's target), taken
+;; before anything opens the file and held until the process ends. A
+;; TECHO_DB_PATH that is a link to nothing: its line on standard error and
+;; exit 1, before the lock and before anything opens (F3: SQLite would
+;; make the database at the target, in a directory this lock never saw).
+;; A restore at work: its line on standard error and exit 1. A directory
+;; that cannot be locked: serve logs one line; every command goes on.
+(define (locked-config! command)
+  (let ((config (config!)))
+    (when (eq? (command-lock command) 'shared)
+      (let* ((path (config-db-path config))
+             (target (link-target path))
+             (link (link-verdict command (cond ((not (symbolic-link? path)) 'none) (target 'link) (else 'dangling))
+                                 path)))
+        (unless (eq? link 'go)
+          (say (current-error-port) "techo: " (cadr link))
+          (exit 1)))
+      (let* ((path (config-db-path config))
+             (dir (database-directory (or (link-target path) path)))
+             (r (lock-directory! dir 'shared))
+             (verdict (lock-verdict command (if (directory-lock? r) 'held r) dir)))
+        (set! run-lock r)
+        (cond ((eq? verdict 'go) #f)
+              ((eq? (car verdict) 'refuse)
+               (say (current-error-port) "techo: " (cadr verdict))
+               (exit 1))
+              (else (stdout-log! (cadr verdict))))))
+    config))
+
+;; run-lock : the lock this process holds, kept for its whole life
+(define run-lock #f)
+
 ;; migrate-command! : -> [exits]
 ;; `techo migrate`: the run's progress lines (a conversion, each migration
 ;; applied) on standard output; its ending line or lines there too when the
 ;; run ended well, else on standard error with "techo: ". Exits by the
 ;; result's status. No observer is passed.
 (define (migrate-command!)
-  (let* ((config (config!))
+  (let* ((config (locked-config! 'migrate))
          (result (migrate! (config-db-path config) migrations))
          (status (result->exit-status result)))
     (for-each (lambda (line) (say (current-output-port) line))
@@ -105,7 +149,7 @@
 ;; around it; stdout-log! writes both kinds of
 ;; line, each in one write, from the loop's thread.
 (define (serve!)
-  (let* ((config (config!))
+  (let* ((config (locked-config! 'serve))
          (doorway (make-doorway (config-db-path config) (config-db-readers config)
                                 migrations))
          (reader (lambda (job) (db-read doorway job)))
@@ -126,20 +170,26 @@
       (print-serve-ends! (current-error-port) prints)
       (exit status))))
 
-;; user-kit! : -> UserKit
+;; user-kit! : Command -> UserKit
 ;; What the `user` commands need, from (techo wiring): the settings'
 ;; database, the migrations, chez-sodium's hash, the wall clock and the ids.
-(define (user-kit!)
-  (program-user-kit (config-db-path (config!)) migrations wall-clock random-bytes))
+(define (user-kit! command)
+  (program-user-kit (config-db-path (locked-config! command)) migrations wall-clock random-bytes))
 
 (let ((command (parse-command (cdr (command-line)))))
   (cond ((eq? command 'serve) (serve!))
         ((eq? command 'migrate) (migrate-command!))
         ((eq? command 'version) (say (current-output-port) "techo " techo-version))
         ((eq? command 'search-rebuild)
-         (exit (search-rebuild-command! (config-db-path (config!)) migrations)))
+         (exit (search-rebuild-command! (config-db-path (locked-config! command)) migrations)))
         ((eq? (car command) 'user-add)
-         (exit (user-add-command! (user-kit!) (cadr command) (caddr command))))
+         (exit (user-add-command! (user-kit! command) (cadr command) (caddr command))))
         ((eq? (car command) 'user-password)
-         (exit (user-password-command! (user-kit!) (cadr command))))
+         (exit (user-password-command! (user-kit! command) (cadr command))))
+        ((eq? (car command) 'backup)
+         (exit (backup-command! (config-db-path (locked-config! command)) (cadr command) (caddr command)
+                                migrations random-bytes (process-id) sync-directory!)))
+        ((eq? (car command) 'restore)
+         (exit (restore-command! (cadr command) (config-db-path (config!)) migrations wall-clock
+                                 random-bytes (process-id) sync-directory!)))
         (else (usage! (cadr command)))))
