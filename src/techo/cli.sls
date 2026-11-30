@@ -4,7 +4,7 @@
 ;;; The parser is a table of (word . command) rows; a later slice's
 ;;; sub-command is one more row.
 (library (techo cli)
-  (export parse-command usage-text)
+  (export parse-command usage-text command-lock lock-verdict link-verdict database-directory)
   (import (rnrs))
 
   ;; commands : (Listof (Pairof String Symbol))
@@ -124,6 +124,63 @@
       (else
        (parse-options word command wanted (cddr args)
                       (cons (cons (car args) (cadr args)) found)))))
+
+  ;;; The run lock (slice 9a's fix round, V2)
+  ;;
+  ;; A directory's lock, flock(2) on the database's directory: `techo
+  ;; restore` takes it exclusive for its whole run, inside its table;
+  ;; every other command that opens the database takes it shared, before
+  ;; it opens the file, for its whole run (serve: its whole life). Shared
+  ;; holders never wait on each other. techo.sps takes it, in one place;
+  ;; these say which and what an answer means.
+
+  ;; command-lock : Command -> (U 'shared 'none)
+  ;; The lock COMMAND takes in techo.sps: shared for serve, migrate,
+  ;; search rebuild, user add, user password and backup; none for restore
+  ;; (its table takes its own), version and a usage (help).
+  (define (command-lock command)
+    (cond ((memq command '(serve migrate search-rebuild)) 'shared)
+          ((and (pair? command) (memq (car command) '(user-add user-password backup))) 'shared)
+          (else 'none)))
+
+  ;; lock-verdict : Command (U 'held 'busy 'unsupported (List 'failed String)) String
+  ;;                -> (U 'go (List 'refuse String) (List 'note String))
+  ;; What COMMAND does with its shared lock's answer on directory DIR. busy
+  ;; is a restore at work: refused, with the line (exit 1). held goes on.
+  ;; failed (the directory cannot be opened) goes on: the command fails in
+  ;; its own words where it failed before there was a lock, and migrate
+  ;; still makes a file where it can. unsupported (the file system cannot
+  ;; lock) goes on; serve says so in one log line, as a restore cannot see
+  ;; it by the lock then, only by the database's own.
+  (define (lock-verdict command answer dir)
+    (cond ((eq? answer 'busy)
+           (list 'refuse "a techo restore is running on this database: wait for it to finish"))
+          ((and (eq? answer 'unsupported) (eq? command 'serve))
+           (list 'note (string-append "the directory " dir " cannot be locked: a techo restore cannot"
+                                      " see this server by the lock, only by the database's own lock")))
+          (else 'go)))
+
+  ;; link-verdict : Command (U 'none 'link 'dangling) String -> (U 'go (List 'refuse String))
+  ;; What COMMAND does with what TECHO_DB_PATH, PATH, is: no link, a link
+  ;; to a file, or a link to nothing (one that cannot be followed too). A
+  ;; command that takes the lock shared refuses a link to nothing, exit 1,
+  ;; before it opens anything: SQLite would make the database at the
+  ;; link's target, in a directory the lock never saw (F3). Every other
+  ;; answer goes on; restore refuses a link to nothing at its look.
+  (define (link-verdict command kind path)
+    (if (and (eq? kind 'dangling) (eq? (command-lock command) 'shared))
+        (list 'refuse (string-append "TECHO_DB_PATH is a link to nothing: " path))
+        'go))
+
+  ;; database-directory : String -> String
+  ;; The directory of the absolute PATH, which the lock is taken on: the
+  ;; real path of the database, its link's target when TECHO_DB_PATH is a
+  ;; link (the caller resolves it, as restore does).
+  (define (database-directory path)
+    (let loop ((i (- (string-length path) 1)))
+      (cond ((< i 0) ".")
+            ((char=? (string-ref path i) #\/) (if (= i 0) "/" (substring path 0 i)))
+            (else (loop (- i 1))))))
 
   ;; parse-command : (Listof String) -> Command
   ;; ARGS are the arguments after the program's name.

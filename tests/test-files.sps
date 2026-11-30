@@ -12,13 +12,22 @@
 ;;;   the rest    remove, the head of a file, a directory's names by
 ;;;               prefix, the process id, whether a file may be written,
 ;;;               a file's size
+;;;   links       whether a name is a link; a link's target's real path
+;;;               (the fix round's V1)
+;;;   mode, owner a file's mode, owner and group; chmod and chown; the
+;;;               effective user (V3)
+;;;   the lock    flock(2) on a directory, shared and exclusive, in this
+;;;               process and against a child's (tests/lock-child.sps);
+;;;               the lock dies with the process (V2)
+;;;   text        a condition's message formatted with its irritants (C)
 ;;;
 ;;; Nothing here raises on a missing file: each error is data, with
 ;;; errno's text. Everything is computed under `attempt`, and a raise
 ;;; comes out as a value the expectation never is.
 (import (rnrs)
         (only (chezscheme) mkdir directory-list delete-directory file-directory? chmod
-                           current-time time-second time-nanosecond system)
+                           current-time time-second time-nanosecond system getenv
+                           library-directories sleep make-time)
         (rename (only (chezscheme) file-exists?) (file-exists? chez-file-exists?))
         (srfi :64)
         (techo-testing)
@@ -26,6 +35,17 @@
 
 (define runner (test-runner-simple))
 (test-runner-current runner)
+
+;; A failing test shows what it expected and what it saw.
+(let ((simple-end (test-runner-on-test-end runner)))
+  (test-runner-on-test-end! runner
+    (lambda (r)
+      (simple-end r)
+      (when (memq (test-result-kind r) '(fail xpass))
+        (let ((out (current-output-port)))
+          (put-string out "  expected: ") (write (test-result-ref r 'expected-value) out) (newline out)
+          (put-string out "  actual:   ") (write (test-result-ref r 'actual-value) out) (newline out)
+          (flush-output-port out))))))
 
 ;; attempt : (-> A) -> (U A (List 'raised String))
 (define (attempt thunk)
@@ -283,6 +303,212 @@
              (write-text! (path "s-a") "abcdef")
              (write-text! (path "s-e") "")
              (list (file-size (path "s-a")) (file-size (path "s-e")) (file-size (path "s-none"))))))
+
+;;; Links (slice 9a's fix round, V1)
+
+;; shell-line : String -> String     the first line a shell command prints
+(define (shell-line cmd)
+  (let ((out (path "shell-line.out")))
+    (system (string-append "( " cmd " ) > " (quote-word out) " 2>&1"))
+    (let ((text (or (text-of out) "")))
+      (let loop ((i 0))
+        (cond ((= i (string-length text)) text)
+              ((char=? (string-ref text i) #\newline) (substring text 0 i))
+              (else (loop (+ i 1))))))))
+
+;; absolute : String -> String     P from the root, as the shell's pwd -P says
+(define (absolute p) (shell-line (string-append "cd " (quote-word p) " && pwd -P")))
+
+(test-equal "symbolic-link?: a link yes, a dangling link yes; a file, a directory, nothing no"
+  '(#t #t #f #f #f)
+  (attempt (lambda ()
+             (write-text! (path "k-file") "x")
+             (symlink! "k-file" (path "k-link"))
+             (symlink! "nowhere-at-all" (path "k-dangle"))
+             (map symbolic-link? (list (path "k-link") (path "k-dangle") (path "k-file") test-dir
+                                       (path "k-none"))))))
+
+(test-equal "link-target: a relative link, an absolute one and a chain of two give the target's real path; a file, a dangling link, nothing give #f"
+  (let ((real (string-append (absolute test-dir) "/t-real.db")))
+    (list real real real #f #f #f))
+  (attempt (lambda ()
+             (let ((sub (path "t-sub")))
+               (unless (file-directory? sub) (mkdir sub #o755))
+               (write-text! (path "t-real.db") "x")
+               (symlink! "../t-real.db" (string-append sub "/rel.db"))
+               (symlink! (string-append (absolute test-dir) "/t-real.db") (path "t-abs.db"))
+               (symlink! "t-sub/rel.db" (path "t-chain.db"))
+               (symlink! "nowhere-at-all" (path "t-dangle.db"))
+               (map link-target (list (string-append sub "/rel.db") (path "t-abs.db") (path "t-chain.db")
+                                      (path "t-real.db") (path "t-dangle.db") (path "t-none.db")))))))
+
+(test-equal "real-path: a directory through a link, with . and .. in it, from the root; a relative name too; nothing there #f"
+  (let ((real (absolute test-dir)))
+    (list (string-append real "/rp-dir") (string-append real "/rp-dir") (string-append real "/rp-dir/f") #f))
+  (attempt (lambda ()
+             (let ((d (path "rp-dir")))
+               (make-dir! d)
+               (write-text! (string-append d "/f") "x")
+               (symlink! "rp-dir" (path "rp-link"))
+               (list (real-path (path "rp-link"))
+                     (real-path (string-append (path "rp-link") "/./../rp-dir"))
+                     (real-path (string-append test-dir "/rp-link/f"))
+                     (real-path (path "rp-none")))))))
+
+;;; Mode and owner (V3)
+
+(test-equal "file-status: mode, owner and group, as the shell's stat says; a link's are its target's; nothing and a dangling link #f"
+  (list #t #t #f #f)
+  (attempt (lambda ()
+             (let ((f (path "m-file")))
+               (write-text! f "x")
+               (chmod f #o640)
+               (symlink! "m-file" (path "m-link"))
+               (symlink! "nowhere-at-all" (path "m-dangle"))
+               (let ((st (file-status f))
+                     (shell (shell-line (string-append "stat -c '%a %u %g' " (quote-word f)))))
+                 (list (equal? (list (number->string (car st) 8) (number->string (cadr st))
+                                     (number->string (caddr st)))
+                               (let loop ((cs (string->list shell)) (cur '()) (acc '()))
+                                 (cond ((null? cs) (reverse (cons (list->string (reverse cur)) acc)))
+                                       ((char=? (car cs) #\space) (loop (cdr cs) '() (cons (list->string (reverse cur)) acc)))
+                                       (else (loop (cdr cs) (cons (car cs) cur) acc)))))
+                       (equal? st (file-status (path "m-link")))
+                       (file-status (path "m-none")) (file-status (path "m-dangle"))))))))
+
+(test-equal "change-mode!: 600, then 640, as file-status reads them; nothing there failed with errno's text"
+  (list 'done #o600 'done #o640 (list 'failed enoent))
+  (attempt (lambda ()
+             (let ((f (path "c-file")))
+               (write-text! f "x")
+               (chmod f #o644)
+               (let* ((r1 (change-mode! f #o600)) (m1 (car (file-status f)))
+                      (r2 (change-mode! f #o640)) (m2 (car (file-status f))))
+                 (list r1 m1 r2 m2 (change-mode! (path "c-none") #o600)))))))
+
+(test-equal "change-owner!: to its own owner and group done; nothing there failed; to an owner this user cannot give, failed (unless root)"
+  (list 'done (list 'failed enoent) #t)
+  (attempt (lambda ()
+             (let ((f (path "o-file")))
+               (write-text! f "x")
+               (let ((st (file-status f)))
+                 (list (change-owner! f (cadr st) (caddr st))
+                       (change-owner! (path "o-none") (cadr st) (caddr st))
+                       (or (= 0 (effective-user-id))
+                           (eq? 'failed (car (change-owner! f (+ 1 (cadr st)) (caddr st)))))))))))
+
+(test-equal "effective-user-id: the shell's id -u"
+  #t
+  (attempt (lambda () (equal? (number->string (effective-user-id)) (shell-line "id -u")))))
+
+;;; The directory lock (V2)
+
+(define (lock-kind x) (cond ((directory-lock? x) 'lock) ((symbol? x) x) ((pair? x) (car x)) (else x)))
+
+(test-equal "lock: exclusive held; a second exclusive and a shared are busy; unlocked, it can be taken again"
+  '(lock busy busy lock)
+  (attempt (lambda ()
+             (let ((d (path "lk1")))
+               (make-dir! d)
+               (let* ((a (lock-directory! d 'exclusive))
+                      (b (lock-directory! d 'exclusive))
+                      (c (lock-directory! d 'shared)))
+                 (unlock-directory! a)
+                 (let ((e (lock-directory! d 'exclusive)))
+                   (let ((r (map lock-kind (list a b c e))))
+                     (when (directory-lock? e) (unlock-directory! e))
+                     r)))))))
+
+(test-equal "lock: two shared held at once; an exclusive beside them is busy; once both are gone it is held"
+  '(lock lock busy busy lock)
+  (attempt (lambda ()
+             (let ((d (path "lk2")))
+               (make-dir! d)
+               (let* ((a (lock-directory! d 'shared))
+                      (b (lock-directory! d 'shared))
+                      (c (lock-directory! d 'exclusive)))
+                 (unlock-directory! a)
+                 (let ((c2 (lock-directory! d 'exclusive)))
+                   (unlock-directory! b)
+                   (let ((e (lock-directory! d 'exclusive)))
+                     (let ((r (map lock-kind (list a b c c2 e))))
+                       (when (directory-lock? e) (unlock-directory! e))
+                       r))))))))
+
+(test-equal "lock: a missing directory failed with errno's text, as data; unlocking twice does nothing more"
+  (list (list 'failed enoent) #t)
+  (attempt (lambda ()
+             (let ((d (path "lk3")))
+               (make-dir! d)
+               (let ((a (lock-directory! d 'exclusive)))
+                 (unlock-directory! a)
+                 (unlock-directory! a)
+                 (list (lock-directory! (path "lk-none") 'shared)
+                       (let ((b (lock-directory! d 'exclusive)))
+                         (and (directory-lock? b) (begin (unlock-directory! b) #t)))))))))
+
+;; A child process: tests/lock-child.sps DIR MODE, which locks DIR, prints
+;; `locked` or what it got, and sleeps until killed.
+(define (chez) (let ((c (getenv "CHEZ"))) (if (and c (> (string-length c) 0)) c "scheme")))
+(define (libdirs)
+  (let ((ds (map car (library-directories))))
+    (fold-left (lambda (acc d) (string-append acc ":" d)) (car ds) (cdr ds))))
+
+;; with-locking-child : String Symbol (-> A) -> (List String A)
+;; The child's first line once it has locked, and THUNK's value while it
+;; holds the lock; the child is killed with -9 after.
+(define (with-locking-child d mode thunk)
+  (let ((out (string-append d ".child.out")) (pid (string-append d ".child.pid")))
+    (when (there? out) (delete-file out))
+    (system (string-append "( exec " (quote-word (chez)) " --libdirs " (quote-word (libdirs))
+                           " --program tests/lock-child.sps " (quote-word d) " " (symbol->string mode)
+                           " ) > " (quote-word out) " 2>&1 & echo $! > " (quote-word pid)))
+    (let wait ((n 0))
+      (when (and (< n 500) (not (let ((t (text-of out))) (and t (> (string-length t) 0)))))
+        (sleep (make-time 'time-duration 20000000 0))
+        (wait (+ n 1))))
+    (let ((line (text-of out)) (v (thunk)))
+      (system (string-append "kill -9 $(cat " (quote-word pid) ") >/dev/null 2>&1; sleep 0.2"))
+      (list line v))))
+
+(test-equal "lock: another process's exclusive lock: shared and exclusive busy here; the child killed with -9, its lock is gone"
+  (list (list "locked\n" '(busy busy)) 'lock)
+  (attempt (lambda ()
+             (let ((d (path "lk4")))
+               (make-dir! d)
+               (let ((r (with-locking-child d 'exclusive
+                          (lambda () (map lock-kind (list (lock-directory! d 'shared) (lock-directory! d 'exclusive)))))))
+                 (let ((after (lock-directory! d 'exclusive)))
+                   (let ((k (lock-kind after)))
+                     (when (directory-lock? after) (unlock-directory! after))
+                     (list r k))))))))
+
+(test-equal "lock: another process's shared lock: shared held here too, exclusive busy"
+  (list "locked\n" '(lock busy))
+  (attempt (lambda ()
+             (let ((d (path "lk5")))
+               (make-dir! d)
+               (with-locking-child d 'shared
+                 (lambda ()
+                   (let* ((a (lock-directory! d 'shared)) (b (lock-directory! d 'exclusive)))
+                     (let ((r (map lock-kind (list a b))))
+                       (when (directory-lock? a) (unlock-directory! a))
+                       r))))))))
+
+;;; Condition text (the fix round's C)
+
+(test-equal "condition-text: a message is formatted with its irritants; a message with no irritants as it is; anything else displayed"
+  '("failed for /x: no such file" "plain words" #t)
+  (attempt (lambda ()
+             (list (condition-text (condition (make-message-condition "failed for ~a: ~(~a~)")
+                                              (make-irritants-condition '("/x" "No Such File"))))
+                   (condition-text (make-message-condition "plain words"))
+                   (string? (condition-text 'not-a-condition))))))
+
+(test-equal "names: a missing directory's failure is one line in words, no format directive left"
+  (list 'failed (string-append "cannot list " (path "nd-gone") ": failed for " (path "nd-gone")
+                               ": no such file or directory"))
+  (attempt (lambda () (names-with-prefix (path "nd-gone") "p"))))
 
 (test-end "files")
 

@@ -77,8 +77,10 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
    `<path>.before-restore-<UTC time>`; and renames the copy into place.
 6. **Restore refuses** when a server holds the database, when it cannot
    write the file (it could not tell whether one does), when a `-wal` or
-   `-journal` is left beside the path, and when the file there is another
-   program's database. It goes ahead over a file that is no database at all.
+   `-journal` is left with no database at the path, and when the file
+   there is another program's database. Beside a live file, the probe's
+   lock folds a `-wal` into it and rolls back a hot journal, whoever's
+   each is: SQLite cannot tell, as at any open. It goes ahead over a file that is no database at all.
    It refuses a `FILE` with a `-wal` beside it (a hand copy of a live
    database, whose main file alone may be old), and a `FILE` that is the
    live file, its own unfinished copy, or a database an earlier restore set
@@ -88,7 +90,42 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
    `FILE`: a copy left behind may be another backup's (owner, 2026-11-30).
 8. **Both commands sync the directory** after the rename, and rename without
    replacing, by foreign calls into libc: Techo's first of its own. libc is
-   Chez's, so this is no new dependency.
+   Chez's, so this is no new dependency. They need Linux with glibc 2.33
+   or later (owner, 2026-11-30).
+9. **The run lock.** Every command that opens the database takes `flock`
+   on its directory first, shared, and holds it to its end. Restore takes
+   it exclusive for its whole run. So no server, backup, migrate or second
+   restore runs on a database beside a restore. The lock is the
+   directory's: one database a directory. Where the file system cannot
+   lock, commands go on, and restore relies on the database's own lock
+   and says so (owner, 2026-11-30; the reach to every command is the
+   foreman's, told to the owner).
+10. **A link at `TECHO_DB_PATH` is followed once.** Restore works beside
+    the target and leaves the link. A link to nothing is refused by every
+    command that takes the lock: SQLite would make the file in a directory
+    the lock never saw.
+11. **The copy has a name of the run's own,** `<path>.<pid>.<16 hex>.part`.
+    Parts of dead runs are removed only with the lock held.
+12. **The old file is held from the last check until it is aside.** A
+    connection in exclusive locking mode stays open; it folds the `-wal`;
+    the `-shm`, `-wal` and `-journal` are renamed with the file, since
+    SQLite removes none of them once the file has moved; the connection
+    closes; only then is the copy placed. While it holds the file, restore
+    opens it no other way (traps.md).
+13. **Restore needs every other program to have closed the file.** An open
+    takes no lock, and a program that opened the file earlier writes its
+    frames, by name, beside whatever has the name later. While it holds
+    the file, restore looks through `/proc` for another process with it
+    open, and refuses, naming the pid (owner, 2026-11-30). It cannot see
+    another user's process when not root, a process in another pid
+    namespace, or one that opens the file between the scan and the move.
+    The model states these as limits.
+14. **The copy takes the old file's mode,** and its owner and group when
+    restore runs as root.
+15. **With the lock unsupported and two restores at once,** which backup
+    wins is not promised, and a file SQLite calls no database cannot be
+    held, so a line may name the wrong file as the old database. With the
+    lock, neither happens.
 
 **Consequences**
 

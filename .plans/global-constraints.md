@@ -191,6 +191,24 @@ disagree, the record wins and this file gets fixed.
 - **`serve` starts only on a current file in WAL.** Stop the server before migrating,
   and before a restore (ADR-0012, ADR-0013). `techo backup` may run beside a
   server; `techo restore` refuses to (ADR-0009, amended 2026-11-30).
+- **Every command that opens the database takes the run lock first:**
+  `flock` on the database's directory (a link's target's), shared, in
+  `techo.sps`, held to the process's end. `techo restore` takes it
+  exclusive. A new command that opens the database is added to
+  `(techo cli)`'s `command-lock`. One database a directory (ADR-0009,
+  amended 2026-11-30).
+- **Restore needs every other program to have closed the database.** It
+  scans `/proc` while it holds the file and refuses on a hit. It cannot
+  see another user's process when not root, one in another pid namespace
+  (the host, another container), or one that opens the file after the
+  scan (ADR-0009, amended 2026-11-30).
+- **A command that takes the run lock refuses a `TECHO_DB_PATH` that is a
+  link to nothing** (ADR-0009, amended 2026-11-30).
+- **While restore holds the live file it never opens it another way:**
+  closing any descriptor of a file drops the process's POSIX locks on it
+  (traps.md).
+- **`backup` and `restore` need Linux with glibc 2.33 or later** (owner,
+  2026-11-30, V5).
 - **A file a command makes gets its name only when whole:** written under a
   temporary name of its own, renamed without replacing, the directory
   synced. The only foreign calls of Techo's own are `(techo files)`'s, into

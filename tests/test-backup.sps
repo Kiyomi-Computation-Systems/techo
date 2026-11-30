@@ -144,6 +144,8 @@
   (remove! p)
   (call-with-port (open-file-output-port p) (lambda (o) (put-bytevector o bv))))
 
+(define (copy-file! from to) (write-bytes! to (read-bytes from)))
+
 ;; holds? : String String -> Boolean     whether TEXT's bytes are in the file P
 (define (holds? p text)
   (let* ((needle (string->utf8 text)) (hay (read-bytes p))
@@ -549,6 +551,39 @@
   (refused (string-append "the directory " (path "path-nodir") " does not exist"))
   (attempt (lambda () (backup src (path "path-nodir/b.db") #f))))
 
+;; B: a backup at the database's -wal or -journal name is taken by SQLite
+;; as the live file's own: a hot journal would be rolled back into it.
+(test-equal "PATH the database's -wal, -journal or -shm, by name (absolute, relative, through a link to the directory): refused before anything is made"
+  (let ((line (lambda (p suf) (refused (string-append p " is the database's own " suf
+                                                      " file: back up to another PATH")))))
+    (list (line (path "side/live.db-wal") "-wal") (line "live.db-journal" "-journal")
+          (line (path "side-link/live.db-shm") "-shm") '("live.db")))
+  (attempt (lambda ()
+             (let* ((d (fresh-dir "side")) (p (string-append d "/live.db")))
+               (copy-file! src p)
+               (system (string-append "ln -sfn side " (quote-word (path "side-link"))))
+               (list (backup p (string-append d "/live.db-wal") #f)
+                     (parameterize ((current-directory d)) (backup p "live.db-journal" #f))
+                     (backup p (path "side-link/live.db-shm") #f)
+                     (made d))))))
+
+(test-equal "PATH the -wal of a database reached by a link (TECHO_DB_PATH a link): refused, beside the link's target"
+  (refused (string-append (path "side-tgt/real.db-wal") " is the database's own -wal file: back up to another PATH"))
+  (attempt (lambda ()
+             (let* ((d (fresh-dir "side-tgt")) (a (fresh-dir "side-app")))
+               (copy-file! src (string-append d "/real.db"))
+               (system (string-append "ln -s ../side-tgt/real.db " (quote-word (string-append a "/live.db"))))
+               (backup (string-append a "/live.db") (string-append d "/real.db-wal") #f)))))
+
+(test-equal "PATH an existing name that is the database's -wal by identity (a link to it): refused as its side file"
+  (refused (string-append (path "side-id/w.db") " is the database's own -wal file: back up to another PATH"))
+  (attempt (lambda ()
+             (let* ((d (fresh-dir "side-id")) (p (string-append d "/live.db")))
+               (copy-file! src p)
+               (write-bytes! (string-append p "-wal") (make-bytevector 0))
+               (system (string-append "ln -s live.db-wal " (quote-word (string-append d "/w.db"))))
+               (backup p (string-append d "/w.db") #f)))))
+
 (test-equal "a file appearing at PATH during the copy: refused, that file as it was, the part and its journal removed"
   (list (refused (string-append "cannot give the copy the name " (path "path-race/b.db") ": File exists"))
         "theirs" '("b.db"))
@@ -799,6 +834,46 @@
                             (exists (lambda (w) (or (string=? w q) (string=? w (string-append q ":")))) (words l))
                             #t))
                      (integrity q) (parts d))))))
+
+;;; Beside a restore (slice 9a's fix round, V2)
+
+;; flock-holders : String -> (Listof (List Natural String))
+;; The processes that hold flock(2) on directory D, from /proc/locks.
+(define (flock-holders d)
+  (let ((id (file-identity d)))
+    (if (not (and (pair? id) (number? (cadr id))))
+        '()
+        (let ((ino (number->string (cadr id))))
+          (filter (lambda (x) x)
+                  (map (lambda (l)
+                         (let ((ws (words l)))
+                           (and (>= (length ws) 6) (string=? (cadr ws) "FLOCK")
+                                (let* ((dev (list-ref ws 5))
+                                       (k (let loop ((i (- (string-length dev) 1)))
+                                            (if (char=? (string-ref dev i) #\:) i (loop (- i 1))))))
+                                  (and (string=? (substring dev (+ k 1) (string-length dev)) ino)
+                                       (list (string->number (list-ref ws 4)) (list-ref ws 3)))))))
+                       (lines (file-text "/proc/locks"))))))))
+
+(test-equal "techo backup while a techo restore holds the database's directory (the restore stopped there): the backup is refused, 1 and its line, no PATH made; the restore then ends 0"
+  (list (list 1 "" "techo: a techo restore is running on this database: wait for it to finish\n") #f 0)
+  (attempt (lambda ()
+             (let* ((d (fresh-dir "beside-restore")) (p (string-append d "/live.db")) (f (path "beside-restore-file.db"))
+                    (q (path "beside-restore-copy.db")))
+               (copy-file! src p)
+               (clean! f) (clean! q)
+               (backup src f #f)
+               (let* ((r (spawn d "restore" (list (string-append "TECHO_DB_PATH=" p)) (list "restore" f)))
+                      (pid (poll 10000 1 (lambda () (child-pid r))))
+                      (held (poll 20000 0 (lambda () (or (and (member (list pid "WRITE") (flock-holders d)) #t)
+                                                         (child-status r))))))
+                 (if (not (eq? held #t))
+                     (list 'restore-not-caught held (child-err r))
+                     (begin
+                       (system (string-append "kill -STOP " (number->string pid)))
+                       (let ((b (run-techo d "backup" (list (string-append "TECHO_DB_PATH=" p)) (list "backup" q))))
+                         (system (string-append "kill -CONT " (number->string pid)))
+                         (list b (there? q) (await r 60000))))))))))
 
 ;;; The command
 

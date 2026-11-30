@@ -12,9 +12,12 @@
 ;;;      this binary is copied as it is, with a line that says so, but
 ;;;      `--scrub` refuses it, and a file below version 8, which has no
 ;;;      search index: both before any file is made.
-;;;   2. Refused when anything is at PATH, a dangling link too (by lstat:
-;;;      Chez's file-exists? follows links), or when PATH's directory is
-;;;      not there. A relative PATH's directory is ".".
+;;;   2. Refused when PATH is the database's -journal, -wal or -shm (B: by
+;;;      name, compared by real directory, beside a link's target, and by
+;;;      identity when both are there): SQLite would take the copy as the
+;;;      live file's own. Refused when anything else is at PATH, a dangling
+;;;      link too (by lstat: Chez's file-exists? follows links), or when
+;;;      PATH's directory is not there. A relative PATH's directory is ".".
 ;;;   3. The copy is made under a name of this run's own beside PATH:
 ;;;      PATH.<pid>.<16 hex digits>.part. A part another run left is not
 ;;;      this run's to remove.
@@ -117,6 +120,38 @@
                     (bytevector->u8-list bytes)))
         ".part"))
 
+  ;; base-of : String -> String     what follows the last slash
+  (define (base-of path)
+    (let loop ((i (- (string-length path) 1)))
+      (cond ((< i 0) path)
+            ((char=? (string-ref path i) #\/) (substring path (+ i 1) (string-length path)))
+            (else (loop (- i 1))))))
+
+  ;; real-name : String -> (U String #f)
+  ;; P with its directory's real path: the name P has however it is
+  ;; written (relative, through a link to its directory); #f when the
+  ;; directory cannot be resolved.
+  (define (real-name p)
+    (let ((dir (real-path (directory-of p))))
+      (and dir (s+ (if (string=? dir "/") "" dir) "/" (base-of p)))))
+
+  ;; side-file-of : String String -> (U String #f)
+  ;; B: "-journal", "-wal" or "-shm" when PATH is that side file of the
+  ;; database at SOURCE, beside its real path (a link's target, where
+  ;; SQLite keeps them): by name, compared by real directory, and by
+  ;; identity when both are there. A backup there would be taken by
+  ;; SQLite as the live file's own: a journal rolled back into it.
+  (define (side-file-of source path)
+    (let* ((db (or (link-target source) source))
+           (db-name (real-name db))
+           (path-name (real-name path))
+           (path-id (file-identity path)))
+      (find (lambda (suf)
+              (let ((side-id (file-identity (s+ db suf))))
+                (or (and db-name path-name (string=? path-name (s+ db-name suf)))
+                    (and (pair? path-id) (number? (car path-id)) (equal? path-id side-id)))))
+            '("-journal" "-wal" "-shm"))))
+
   ;;; The lines
 
   (define (refused line) (values 1 '() (list line)))
@@ -166,6 +201,9 @@
              (refuse "the database file is missing: nothing to back up"))
             ((eq? (car id) 'failed) (refuse (s+ "cannot read the database: " (cadr id))))
             ((eqv? (file-size source) 0) (refuse "the database file is empty: nothing to back up"))))
+    (let ((side (side-file-of source path)))
+      (when side
+        (refuse (s+ path " is the database's own " side " file: back up to another PATH"))))
     (let ((db (guard (e (#t (refuse (s+ "cannot read the database: " (reason e source)))))
                 (open-techo-db source 'read-only))))
       (dynamic-wind

@@ -319,6 +319,46 @@ Backup, with a unique name, is a straight line and needs no table.
   other order leaves, after a kill, a copy that looks whole with the
   backup's own mark.
 
+### The build review (2026-11-30), and what the owner decided
+
+A read-only review on Opus of the build at `f95ca10`. No blocker. The
+foreman ran again: a link at `TECHO_DB_PATH` replaced by a regular file;
+a database of mode 600 restored as 644.
+
+| | Finding | Decided (the owner, 2026-11-30) |
+|---|---|---|
+| V1 | `TECHO_DB_PATH` is a link: restore replaced the link, and the target kept the old database | Resolve the link once and restore beside its target. The link stays. |
+| V2 | Two restores at once place each other's copy; a server opening the file in the gap before the move corrupts the restored file | One lock for the whole run, taken shared by every other command that opens the database and exclusive by restore; a copy name of the run's own; the database's exclusive lock held from the last check until the old file is aside. |
+| V3 | The restored file lost the old file's mode, and its owner under root | The copy takes the old file's mode, and its owner when run as root. With no old file, SQLite's default; the guide says so. |
+| V4 | A directory that cannot be synced | As built: the backup is removed, exit 1. |
+| V5 | The libc calls need glibc 2.33 | Stated in the guide and the constraints. |
+
+Fixed without a ruling: a rerun after a late kill named a copy of the
+backup as the old database (every set-aside file the look saw is now
+named); a PATH or FILE that is the database's `-journal`, `-wal` or `-shm`
+is refused; two lines; the stamp's test; ADR-0004's words on a backup put
+back by hand.
+
+### The V2 review (2026-11-30)
+
+The owner asked for a second read-only review, on Opus, of the V2 table,
+model and diagram alone. The table matched its contract row by row and the
+graph matched the rows. What it found, each run for real:
+
+| | Finding | Decided |
+|---|---|---|
+| F1 | A program that opened the database before the hold without reading it (an idle `sqlite3` shell) is not kept out. Its later write goes, by name, beside the restored file, which then reads as malformed. Restore ended 0. The model had no such program. The foreman ran it again. | The owner, 2026-11-30: scan and refuse. While it holds the file, restore looks through `/proc` for another process with it open and refuses, naming the pid. The window between the scan and the move, and another user's processes when not root, stay as stated limits, in the model too. |
+| F2 | No test guarded "the shell never opens the held file" | A test in another process. |
+| F3 | A link to nothing at `TECHO_DB_PATH` locked the link's directory, not its target's | Every command that takes the lock refuses a link to nothing. |
+| F4 | A file SQLite calls no database cannot be held: with the lock unsupported, two restores can print a false line | A stated limit. |
+| F5 | The probe folds a stray `-wal` into a live file: the model said it was refused | The model and ADR-0009 corrected. |
+| F6 | The hold could answer what the table refuses when the file vanished | Answers `gone`. |
+| F7 | Four sentences of the diagram's prose were untrue | Corrected. |
+| F8 | A late kill can leave an orphan `-shm` beside a set-aside name | Harmless; the guide says so. |
+
+The foreman's own mutants: 11 of 12 killed. The survivor, a release that
+does not close the held connection, got a test.
+
 ### Not checked by anyone (added)
 
 `renameat2` on overlayfs or NFS; `quick_check`'s time at 1.3 GB; the real

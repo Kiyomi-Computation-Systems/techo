@@ -241,9 +241,12 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
    one into the file they make.
 2. **A cursor is 64 hex digits** and carries the mark as its fourth part. A
    cursor whose mark is not the file's is expired. So after `techo restore`,
-   or a backup put back by hand, every cursor gets a `410`. This closes the
-   restore windows of the feed amendment's last consequence, for a restore
-   by either command.
+   or a `techo backup` file put back by hand once, every cursor gets a
+   `410`. This closes the restore windows of the feed amendment's last
+   consequence, for a restore by either command. The same backup file put
+   back by hand twice keeps one mark, so a cursor from after the first time
+   passes the mark's check after the second: only `techo restore` writes a
+   new mark each time.
 3. **The zero cursor carries the mark too,** and expires as any other. A
    request with no `after` never expires.
 4. **A cursor of slice 8,** 48 hex digits, gets a `410`, so its client syncs
