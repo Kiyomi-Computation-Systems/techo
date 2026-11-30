@@ -70,6 +70,13 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
+**Slice 9a is planned and reviewed, not built** (2026-11-30): `techo backup`,
+`techo restore`, the restore mark in every cursor, migration 10
+([the plan](2026-11-29-slice-9a-backup-and-restore.md), its
+[spike](research/2026-11-29-slice-9-backup-and-image.md); ADR-0003, 0004,
+0009 and 0012, amended 2026-11-30). The owner decided B1 to B11 and R1 to
+R8. After it: slice 9b, the image.
+
 **Slice 8 is merged**
 ([#26](https://github.com/Kiyomi-Computation-Systems/techo/pull/26),
 2026-11-29): `GET /v1/changes`, `GET /v1/changes/latest`, the cursor, migration 9
@@ -261,7 +268,8 @@ Task `DONE`.
 | 7b | Search | merged, #24 | |
 | 7c | Stopping a read at its deadline or its client's close | merged, #25 | |
 | 8 | The change feed | merged, #26 | |
-| 9 | Docker image and backup | not planned | |
+| 9a | Backup and restore | planned, reviewed | |
+| 9b | The image: one compiled program, `guix pack`, `techo health` | not planned | 9a |
 
 ## Sibling projects
 

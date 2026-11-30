@@ -229,3 +229,34 @@ Plan: [slice 8](../2026-11-29-slice-8-change-feed.md)
 - A restore is not always seen: a backup taken between a page and the
   fetches that follow it leaves the cursor valid (3 runs in 4,000 in the
   plan review's model).
+
+## Amendment, 2026-11-30: the restore mark
+
+Status: accepted (owner, 2026-11-29 as slice 9a's B4, 2026-11-30 as R2, R3, R5 and R7)
+Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
+
+1. **Every database file has a restore mark:** one random number, 1 to
+   2^63 - 1, in the one-row table `restores` (migration 10). The migration
+   seeds a random one. `techo restore` and `techo backup` each write a new
+   one into the file they make.
+2. **A cursor is 64 hex digits** and carries the mark as its fourth part. A
+   cursor whose mark is not the file's is expired. So after `techo restore`,
+   or a backup put back by hand, every cursor gets a `410`. This closes the
+   restore windows of the feed amendment's last consequence, for a restore
+   by either command.
+3. **The zero cursor carries the mark too,** and expires as any other. A
+   request with no `after` never expires.
+4. **A cursor of slice 8,** 48 hex digits, gets a `410`, so its client syncs
+   again once. The key is checked first.
+5. **The digest covers the whole change row:** seq, created, node,
+   revision, then op, type and target. Each of the last three is one byte
+   255 for NULL, or its length in one byte (at most 254) and its bytes. The
+   store refuses a longer type.
+
+**Consequences**
+
+- A restore that lost nothing still makes every client sync again. So does
+  moving a database to another machine.
+- A file swapped in by a raw copy of the live file keeps its mark. The
+  digest still catches what it caught before.
+- The mark's read is one more statement in the feed's job: 5 µs.

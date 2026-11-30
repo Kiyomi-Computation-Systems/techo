@@ -53,3 +53,45 @@ proxies, well documented")
 - **The request log's `address` is that same address** (owner, 2026-11-25: "show the
   client's address when possible"): the client's when the count finds one, else the
   peer's.
+
+## Amendment, 2026-11-30: backup and restore are two commands
+
+Status: accepted (owner, 2026-11-29 as slice 9a's B1 to B6, 2026-11-30 as R1 to R8)
+Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
+
+1. **`techo backup PATH`** runs `VACUUM INTO` on a read-only connection,
+   beside a running server or without one. It copies to a temporary name of
+   its own and gives the copy the name `PATH` only when it is whole, by a
+   rename that never replaces. A file named `PATH` is whole or absent.
+2. **It backs up a database that is behind this binary,** or not in WAL: a
+   backup before an upgrade is its main use. It refuses a file that is
+   missing, empty, not Techo's or unreadable.
+3. **The copy gets a restore mark of its own** (ADR-0004, amended
+   2026-11-30), so a backup put back by hand expires every cursor too.
+4. **`--scrub` rebuilds the copy's search index,** so the copy holds no word
+   of a purged node. Without it the copy may. The live file is not touched.
+   Refused on a database from before the index (version 8).
+5. **`techo restore FILE`** puts a backup at `TECHO_DB_PATH`, with the server
+   stopped. It copies `FILE`, which it never writes; converts the copy to
+   WAL; gives it a new mark; moves the old database aside as
+   `<path>.before-restore-<UTC time>`; and renames the copy into place.
+6. **Restore refuses** when a server holds the database, when it cannot
+   write the file (it could not tell whether one does), when a `-wal` or
+   `-journal` is left beside the path, and when the file there is another
+   program's database. It goes ahead over a file that is no database at all.
+7. **Restore is a table** (ADR-0007). A run killed between any two steps
+   leaves no file that opens and is wrong, and a second run carries on.
+8. **Both commands sync the directory** after the rename, and rename without
+   replacing, by foreign calls into libc: Techo's first of its own. libc is
+   Chez's, so this is no new dependency.
+
+**Consequences**
+
+- A restore needs room for twice the database, and leaves the old one
+  behind for the person to remove.
+- Moving a database to a new machine by backup and restore makes every
+  client sync again.
+- SQLite's backup API is not used: chez-sqlite3 does not bind it.
+- The image is slice 9b: one compiled program, `guix pack -f docker` with a
+  thin layer, built on the owner's machine and sent to ghcr when wanted
+  (owner, 2026-11-29, B7 to B10).

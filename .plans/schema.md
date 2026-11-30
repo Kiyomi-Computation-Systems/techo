@@ -183,6 +183,23 @@ ALTER TABLE changes ADD COLUMN type TEXT;
   of a node can carry one revision. A `purge` row is the node's tombstone,
   and its last row.
 
+### restores (migration 10, slice 9a; ADR-0004 amended 2026-11-30)
+
+```sql
+CREATE TABLE restores (
+  id   INTEGER PRIMARY KEY CHECK (id = 1),
+  mark INTEGER NOT NULL
+) STRICT;
+INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1);
+```
+
+- **One row, the file's restore mark.** Every cursor carries it.
+- **Seeded at random,** so a backup from before migration 10, restored and
+  then migrated, does not share a mark with the file it came from. `| 1`
+  keeps it from 0.
+- `techo restore` and `techo backup` write a new mark, 1 to 2^63 - 1, from
+  chez-sodium's random bytes.
+
 ### links (migration 6, slice 5b; ADR-0003)
 
 ```sql

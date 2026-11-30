@@ -46,6 +46,9 @@ disagree, the record wins and this file gets fixed.
   never `null`, where a list answers `next` (ADR-0002, amended 2026-11-29).
 - **No change row is deleted,** and the feed answers each with the node as
   it is now, or none for a purged node (ADR-0004, amended 2026-11-29).
+- **A cursor carries the file's restore mark,** and one whose mark is not
+  the file's is expired, the zero cursor too. Its digest covers the whole
+  change row (ADR-0004, amended 2026-11-30).
 - **No statement on `changes` holds two aggregates** (traps.md).
 - **A time in the API is whole milliseconds since 1970, UTC** (ADR-0002, amended).
   The one exception is a When in props: a date, a local time or a moment, as a
@@ -109,7 +112,8 @@ disagree, the record wins and this file gets fixed.
   (ADR-0003, amended 2026-11-25), as `key-by-hash` is the one for keys. A test
   holds it over `node-store-statements`: every statement there names the owner,
   but that one, the inserts, `SELECT changes()`, and `rebuild-index`,
-  `index-rows` and `index-check`, which no client reaches (ADR-0003, amended 2026-11-28). The
+  `index-rows` and `index-check`, which no client reaches (ADR-0003, amended 2026-11-28),
+  and the restore mark's read and write (ADR-0003, amended 2026-11-30). The
   test refuses ` OR ` in a statement, so a filter is a `coalesce` or a `CASE`.
 - **The node store's SQL is in `node-store-statements`,** and nowhere else: a
   test reads the source for a statement written in place (slice 4's closing
@@ -184,7 +188,14 @@ disagree, the record wins and this file gets fixed.
   virtual table are not `STRICT` (ADR-0012, amended 2026-11-28).
 - **A file that will be refused is opened only read-only** (ADR-0012).
 - **`serve` starts only on a current file in WAL.** Stop the server before migrating,
-  and before a restore (ADR-0012, ADR-0013). `techo search rebuild` may run
+  and before a restore (ADR-0012, ADR-0013). `techo backup` may run beside a
+  server; `techo restore` refuses to (ADR-0009, amended 2026-11-30).
+- **A file a command makes gets its name only when whole:** written under a
+  temporary name of its own, renamed without replacing, the directory
+  synced. The only foreign calls of Techo's own are `(techo files)`'s, into
+  libc (ADR-0009, amended 2026-11-30).
+- **`techo restore` never writes the backup it reads** (ADR-0009, amended
+  2026-11-30). `techo search rebuild` may run
   beside a server: writes wait, then answer 503 (slice 7b's H5).
 
 ## Login
@@ -233,7 +244,8 @@ disagree, the record wins and this file gets fixed.
   Chez must agree on whether it exists (ADR-0012).
 - **The server logs to standard output** (ADR-0009). A line is one write, from the
   loop's thread: lines from two threads run together (ADR-0013's plan, probed).
-- **One binary is the server and the CLI** (ADR-0009).
+- **One binary is the server and the CLI** (ADR-0009). Backup and restore are
+  commands of it (ADR-0009, amended 2026-11-30).
 
 ## Tests
 

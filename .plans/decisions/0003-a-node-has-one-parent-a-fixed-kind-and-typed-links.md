@@ -165,3 +165,12 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 4. **A Contact is found by every string in its props,** but those of the
    members `kind`, `grammaticalGender`, `organizationId` and `countryCode`,
    which hold the format's own words. Other kinds' props are not searched.
+
+## Amendment, 2026-11-30: the restore mark and the owner rule
+
+Status: accepted (owner, 2026-11-30, with slice 9a's plan review)
+Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
+
+- **Two more statements name no owner:** the read of the file's restore
+  mark and its write. The mark is the file's, not an account's. Every
+  account's cursors carry the same one.
