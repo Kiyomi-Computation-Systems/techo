@@ -659,6 +659,25 @@ it.
 - **Rule:** one aggregate a statement when it is meant to be a seek. A test
   holds that no statement on `changes` names both.
 
+## An `immutable` open says a WAL file is in `delete` mode
+
+- **What:** `PRAGMA journal_mode` on a connection opened with
+  `?immutable=1` answers `delete` for a file whose header says WAL.
+- **Why it matters:** `techo restore` tells a finished copy by its mode.
+  Read through an immutable open, every copy looks unfinished.
+- **Rule:** read the mode on a plain read-only connection, and remove the
+  `-wal` and `-shm` that open made; or read the header's bytes 18 and 19.
+
+## `file-exists?` follows links
+
+- **What:** `(file-exists? "dangling-link")` is `#f`. Chez's two-argument
+  form, `(file-exists? path #f)`, is `#t`. R6RS has only the first.
+- **Why it matters:** "nothing is at PATH" by the first form lets a backup
+  write through a dangling link, and lets a restore miss one at the
+  database's path.
+- **Rule:** absence is decided by `(techo files)`'s `file-identity`, which
+  uses `lstat`.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

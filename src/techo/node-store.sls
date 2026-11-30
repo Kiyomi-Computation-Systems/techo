@@ -11,11 +11,12 @@
 ;;; written anywhere else.
 ;;;
 ;;; Every statement but `node-in-use?`'s, the INSERTs, `SELECT changes()`,
-;;; the search index's rebuild, count and check, and the restore mark's
-;;; read and write names the owner in its WHERE (ADR-0003, H19): another
-;;; account's node is a node that is not there. A snapshot has no owner
-;;; column; it is reached through its node's owner, by a join. No
-;;; statement holds an OR: a filter is a coalesce or a CASE.
+;;; the search index's rebuild, count and check, the restore mark's read
+;;; and write, and the count of live nodes names the owner in its WHERE
+;;; (ADR-0003, H19): another account's node is a node that is not there.
+;;; A snapshot has no owner column; it is reached through its node's
+;;; owner, by a join. No statement holds an OR: a filter is a coalesce or
+;;; a CASE.
 ;;;
 ;;; A link (slice 5b) is a row of `links`: owner, source, type, target, created.
 ;;; It bumps no node's revision and writes no snapshot; it writes a change row
@@ -120,7 +121,7 @@
           rarest-first tag-counts tagged-query
           search-page rebuild-index! index-intact?
           changes-newest change-at changes-page
-          restore-mark set-restore-mark!
+          restore-mark set-restore-mark! live-node-count
           node-store-statements
           node? node-id node-owner node-author node-kind node-title node-body
           node-content-type node-props node-revision node-created node-updated
@@ -705,7 +706,11 @@
      ;; The file's restore mark (slice 9a), its one row of `restores`: no
      ;; owner, for the mark is the file's (ADR-0003, amended 2026-11-30).
      (cons 'restore-mark "SELECT mark FROM restores WHERE id = 1")
-     (cons 'set-restore-mark "UPDATE restores SET mark = ? WHERE id = 1")))
+     (cons 'set-restore-mark "UPDATE restores SET mark = ? WHERE id = 1")
+     ;; The count of live nodes, every account's (slice 9a): `techo backup`
+     ;; says how many its copy holds. No owner: the count is the file's, and
+     ;; no client reaches it (ADR-0003, as the mark).
+     (cons 'live-nodes "SELECT count(*) FROM nodes WHERE state <> 'purged'")))
 
   ;; statement : Symbol -> String
   ;; NAME's text in node-store-statements. An assertion violation, its
@@ -1003,6 +1008,13 @@
     (unless (and (integer? mark) (exact? mark) (<= 1 mark) (< mark two63))
       (assertion-violation 'set-restore-mark! "a restore mark is an exact integer, 1 to 2^63 - 1" mark))
     (tx-execute! tx (statement 'set-restore-mark) mark))
+
+  ;; live-node-count : Tx -> Natural
+  ;; The nodes of every account that are not purged: active, archived and
+  ;; trashed. `techo backup` runs this statement's text on its copy, on a
+  ;; connection of its own.
+  (define (live-node-count tx)
+    (vector-ref (tx-query-row tx (statement 'live-nodes)) 0))
 
   ;; changes-page : Tx Bytevector Natural Natural -> (Listof FeedRow)
   ;; owner after n -> up to N of the owner's change rows with seq above

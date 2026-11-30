@@ -26,8 +26,11 @@
      "  user add --username NAME --email EMAIL   make an account\n"
      "  user password --email EMAIL   set an account's password, revoke its keys\n"
      "  search rebuild   build the search index again from the nodes\n"
+     "  backup PATH [--scrub]   copy the database to PATH; the server may run\n"
+     "  restore FILE   put the backup FILE in place; stop the server first\n"
      "\n"
-     "user commands read the password from standard input, never the command line.\n"))
+     "user commands read the password from standard input, never the command line.\n"
+     "backup --scrub leaves out the words of purged nodes, which the copy may hold.\n"))
 
   ;; user-commands : (Listof (List String Symbol (Listof String)))
   ;; The word, the command it makes and its options, in the order they are
@@ -65,6 +68,38 @@
                                             (cadr args))))))
       (else (list 'usage (string-append "unknown search command: " (car args))))))
 
+  ;; option? : String -> Boolean     a word that begins with -
+  (define (option? word)
+    (and (positive? (string-length word)) (char=? (string-ref word 0) #\-)))
+
+  ;; parse-backup : (Listof String) -> (U (List 'backup String Boolean) (List 'usage String))
+  ;; ARGS are the arguments after `backup`: one PATH and --scrub at most
+  ;; once, in either order. A word that begins with - is an option.
+  (define (parse-backup args)
+    (let loop ((args args) (path #f) (scrub? #f))
+      (cond ((null? args)
+             (if path (list 'backup path scrub?) (list 'usage "backup needs a PATH")))
+            ((string=? (car args) "--scrub")
+             (if scrub?
+                 (list 'usage "backup: --scrub given twice")
+                 (loop (cdr args) path #t)))
+            ((option? (car args))
+             (list 'usage (string-append "unknown option for backup: " (car args))))
+            ((string=? (car args) "") (list 'usage "backup: the PATH is empty"))
+            (path (list 'usage (string-append "unexpected argument for backup: " (car args))))
+            (else (loop (cdr args) (car args) scrub?)))))
+
+  ;; parse-restore : (Listof String) -> (U (List 'restore String) (List 'usage String))
+  ;; ARGS are the arguments after `restore`: one FILE, no option.
+  (define (parse-restore args)
+    (cond ((null? args) (list 'usage "restore needs a FILE"))
+          ((option? (car args))
+           (list 'usage (string-append "unknown option for restore: " (car args))))
+          ((string=? (car args) "") (list 'usage "restore: the FILE is empty"))
+          ((pair? (cdr args))
+           (list 'usage (string-append "unexpected argument for restore: " (cadr args))))
+          (else (list 'restore (car args)))))
+
   ;; parse-options : String Symbol (Listof String) (Listof String)
   ;;                 (Listof (Pairof String String)) -> (U Command (List 'usage String))
   ;; Reads `--option value` pairs from ARGS into FOUND, then hands the values
@@ -94,15 +129,20 @@
   ;; ARGS are the arguments after the program's name.
   ;; Command is (U 'serve 'migrate 'version 'search-rebuild
   ;;                (List 'user-add String String) (List 'user-password String)
+  ;;                (List 'backup String Boolean) (List 'restore String)
   ;;                (List 'usage String))
   ;; The words after `user` are options in any order, each needed once; their
   ;; values are passed through unjudged. There is no password option. The
-  ;; word after `search` takes nothing after it.
+  ;; word after `search` takes nothing after it. `backup` takes a PATH and
+  ;; --scrub, `restore` a FILE: each passed through unjudged but for being
+  ;; empty.
   (define (parse-command args)
     (cond
       ((null? args) (list 'usage "no command given"))
       ((string=? (car args) "user") (parse-user (cdr args)))
       ((string=? (car args) "search") (parse-search (cdr args)))
+      ((string=? (car args) "backup") (parse-backup (cdr args)))
+      ((string=? (car args) "restore") (parse-restore (cdr args)))
       ((member (car args) '("--help" "help")) (list 'usage ""))
       ((assoc (car args) commands)
        => (lambda (row)

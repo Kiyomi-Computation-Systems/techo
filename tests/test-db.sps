@@ -10,7 +10,8 @@
 ;;; is.
 (import (rnrs)
         (only (chezscheme) mkdir directory-list delete-directory file-directory?
-                           current-time time-second time-nanosecond)
+                           current-time time-second time-nanosecond system getenv
+                           library-directories sleep make-time)
         (srfi :64)
         (chez-sqlite3)
         (techo-testing)
@@ -1253,6 +1254,148 @@
                (with-db (plain p) (lambda (db) (row db "select count(*) from junk")))
                (let ((r (migrate! p first-only)))
                  (list (car r) (caddr r)))))))
+
+;;; The journal's header (slice 9a; ADR-0012, amended 2026-11-30): bytes 16
+;;; to 19 of a rollback journal are the database's size in pages before the
+;;; interrupted write (SQLite's file format, "the rollback journal"). Each
+;;; journal here is made for real, by a child killed part way
+;;; (tests/journal-child.sps): a VACUUM INTO killed by the kernel at a file
+;;; size limit (SIGXFSZ, exit 153), so it dies mid-copy and never before the
+;;; journal's header is written; and an ordinary write in rollback mode,
+;;; killed with `kill -9` while its transaction is open.
+
+(define copy-reason
+  "the file is a copy or a backup that did not finish and holds nothing: make the backup again")
+
+;; chez : -> String     the Chez binary: $CHEZ, else scheme
+(define (chez)
+  (let ((c (getenv "CHEZ"))) (if (and c (> (string-length c) 0)) c "scheme")))
+
+;; libdirs : -> String     the library path this process runs with
+(define (libdirs)
+  (let ((ds (map car (library-directories))))
+    (fold-left (lambda (acc d) (string-append acc ":" d)) (car ds) (cdr ds))))
+
+;; quote-word : String -> String     one shell word
+(define (quote-word s)
+  (string-append "'" (apply string-append
+                            (map (lambda (c) (if (char=? c #\') "'\\''" (string c)))
+                                 (string->list s)))
+                 "'"))
+
+;; child-command : (Listof String) -> String     journal-child.sps ARGS, as a shell command
+(define (child-command args)
+  (fold-left (lambda (acc a) (string-append acc " " (quote-word a)))
+             (string-append (quote-word (chez)) " --libdirs " (quote-word (libdirs))
+                            " --program tests/journal-child.sps")
+             args))
+
+;; text-of : String -> String     a file's text, "" when it is not there
+(define (text-of p)
+  (guard (e (#t ""))
+    (call-with-input-file p (lambda (i) (let ((s (get-string-all i))) (if (eof-object? s) "" s))))))
+
+;; number-in : String -> (U Integer #f)     the first line of a file, as a number
+(define (number-in p)
+  (let ((s (text-of p)))
+    (let loop ((i 0))
+      (cond ((= i (string-length s)) (string->number s))
+            ((char=? (string-ref s i) #\newline) (string->number (substring s 0 i)))
+            (else (loop (+ i 1)))))))
+
+;; poll : Natural (-> Any) -> Any     THUNK's first true answer, every 20 ms, #f after MS
+(define (poll ms thunk)
+  (let loop ((waited 0))
+    (or (thunk)
+        (and (< waited ms)
+             (begin (sleep (make-time 'time-duration 20000000 0))
+                    (loop (+ waited 20)))))))
+
+;; header-pages : String -> (U Natural #f)     bytes 16 to 19 of P's journal, big-endian
+(define (header-pages p)
+  (let ((h (guard (e (#t #f))
+             (call-with-port (open-file-input-port (string-append p "-journal"))
+               (lambda (port) (get-bytevector-n port 20))))))
+    (and (bytevector? h) (= (bytevector-length h) 20)
+         (bytevector-u32-ref h 16 (endianness big)))))
+
+;; killed-copy! : String -> (U Integer #f)
+;; P is a VACUUM INTO of a 6 MB file, killed by the kernel past 1 MB (a
+;; limit of 2048 blocks: 1 MiB to dash, 2 MiB to bash). Answers the
+;; child's exit status.
+(define (killed-copy! p)
+  (let ((src (string-append p ".src")) (st (string-append p ".status")))
+    (for-each (lambda (s) (when (file-exists? (string-append p s)) (delete-file (string-append p s))))
+              '("" "-journal" ".status"))
+    (clean! src)
+    (make-file! src (list "create table junk (x)"))
+    (with-db (plain src)
+      (lambda (db)
+        (execute! db "begin")
+        (do ((i 0 (+ i 1))) ((= i 1500)) (execute! db "insert into junk values (randomblob(4000))"))
+        (execute! db "commit")))
+    (system (string-append "( ulimit -f 2048; exec " (child-command (list "vacuum" src p))
+                           " ) >/dev/null 2>&1; echo $? > " (quote-word st)))
+    (number-in st)))
+
+;; killed-write! : String -> (U Integer #f)
+;; P in rollback mode, two pages, written in one transaction that spills
+;; to P, killed with -9 while it is open. Answers the child's exit status.
+(define (killed-write! p)
+  (let ((ready (string-append p ".ready")) (pid (string-append p ".pid")) (st (string-append p ".status")))
+    (for-each (lambda (s) (when (file-exists? (string-append p s)) (delete-file (string-append p s))))
+              '("" "-journal" ".ready" ".pid" ".status"))
+    (make-file! p (list "create table junk (x)" "insert into junk values (randomblob(500))"))
+    (system (string-append "( " (child-command (list "write" p ready)) " >/dev/null 2>&1 & echo $! > "
+                           (quote-word pid) "; wait $!; echo $? > " (quote-word st) " ) >/dev/null 2>&1 &"))
+    (poll 20000 (lambda () (file-exists? ready)))
+    (let ((n (poll 2000 (lambda () (number-in pid)))))
+      (when n (system (string-append "kill -9 " (number->string n)))))
+    (poll 20000 (lambda () (number-in st)))))
+
+(let ((p (path "killed-copy.db")))
+  (test-equal "a VACUUM INTO killed part way (SIGXFSZ, 153): a file and its journal are left, the journal's header says 0 pages; the read-only open, migrate! and check-db each name an unfinished copy; the file is unchanged"
+    (list 153 #t 0 (list 'failed copy-reason #f) (list 'cannot-open copy-reason)
+          (list 'refuse 'cannot-open (string-append "cannot open the database: " copy-reason)) #t)
+    (attempt (lambda ()
+               (let* ((status (killed-copy! p))
+                      (left (and (file-exists? p) (file-exists? (string-append p "-journal"))))
+                      (pages (header-pages p))
+                      (before (read-bytes p))
+                      (o (perform! (make-shell p 0) '(open-read-only)))
+                      (m (let ((r (migrate! p first-only))) (list (car r) (cadddr r))))
+                      (c (check-db p first-only)))
+                 (list status left pages o m c (equal? before (read-bytes p))))))))
+
+(let ((p (path "killed-write.db")))
+  (test-equal "a rollback-mode write killed with -9 inside its transaction: the journal's header says the 2 pages the file had; the line is the interrupted write's, as before"
+    (list 137 2 (list 'failed hot-reason #f)
+          (list 'refuse 'cannot-open (string-append "cannot open the database: " hot-reason)))
+    (attempt (lambda ()
+               (let* ((status (killed-write! p))
+                      (pages (header-pages p))
+                      (o (perform! (make-shell p 0) '(open-read-only)))
+                      (c (check-db p first-only)))
+                 (list status pages o c))))))
+
+;; A journal whose record count (bytes 8 to 11) is 0 and whose page count
+;; (16 to 19) is not: the size before the write is what is read, never the
+;; count of records, which is 0 in a copy's journal too.
+(let ((p (path "hot-norec.db")))
+  (test-equal "a hot journal with a record count of 0 and a page count above 0 is an interrupted write, not an unfinished copy"
+    (list #t '(0 #t) (list 'refuse 'cannot-open (string-append "cannot open the database: " hot-reason)))
+    (attempt (lambda ()
+               (let* ((made (make-hot! p))
+                      (j (string-append p "-journal"))
+                      (bytes (read-bytes j)))
+                 (bytevector-u32-set! bytes 8 0 (endianness big))
+                 (delete-file j)
+                 (call-with-port (open-file-output-port j) (lambda (port) (put-bytevector port bytes)))
+                 (let ((h (read-bytes j)))
+                   (list made
+                         (list (bytevector-u32-ref h 8 (endianness big))
+                               (> (bytevector-u32-ref h 16 (endianness big)) 0))
+                         (check-db p first-only))))))))
 
 ;;; Migration 2: accounts and api_keys
 

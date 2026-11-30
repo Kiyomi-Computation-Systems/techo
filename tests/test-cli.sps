@@ -264,6 +264,47 @@
              (let ((l (line-for "search rebuild")))
                (and l (contains? l "index") (< (string-length l) 80))))))
 
+;;; techo backup and techo restore (slice 9a)
+
+(test-equal "backup PATH parses, the PATH passed through; --scrub before or after it"
+  '((backup "b.db" #f) (backup "/x/it's a b.db" #f) (backup "b.db" #t) (backup "b.db" #t))
+  (list (parse '("backup" "b.db")) (parse '("backup" "/x/it's a b.db"))
+        (parse '("backup" "--scrub" "b.db")) (parse '("backup" "b.db" "--scrub"))))
+(test-equal "backup: no PATH; --scrub alone"
+  '((usage "backup needs a PATH") (usage "backup needs a PATH"))
+  (list (parse '("backup")) (parse '("backup" "--scrub"))))
+(test-equal "backup: an unknown option, before and after the PATH; a flag in another case"
+  '((usage "unknown option for backup: --force") (usage "unknown option for backup: -s")
+    (usage "unknown option for backup: --SCRUB"))
+  (list (parse '("backup" "--force" "b.db")) (parse '("backup" "b.db" "-s")) (parse '("backup" "--SCRUB" "b.db"))))
+(test-equal "backup: two PATHs; --scrub twice; an empty PATH"
+  '((usage "unexpected argument for backup: c.db") (usage "backup: --scrub given twice")
+    (usage "backup: the PATH is empty"))
+  (list (parse '("backup" "b.db" "c.db")) (parse '("backup" "--scrub" "b.db" "--scrub"))
+        (parse '("backup" ""))))
+(test-equal "restore FILE parses, the FILE passed through"
+  '((restore "b.db") (restore "/x/it's a b.db"))
+  (list (parse '("restore" "b.db")) (parse '("restore" "/x/it's a b.db"))))
+(test-equal "restore: no FILE; two; an option; an empty FILE"
+  '((usage "restore needs a FILE") (usage "unexpected argument for restore: c.db")
+    (usage "unknown option for restore: --force") (usage "restore: the FILE is empty"))
+  (list (parse '("restore")) (parse '("restore" "b.db" "c.db")) (parse '("restore" "--force"))
+        (parse '("restore" ""))))
+
+(test-equal "usage-text: the backup line names PATH and --scrub, and is one short line"
+  #t
+  (attempt (lambda ()
+             (let ((l (line-for "backup")))
+               (and l (contains? l "PATH") (contains? l "--scrub") (< (string-length l) 80))))))
+(test-equal "usage-text: the restore line names FILE, tells you to stop the server first, and is one short line"
+  #t
+  (attempt (lambda ()
+             (let ((l (line-for "restore")))
+               (and l (contains? l "FILE") (contains? l "stop the server first") (< (string-length l) 80))))))
+(test-equal "usage-text: says what --scrub leaves out"
+  #t
+  (attempt (lambda () (contains? usage-text "--scrub leaves out"))))
+
 (test-end "cli")
 
 (exit (suite-exit-status runner))

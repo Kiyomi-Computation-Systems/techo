@@ -171,6 +171,7 @@ Plan: [slice 7b](../2026-11-27-slice-7b-search.md)
 Status: accepted (owner, 2026-11-30, with slice 9a's plan review)
 Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
 
-- **Two more statements name no owner:** the read of the file's restore
-  mark and its write. The mark is the file's, not an account's. Every
-  account's cursors carry the same one.
+- **Three more statements name no owner:** the read of the file's restore
+  mark, its write, and `techo backup`'s count of the copy's live nodes. The
+  mark is the file's, not an account's: every account's cursors carry the
+  same one. No client reaches any of the three by a choice of its own.

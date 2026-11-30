@@ -937,7 +937,7 @@ only that.
 
 ```sh
 curl -H "Authorization: Bearer $KEY" \
-  'http://127.0.0.1:8080/v1/changes?after=000000000000001000000000000000106a781d8b7f267973'
+  'http://127.0.0.1:8080/v1/changes?after=000000000000001000000000000000106a781d8b7f2679735d1c0a3f9e2b4471'
 ```
 
 ```json
@@ -953,7 +953,7 @@ curl -H "Authorization: Bearer $KEY" \
    "node":{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
     "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":[],
     "revision":3,"created":1795515226123,"updated":1795515300000,"snapshot":3}}],
- "cursor":"00000000000000120000000000000012dcb7ef5c13078174",
+ "cursor":"00000000000000120000000000000012dcb7ef5c130781745d1c0a3f9e2b4471",
  "latest":{"seq":18}}
 ```
 
@@ -1034,22 +1034,20 @@ The rules:
    replace your copy with what you read. Keep edits you have not sent, to
    send again.
 
-**What a `410` means:** the change your cursor was read at is gone or is
-another change now. That happens when the database is restored from a
-backup. It never happens to a cursor from this account otherwise, and
-never to an absent `after`.
+**What a `410` means:** the database was restored from a backup, so the
+server may have lost changes you hold. Every cursor from before the restore
+gets one, on every account, the cursor of an empty account too. An absent
+`after` never does.
 
-**What a restore can still hide.** Your saved cursor only vouches for the
-moment its page was read. A backup taken *after* that is restored without a
-`410`, because the cursor's change is in the backup. Anything you read or
-applied after that page can then differ from the server's for good:
+**One more `410`, once:** a cursor saved from a server before this release
+(48 characters, not 64) gets a `410` the first time it is sent. Sync again
+and carry on.
 
-- a later page you applied and crashed before saving its cursor;
-- the bodies and links you read for a page;
-- the nodes you read in a first sync.
-
-That is a title, props, a body or a link. If you know the server was
-restored, start again.
+**What a restore can still hide.** Only when the operator swaps the database
+file in by hand, not with `techo restore`: then a cursor expires only if its
+own change is gone or different, and anything you read after that page can
+differ from the server's for good. If you know the server was restored that
+way, start again.
 
 **What stays:** no change is ever removed from the feed. A deleted node's
 earlier items stay, with `node: null`, and its id can still show as a

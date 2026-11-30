@@ -113,7 +113,8 @@ disagree, the record wins and this file gets fixed.
   holds it over `node-store-statements`: every statement there names the owner,
   but that one, the inserts, `SELECT changes()`, and `rebuild-index`,
   `index-rows` and `index-check`, which no client reaches (ADR-0003, amended 2026-11-28),
-  and the restore mark's read and write (ADR-0003, amended 2026-11-30). The
+  and the restore mark's read and write and `live-nodes`, backup's count
+  (ADR-0003, amended 2026-11-30). The
   test refuses ` OR ` in a statement, so a filter is a `coalesce` or a `CASE`.
 - **The node store's SQL is in `node-store-statements`,** and nowhere else: a
   test reads the source for a statement written in place (slice 4's closing

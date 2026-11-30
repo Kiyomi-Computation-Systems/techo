@@ -79,8 +79,13 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
    write the file (it could not tell whether one does), when a `-wal` or
    `-journal` is left beside the path, and when the file there is another
    program's database. It goes ahead over a file that is no database at all.
+   It refuses a `FILE` with a `-wal` beside it (a hand copy of a live
+   database, whose main file alone may be old), and a `FILE` that is the
+   live file, its own unfinished copy, or a database an earlier restore set
+   aside.
 7. **Restore is a table** (ADR-0007). A run killed between any two steps
-   leaves no file that opens and is wrong, and a second run carries on.
+   leaves no file that opens and is wrong. A second run starts over from
+   `FILE`: a copy left behind may be another backup's (owner, 2026-11-30).
 8. **Both commands sync the directory** after the rename, and rename without
    replacing, by foreign calls into libc: Techo's first of its own. libc is
    Chez's, so this is no new dependency.

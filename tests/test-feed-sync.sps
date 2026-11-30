@@ -18,6 +18,12 @@
 ;;;      client's next page is 410, and after the rule 7 rebuild it
 ;;;      converges. A raw copy keeps the file's restore mark (slice 9a), so
 ;;;      the 410 is the digest's alone
+;;;   2b. slice 8's three windows (E5): a backup taken after the page
+;;;      whose cursor the client saved, then the client reads on (a page
+;;;      applied and crashed, the bodies for a page, a first sync's scan),
+;;;      then the backup put back: by a raw copy the cursor stays good (the
+;;;      window), by `techo restore` (slice 9a) it is 410, and the client
+;;;      converges
 ;;;   3. old link rows, their type and target NULL as before migration 9:
 ;;;      the client reads the source's links
 ;;;   4. rule 5 on its own: a node archived with a link before the scan and
@@ -42,7 +48,10 @@
 ;;; (traps.md). Its files are under build/test-feed-sync/<unique>/.
 (import (rnrs)
         (srfi :64)
-        (only (chezscheme) format real-time getenv)
+        (only (chezscheme) format real-time getenv current-directory)
+        (only (chez-sodium) random-bytes)
+        (only (techo files) sync-directory!)
+        (only (techo restore) restore!)
         (techo-testing)
         (only (http-support) exchange answer-status answer-json fresh-dir in-host step-clock byte-sequence
               bearer)
@@ -820,6 +829,74 @@
                                   stats (list b paged next (and (equal? mark-before (mark)) (equal? held mark-before)))))))))))
       (lambda () (close-doorway! s)))))
 
+;; absolute : String -> String     a relative path from the current directory
+(define (absolute p) (if (char=? (string-ref p 0) #\/) p (string-append (current-directory) "/" p)))
+
+;; window-run : Natural Symbol Symbol -> (List Status Any)
+;; One of slice 8's three windows (E5). Writes; then, by WINDOW:
+;;   crashed     the client syncs and is caught up, its cursor saved; the
+;;               backup; creates; the client applies the next page and
+;;               crashes before it saves the cursor
+;;   bodies      the same, caught up; the backup; creates; the client
+;;               fetches the body of every active node it holds
+;;   first-sync  the start cursor saved from latest; the backup; creates;
+;;               the scan
+;; The backup is the file copied with the doorway closed, its mark in it.
+;; It is put back with the doorway closed, by HOW: raw, the copy over the
+;; file, the -wal and -shm removed; command, `techo restore`'s procedure,
+;; which writes a new mark. Answers the status of the client's next page
+;; after the saved cursor, and, for command, what breaks after rule 7's
+;; rebuild and the poll (#f for raw: the window is what may break).
+(define (window-run seed window how)
+  (let* ((rng (make-rng (+ seed 700000)))
+         (stats (new-stats))
+         (s (new-server (format "window-~a-~a-~a.db" window how seed)))
+         (backup (string-append (server-path s) ".backup")))
+    (define (take-backup!)
+      (close-doorway! s)
+      (copy-file! (server-path s) backup)
+      (open-doorway! s))
+    (define (creates!)
+      (let loop ((k 3))
+        (when (> k 0)
+          (ask s device-auth 'PUT (node-path (fresh-id rng)) (doc "note" (text-of rng) (text-of rng) '() #f)
+               (list (cons "If-None-Match" "*")))
+          (loop (- k 1)))))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (let loop ((k (+ 20 (below rng 20)))) (when (> k 0) (device-write! s rng stats) (loop (- k 1))))
+        (let ((c (new-client s rng stats 5 7 0)))
+          (case window
+            ((first-sync)
+             (client-saved-set! c (member-or (answer-json (ask s client-auth 'GET "/v1/changes/latest")) "cursor" #f))
+             (take-backup!) (creates!) (scan! c))
+            ((bodies)
+             (start! c) (replay! c #f 400) (quiet! c #f)
+             (take-backup!) (creates!)
+             (for-each (lambda (n) (fetch-body! c (car n))) (client-copy c)))
+            ((crashed)
+             (start! c) (replay! c #f 400) (quiet! c #f)
+             (take-backup!) (creates!)
+             (let ((saved (client-saved c)))
+               (page! c #f)
+               (client-saved-set! c saved))))
+          (close-doorway! s)
+          (case how
+            ((raw)
+             (for-each (lambda (x) (remove-file! (string-append (server-path s) x))) '("-wal" "-shm"))
+             (copy-file! backup (server-path s)))
+            ((command)
+             (let-values (((status out err) (restore! backup (absolute (server-path s)) migrations
+                                                      (lambda () 1795515226123) random-bytes sync-directory!)))
+               (unless (= status 0) (error 'window-run "techo restore failed" err)))))
+          (open-doorway! s)
+          (let ((next (answer-status (ask s client-auth 'GET (string-append "/v1/changes?limit=5&after=" (client-saved c))))))
+            (if (eq? how 'raw)
+                (list next #f)
+                (begin (page! c #f) (quiet! c #f) (list next (breaks s c)))))))
+      (lambda () (close-doorway! s)))))
+
 ;; old-links-run : Natural Symbol -> Outcome
 ;; Links made and removed by the device, then every link and unlink row's
 ;; type and target set NULL by SQL, as rows from before migration 9; then
@@ -940,6 +1017,23 @@
 
 (test-equal "restore: after rule 7's rebuild and the poll, every run's copy is the restored file's"
   '() (broken restores))
+
+;;; 2b. Slice 8's three windows (E5), closed by `techo restore`
+
+(define window-seeds (seeds-from first-seed (max 2 (div trials 10))))
+(define windows
+  (map (lambda (w)
+         (list w
+               (map (lambda (k) (attempt (lambda () (window-run k w 'raw)))) window-seeds)
+               (map (lambda (k) (attempt (lambda () (window-run k w 'command)))) window-seeds)))
+       '(crashed bodies first-sync)))
+
+(test-equal "E5's three windows, a backup taken after the saved cursor's page: put back by a raw copy, the client's next page is 200 (the window is open); by techo restore, 410, and after rule 7's rebuild the client converges"
+  (map (lambda (w) (list w (map (lambda (k) 200) window-seeds) (map (lambda (k) (list 410 '())) window-seeds)))
+       '(crashed bodies first-sync))
+  (map (lambda (x) (list (car x) (map (lambda (r) (if (and (pair? r) (integer? (car r))) (car r) r)) (cadr x))
+                         (caddr x)))
+       windows))
 
 ;;; 3. Old link rows
 

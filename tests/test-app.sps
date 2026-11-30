@@ -940,9 +940,10 @@
           sources))
 
 ;; The routes, and the `search rebuild` command, whose SQL is the store's
-;; (slice 7b).
-(test-equal "imports: only (techo node-routes) and (techo search-rebuild) import (techo node-store)"
-  '("src/techo/node-routes.sls" "src/techo/search-rebuild.sls")
+;; (slice 7b); and the `backup` command, which runs the store's statements'
+;; texts on its copy (slice 9a). `restore` takes the mark's through it.
+(test-equal "imports: only (techo node-routes), (techo search-rebuild) and (techo backup) import (techo node-store)"
+  '("src/techo/backup.sls" "src/techo/node-routes.sls" "src/techo/search-rebuild.sls")
   (attempt (lambda () (importers-of '(techo node-store)))))
 
 (test-equal "imports: only (techo app) imports (techo node-routes)"

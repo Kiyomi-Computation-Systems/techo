@@ -14,7 +14,7 @@
 ;;; The connection belongs to the thread that made the shell (chez-sqlite3,
 ;;; ADR-0010); a shell is made and used in one thread.
 (library (techo db)
-  (export busy-timeout-ms wal-size-limit open-techo-db read-db-facts
+  (export busy-timeout-ms wal-size-limit open-techo-db read-db-facts failure-reason
           make-shell shell-database perform!
           migrate! check-db)
   (import (rnrs)
@@ -92,19 +92,49 @@
   ;; shell-database : Shell -> (U Database #f)
   (define (shell-database sh) (shell-db sh))
 
-  ;; reason-of : Any -> String
-  ;; SQLite's message for its own conditions, Chez's text for any other.
-  ;; One case is named in Techo's words: a hot rollback journal, which a
-  ;; read-only connection cannot roll back. SQLite's own text for it,
-  ;; "attempt to write a readonly database", points at the permissions.
-  (define (reason-of e)
+  ;; journal-magic : Bytevector     the first 8 bytes of a rollback journal's header
+  (define journal-magic #vu8(#xd9 #xd5 #x05 #xf9 #x20 #xa1 #x63 #xd7))
+
+  ;; unfinished-copy? : String -> Boolean
+  ;; Whether PATH's journal says the file had no page before the write it
+  ;; interrupted: its header (SQLite's file format, "the rollback journal")
+  ;; begins with the magic, and bytes 16 to 19, big-endian, the database's
+  ;; size in pages before the write, are 0. A copy killed part way, as a
+  ;; VACUUM INTO, has such a journal: rolled back, it is a file of 0 bytes.
+  ;; #f when the journal cannot be read.
+  (define (unfinished-copy? path)
+    (let ((h (guard (e (#t #f))
+               (call-with-port (open-file-input-port (string-append path "-journal"))
+                 (lambda (port) (get-bytevector-n port 20))))))
+      (and (bytevector? h) (= (bytevector-length h) 20)
+           (let loop ((i 0))
+             (or (= i 8)
+                 (and (= (bytevector-u8-ref h i) (bytevector-u8-ref journal-magic i))
+                      (loop (+ i 1)))))
+           (= 0 (bytevector-u32-ref h 16 (endianness big))))))
+
+  ;; failure-reason : Any String -> String
+  ;; What went wrong with the database at PATH: SQLite's message for its
+  ;; own conditions, Chez's text for any other. One case is named in
+  ;; Techo's words: a hot rollback journal, which a read-only connection
+  ;; cannot roll back. SQLite's own text for it, "attempt to write a
+  ;; readonly database", points at the permissions. The journal's header
+  ;; says which case it is: an unfinished copy holds nothing, and opening
+  ;; it once with `sqlite3` would empty it (ADR-0012, amended 2026-11-30);
+  ;; any other is an interrupted write.
+  (define (failure-reason e path)
     (if (sqlite-error? e)
         (if (eq? (sqlite-error-extended-code e) 'readonly-rollback)
-            "an interrupted write is still in the database: open it once with `sqlite3`, then run `techo migrate` again"
+            (if (unfinished-copy? path)
+                "the file is a copy or a backup that did not finish and holds nothing: make the backup again"
+                "an interrupted write is still in the database: open it once with `sqlite3`, then run `techo migrate` again")
             (sqlite-error-message e))
         (guard (e2 (#t "unknown failure"))
           (call-with-string-output-port
            (lambda (p) (if (condition? e) (display-condition e p) (write e p)))))))
+
+  ;; reason-of : Shell Any -> String     failure-reason for the shell's file
+  (define (reason-of sh e) (failure-reason e (shell-path sh)))
 
   ;; in-txn? : Shell -> Boolean
   ;; Whether a transaction is open: #f with no connection.
@@ -118,8 +148,8 @@
   ;; attempt-call : Shell (-> Any) -> RawOutcome
   ;; Runs THUNK, the one SQLite call: ok with its value, busy, or failed.
   (define (attempt-call sh thunk)
-    (guard (e ((sqlite-busy? e) (outcome sh 'busy (reason-of e)))
-              (#t (outcome sh 'failed (reason-of e))))
+    (guard (e ((sqlite-busy? e) (outcome sh 'busy (reason-of sh e)))
+              (#t (outcome sh 'failed (reason-of sh e))))
       (let ((v (thunk))) (outcome sh 'ok v))))
 
   ;; open! : Shell String Symbol -> RawOutcome
@@ -145,7 +175,7 @@
     (let ((db (shell-db sh)))
       (shell-db-set! sh #f)
       (if db
-          (guard (e (#t (list 'failed (reason-of e) #f)))
+          (guard (e (#t (list 'failed (reason-of sh e) #f)))
             (close-database! db)
             (list 'ok #t #f))
           (list 'ok #t #f))))

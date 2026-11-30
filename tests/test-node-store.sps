@@ -1039,7 +1039,8 @@
 ;; reaches (ADR-0003, amended 2026-11-28); and the file's restore mark
 ;; (slice 9a), its read and its write, each its whole text: the mark is the
 ;; file's, not an account's, and its one row is id 1 (ADR-0003, amended
-;; 2026-11-30).
+;; 2026-11-30); and the count of live nodes (slice 9a), `techo backup`'s,
+;; every account's: the count is the file's, and no client reaches it.
 (define owner-exempt
   '((node-in-use . "SELECT id FROM nodes ") (rows-changed . "SELECT changes()")
     (insert-node . "INSERT ") (insert-snapshot . "INSERT ") (insert-change . "INSERT ")
@@ -1048,7 +1049,8 @@
     (index-rows . "SELECT count(*) FROM nodes_text")
     (index-check . "INSERT INTO nodes_fts(nodes_fts, rank) VALUES('integrity-check', 1)")
     (restore-mark . "SELECT mark FROM restores WHERE id = 1")
-    (set-restore-mark . "UPDATE restores SET mark = ? WHERE id = 1")))
+    (set-restore-mark . "UPDATE restores SET mark = ? WHERE id = 1")
+    (live-nodes . "SELECT count(*) FROM nodes WHERE state <> 'purged'")))
 
 (test-equal "statements: each one not exempt by name names the owner in its WHERE, a snapshot's through its node (H19)"
   '()
@@ -4599,6 +4601,32 @@
                                                (lambda (tx) #f))))
                            (list 0 (expt 2 63) -1 5.0 3/2 "5" #f))))
            (list (map cadr seen) (equal? before (ok-of (r mark-by-sql))))))))))
+
+;;; The count of live nodes (slice 9a): `techo backup`'s line counts the
+;;; copy's nodes with this statement's text, every account's, a purged one
+;;; never. No owner: the count is the file's, and no client reaches it.
+
+(test-equal "live-node-count: no node is 0; two accounts' nodes, active, archived and trashed, each counted; a purged one not; the statement names no owner and reads nodes alone"
+  (list 0 4 3 #t)
+  (attempt
+   (lambda ()
+     (with-store "live-count.db"
+       (lambda (w r p)
+         (let* ((none (ok-of (w (lambda (tx) (set-up! tx) (live-node-count tx)))))
+                (four (ok-of (w (lambda (tx)
+                                  (insert-node! tx (nid 1) acct-a "note" "t" "b" "text/plain" "{}" #f '() 10)
+                                  (insert-node! tx (nid 2) acct-a "note" "t" "b" "text/plain" "{}" #f '() 10)
+                                  (insert-node! tx (nid 3) acct-b "note" "t" "b" "text/plain" "{}" #f '() 10)
+                                  (insert-node! tx (nid 4) acct-b "note" "t" "b" "text/plain" "{}" #f '() 10)
+                                  (set-node-state! tx (nid 2) acct-a 1 "archived" "archive" 20)
+                                  (set-node-state! tx (nid 3) acct-b 1 "trashed" "trash" 20)
+                                  (live-node-count tx)))))
+                (three (ok-of (w (lambda (tx)
+                                   (set-node-state! tx (nid 4) acct-b 1 "trashed" "trash" 30)
+                                   (purge-node! tx (nid 4) acct-b 2 40)
+                                   (live-node-count tx))))))
+           (list none four three
+                 (equal? (plan-of p (statement-of 'live-nodes)) '("SCAN nodes")))))))))
 
 ;;; Migration 9 on a file at version 8
 

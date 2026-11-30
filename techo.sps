@@ -7,9 +7,10 @@
 ;;;
 ;;; Exit status: 0 when a command ends well, 2 for a command line or an
 ;;; environment that is refused, 1 for a database that a command refuses or
-;;; cannot use (ADR-0012), and for a `user` or `search` command that is
-;;; refused. Refusals go to standard error, and nothing listens before the
-;;; environment and the database are accepted.
+;;; cannot use (ADR-0012), and for a `user`, `search`, `backup` or
+;;; `restore` command that is refused or fails. Refusals go to standard
+;;; error, and nothing listens before the environment and the database are
+;;; accepted.
 ;;; Without libsodium every command, `help` and `version` too, ends before
 ;;; its first line with chez-sodium's own message and status 255: this
 ;;; program imports its verbs (slice 3's plan, "Smaller choices").
@@ -26,6 +27,9 @@
         (only (techo hasher) hasher-open! hasher-stop!)
         (only (techo users) user-add-command! user-password-command!)
         (only (techo search-rebuild) search-rebuild-command!)
+        (only (techo backup) backup-command!)
+        (only (techo restore) restore-command!)
+        (only (techo files) process-id sync-directory!)
         (only (techo wiring) id-source sodium-hasher program-login-kit program-app
               program-server program-user-kit)
         (techo version))
@@ -142,4 +146,10 @@
          (exit (user-add-command! (user-kit!) (cadr command) (caddr command))))
         ((eq? (car command) 'user-password)
          (exit (user-password-command! (user-kit!) (cadr command))))
+        ((eq? (car command) 'backup)
+         (exit (backup-command! (config-db-path (config!)) (cadr command) (caddr command) migrations
+                                random-bytes (process-id) sync-directory!)))
+        ((eq? (car command) 'restore)
+         (exit (restore-command! (cadr command) (config-db-path (config!)) migrations wall-clock
+                                 random-bytes sync-directory!)))
         (else (usage! (cadr command)))))
