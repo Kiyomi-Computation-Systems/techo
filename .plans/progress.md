@@ -9,7 +9,7 @@ close-out under **Close-outs**, newest first.
 - **The outline is merged**, squashed from
   [PR #1](https://github.com/Kiyomi-Computation-Systems/techo/pull/1) on 2026-11-22
   (4b06708). It is [outline.md](outline.md).
-- **Thirteen decisions are recorded**, ADR-0001 to ADR-0013, in [decisions/](decisions/),
+- **Fourteen decisions are recorded**, ADR-0001 to ADR-0014, in [decisions/](decisions/),
   with the rules they make in [global-constraints.md](global-constraints.md).
 - **Slice 1 is merged**, squashed from
   [PR #2](https://github.com/Kiyomi-Computation-Systems/techo/pull/2) on 2026-11-22
@@ -69,6 +69,12 @@ close-out under **Close-outs**, newest first.
   worker refuses queued jobs at a stop.
 
 ## Next
+
+**Slice 10 is merged** (2026-12-01, #29): a request ID on writes,
+replayed not repeated; `GET /v1/requests/{id}`; migration 11
+([the plan](2026-11-30-slice-10-request-id.md), ADR-0014). It is the first
+slice past the outline, asked for by the techo.el client. Next is the
+owner's: a first release and a first push to ghcr, or new work.
 
 **Slice 9b is merged** (2026-11-30, #28): `techo health`, the compiled
 program, the image by `make image`, `make check-image`
@@ -276,6 +282,7 @@ Task `DONE`.
 | 8 | The change feed | merged, #26 | |
 | 9a | Backup and restore | merged, #27 | |
 | 9b | The image: one compiled program, `guix pack`, `techo health` | merged, #28 | 9a |
+| 10 | A request ID on writes, replayed not repeated | merged, #29 | |
 
 ## Sibling projects
 
@@ -312,6 +319,36 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### Slice 10: a request ID on writes (merged 2026-12-01, #29)
+
+- **Built:** `Techo-Request-Id` on thirteen write routes: applied or
+  replayed, never both; `409` `request_id_reused`; the echo;
+  `GET /v1/requests/{id}`; migration 11; `(techo request-id)`, a table
+  and a pure step; the guide's "Request IDs". Five new suites: 58.
+- **Verified in four layers:** an explored model with a reference client
+  (227 tests, 3.6M worlds); its traces replayed on the real routes; 500
+  seeded random-client runs; two copies at once through the doorway.
+- **Moved on:** a body past its cap is answered by the route (`413`, with
+  the echo); `TEST_TIMEOUT` is 600 s. Known and left: a link's ID is kept
+  only on a change (S1's stated limit); the random-client layer never
+  purges; seven traps named in the plan are not reproduced, so not
+  recorded; the two long suites are not split. Not checked: login
+  ignoring the header.
+- **What the reviews caught:**
+  - the client session's: the upgrade between copies (a client's covered
+    rule), the order of checks as a promise, `no-store` on the lookup;
+  - the model: two flaws in the rules (L1, L2) before any server code;
+  - layer 3: the reference client merged an edit in twice (finding F),
+    hidden behind a bound of three IDs;
+  - the closing review: the guide's rule 9 had lost its condition; a
+    node's `404` was unsound for a write sent before its create is
+    answered; a purge's ID bug passed layers 1 to 3; two tests that could
+    not fail; the echo's exceptions worded four ways.
+- **Found on the way:** a suite killed at 300 s under load reads as a
+  flake; a planted mutant reaches every program started meanwhile; the
+  server trims a header before any handler; `hex(NULL)` is `''` (all in
+  traps.md).
 
 ### Slice 9b: the image (merged 2026-11-30, #28)
 
