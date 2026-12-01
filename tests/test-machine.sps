@@ -286,6 +286,106 @@
                               '()))
               never never))))
 
+;;; explore-find: the shortest trace to a world a predicate picks
+
+(test-equal "find: a start that matches is found with the empty trace"
+  '(found ())
+  (attempt (lambda () (explore-find 0 (graph-next '((0 (a . 1)))) zero?))))
+
+(test-equal "find: the trace is a shortest one"
+  '(found (short1 short2))
+  (attempt
+   (lambda ()
+     (explore-find 0
+                   (graph-next '((0 (long1 . 1) (short1 . 5))
+                                 (1 (long2 . 2))
+                                 (2 (long3 . 3))
+                                 (3 (long4 . 9))
+                                 (5 (short2 . 9))))
+                   (lambda (w) (= w 9))))))
+
+(test-equal "find: none found answers the number of distinct worlds"
+  '(none 4)
+  (attempt
+   (lambda ()
+     (explore-find 0 (graph-next '((0 (a . 1) (b . 2)) (1 (c . 3)) (2 (d . 3)))) (lambda (w) (= w 9))))))
+
+(test-equal "find: a cycle is no failure, found or not"
+  '((found (a b)) (none 3))
+  (attempt
+   (lambda ()
+     (let ((g (graph-next '((0 (a . 1)) (1 (b . 2)) (2 (c . 1))))))
+       (list (explore-find 0 g (lambda (w) (= w 2)))
+             (explore-find 0 g (lambda (w) (= w 9))))))))
+
+(test-equal "find: a raise in the predicate is raised, with the trace to the world it was asked of"
+  '(raised "raised: pred" (a))
+  (attempt
+   (lambda ()
+     (explore-find 0 (graph-next '((0 (a . 1))))
+                   (lambda (w) (if (= w 1) (error 'pred "pred") #f))))))
+
+(test-equal "find: a raise in next-worlds is raised, with its trace"
+  '(raised "raised: boom" (a))
+  (attempt
+   (lambda ()
+     (explore-find 0
+                   (lambda (w) (if (= w 1) (assertion-violation 'next "boom") '((a . 1))))
+                   (lambda (w) #f)))))
+
+(test-equal "find: the hash given is the one used: one that answers 0 for every world still finds"
+  '(found (a c))
+  (attempt
+   (lambda ()
+     (explore-find 0 (graph-next '((0 (a . 1) (b . 2)) (1 (c . 3)) (2 (d . 3))))
+                   (lambda (w) (= w 3)) (lambda (w) 0)))))
+
+;;; explore-follow: a trace followed from the start
+
+(test-equal "follow: the worlds along the trace, the start first"
+  '(path (0 1 3))
+  (attempt (lambda () (explore-follow 0 (graph-next '((0 (a . 1) (b . 2)) (1 (c . 3)))) '(a c)))))
+
+(test-equal "follow: the empty trace is the start alone"
+  '(path (0))
+  (attempt (lambda () (explore-follow 0 (graph-next '((0 (a . 1)))) '()))))
+
+(test-equal "follow: a label not offered answers where, and which"
+  '(no-step 1 x)
+  (attempt (lambda () (explore-follow 0 (graph-next '((0 (a . 1)) (1 (c . 3)))) '(a x c)))))
+
+(test-equal "follow: labels are compared with equal?"
+  '(path (0 1))
+  (attempt (lambda () (explore-follow 0 (graph-next (list (list 0 (cons (list 'send "x") 1))))
+                                      (list (list 'send (string #\x)))))))
+
+;;; explore-traces: the traces of the breadth-first tree, to a depth
+
+(test-equal "traces: depth 0 is the start's empty trace"
+  '(())
+  (attempt (lambda () (explore-traces 0 (graph-next '((0 (a . 1)))) 0))))
+
+(test-equal "traces: depth 1 is each first step"
+  '((a) (b))
+  (attempt (lambda () (explore-traces 0 (graph-next '((0 (a . 1) (b . 2)) (1 (c . 3)) (2 (d . 3)))) 1))))
+
+(test-equal "traces: a world reached twice is reached once, by its first trace; every world within the depth is on one"
+  '((b) (a c))
+  (attempt (lambda () (explore-traces 0 (graph-next '((0 (a . 1) (b . 2)) (1 (c . 3)) (2 (d . 3)))) 2))))
+
+(test-equal "traces: a world with no step left is a trace's end before the depth"
+  '((a) (b c d))
+  (attempt (lambda () (explore-traces 0 (graph-next '((0 (a . 1) (b . 2)) (2 (c . 3)) (3 (d . 4)))) 5))))
+
+(test-equal "traces: a cycle ends the trace that closes it"
+  '((a))
+  (attempt (lambda () (explore-traces 0 (graph-next '((0 (a . 1)) (1 (b . 0)))) 5))))
+
+(test-equal "traces: the hash given is the one used"
+  '((b) (a c))
+  (attempt (lambda () (explore-traces 0 (graph-next '((0 (a . 1) (b . 2)) (1 (c . 3)) (2 (d . 3)))) 2
+                                      (lambda (w) 0)))))
+
 ;;; terminals #f: no end, on purpose
 
 ;; A ring a -> b -> a, no terminal anywhere.

@@ -368,3 +368,27 @@ disagree, the record wins and this file gets fixed.
 - **The tokenizer is named once, in the migration.** The one copy of its
   rules in code is `letter-or-digit?`, which the prefix floor and the cap
   on words both count by.
+
+## Request IDs (slice 10; ADR-0014; ADR-0002, 0004, 0007 and 0008, amended 2026-12-01)
+
+- **An ID is kept only on a change row,** by an `UPDATE` of the row the job
+  just made, in the job's transaction. It is the only `UPDATE` on `changes`,
+  and it names the owner, the seq and `request IS NULL`.
+- **A route that takes the header writes at most one change row,** on the
+  node its path names. A route that can write more refuses the header.
+- **The request is asked first:** `request-command` before `node-command`,
+  `task-command` and `link-command`, in the write's own job, after the key.
+- **The wrapper catches nothing around the work.** A refused work raises,
+  the job rolls back, nothing is stamped.
+- **The header is judged before any job and any body:** its shape, and one
+  only.
+- **The echo goes on every answer of the thirteen routes** to a request with
+  a good ID that the route itself makes. Not promised on a `401`; absent on
+  a `500`, `503`, `504`, the router's own `404` and `405`, and the server's
+  refusals before any handler.
+- **A row's digest covers the ID only where there is one.**
+- **Every statement on `changes` names the owner,** the lookup and the stamp
+  too, and tests hold their plans.
+- **The guide's rules for a client are the reference client's,**
+  `tests/request-client.sls`: a rule changes there first, and the model
+  must hold it.

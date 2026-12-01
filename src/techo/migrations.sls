@@ -188,7 +188,17 @@
           ;; migrated, gets a mark of its own, not the live file's.
           (list 10 "the restore mark"
                 (list "CREATE TABLE restores (id INTEGER PRIMARY KEY CHECK (id = 1), mark INTEGER NOT NULL) STRICT"
-                      "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)"))))
+                      "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)"))
+          ;; Slice 10. The request ID a write carried, kept on the change
+          ;; row it made (ADR-0014): 16 bytes, or NULL, as on every row
+          ;; written before this and every write without one. Unique in its
+          ;; account, by an index that begins with the owner and holds only
+          ;; the rows with an ID: a row without one costs it nothing. The
+          ;; lookup by ID searches it; the store's stamp is the one UPDATE
+          ;; that fills the column.
+          (list 11 "a change's request"
+                (list "ALTER TABLE changes ADD COLUMN request BLOB CHECK (request IS NULL OR length(request) = 16)"
+                      "CREATE UNIQUE INDEX changes_request ON changes(owner, request) WHERE request IS NOT NULL"))))
 
   ;; latest-version : (Listof Migration) -> Natural
   (define (latest-version ms)

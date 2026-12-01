@@ -77,6 +77,17 @@
 ;;; `set-restore-mark!` writes a new one, 1 to 2^63 - 1. Every cursor the
 ;;; feed answers carries it.
 ;;;
+;;; A change row's request (slice 10, migration 11) is the ID the write
+;;; that made it carried, kept by `stamp-request!`: the owner's row at a
+;;; seq, only while it holds none, exactly one row. It is the one UPDATE
+;;; on `changes`, and no store procedure takes an ID: a write's wrapper
+;;; reads the owner's newest seq (`changes-newest`) before and after its
+;;; work, and stamps the one row the work made, in the same job. The
+;;; index `changes_request` makes an ID unique in its account; the lookup,
+;;; `change-of-request`, searches it and answers the row as the feed's
+;;; page has it. The newest row, the row at a seq and a page read the
+;;; request too: the feed's digest covers it where there is one.
+;;;
 ;;; No condition raised here carries a title, a body, props, a tag or a
 ;;; search's match text: a job's raise is logged whole. A refused write
 ;;; holds the node id and the expected revision, nothing else; a refused
@@ -98,20 +109,22 @@
 ;;;               tags)
 ;;;     body: (U String #f), #f in a list page
 ;;;     tags: (U String #f), the JSON array as stored; #f in a list page
-;;;   ChangeRow = (seq created id revision op type target)
+;;;   ChangeRow = (seq created id revision op type target request)
 ;;;     a row of `changes`, whole, as change-at and changes-newest answer
 ;;;     it: seq: Natural, the owner's number  created: Natural (whole
 ;;;     milliseconds)  id: Bytevector (16), the node's  revision: Natural,
 ;;;     the change's  op: String  type: (U String #f)  target: (U Bytevector
-;;;     #f), as in a FeedRow
-;;;   FeedRow = (seq op id revision created type target snapshot node)
-;;;     a row of a page: seq, op, id, revision, created as in a ChangeRow
-;;;     type: (U String #f)  target: (U Bytevector #f), a link's type and
-;;;     other end on a link or unlink row; #f on every other row, and on a
-;;;     link row written before migration 9  snapshot: (U Natural #f), the
-;;;     revision of the node's newest snapshot now  node: (U Node #f), the
-;;;     node as it now is, body #f, with its tags. Both #f once the node is
-;;;     purged.
+;;;     #f)  request: (U Bytevector #f), as in a FeedRow
+;;;   FeedRow = (seq op id revision created type target request snapshot node)
+;;;     a row of a page, or the lookup's: seq, op, id, revision, created as
+;;;     in a ChangeRow  type: (U String #f)  target: (U Bytevector #f), a
+;;;     link's type and other end on a link or unlink row; #f on every other
+;;;     row, and on a link row written before migration 9  request: (U
+;;;     Bytevector #f), the 16 bytes of the ID the write carried, #f where
+;;;     it carried none and on every row written before migration 11
+;;;     snapshot: (U Natural #f), the revision of the node's newest snapshot
+;;;     now  node: (U Node #f), the node as it now is, body #f, with its
+;;;     tags. Both #f once the node is purged.
 (library (techo node-store)
   (export node-in-use? node-head props-of node-of-owner nodes-page snapshot-exists? snapshot-of
           snapshots-page insert-node! write-node! set-node-state! purge-node!
@@ -120,7 +133,7 @@
           tags-of tag-count-capped tags-page rename-tag! remove-tag! retag-store-states
           rarest-first tag-counts tagged-query
           search-page rebuild-index! index-intact?
-          changes-newest change-at changes-page
+          changes-newest change-at changes-page change-of-request stamp-request!
           restore-mark set-restore-mark! live-node-count
           node-store-statements
           node? node-id node-owner node-author node-kind node-title node-body
@@ -130,9 +143,9 @@
           snapshot-title snapshot-body snapshot-content-type snapshot-props
           snapshot-created snapshot-tags
           change-row? change-row-seq change-row-created change-row-id
-          change-row-revision change-row-op change-row-type change-row-target
+          change-row-revision change-row-op change-row-type change-row-target change-row-request
           feed-row? feed-row-seq feed-row-op feed-row-id feed-row-revision
-          feed-row-created feed-row-type feed-row-target feed-row-snapshot
+          feed-row-created feed-row-type feed-row-target feed-row-request feed-row-snapshot
           feed-row-node)
   (import (rnrs)
           (only (chez-sqlite3) sql-null sql-null?)
@@ -190,6 +203,7 @@
   ;; change-row-op : ChangeRow -> String
   ;; change-row-type : ChangeRow -> (U String #f)
   ;; change-row-target : ChangeRow -> (U Bytevector #f)
+  ;; change-row-request : ChangeRow -> (U Bytevector #f)
   (define-record-type (change-row make-change-row change-row?)
     (sealed #t)
     (fields (immutable seq change-row-seq)
@@ -198,7 +212,8 @@
             (immutable revision change-row-revision)
             (immutable op change-row-op)
             (immutable type change-row-type)
-            (immutable target change-row-target)))
+            (immutable target change-row-target)
+            (immutable request change-row-request)))
 
   ;; feed-row? : Any -> Boolean
   ;; feed-row-seq, feed-row-revision, feed-row-created : FeedRow -> Natural
@@ -206,6 +221,7 @@
   ;; feed-row-id : FeedRow -> Bytevector
   ;; feed-row-type : FeedRow -> (U String #f)
   ;; feed-row-target : FeedRow -> (U Bytevector #f)
+  ;; feed-row-request : FeedRow -> (U Bytevector #f)
   ;; feed-row-snapshot : FeedRow -> (U Natural #f)
   ;; feed-row-node : FeedRow -> (U Node #f)
   (define-record-type (feed-row make-feed-row feed-row?)
@@ -217,6 +233,7 @@
             (immutable created feed-row-created)
             (immutable type feed-row-type)
             (immutable target feed-row-target)
+            (immutable request feed-row-request)
             (immutable snapshot feed-row-snapshot)
             (immutable node feed-row-node)))
 
@@ -372,6 +389,17 @@
   ;; order row->snapshot reads them.
   (define snapshot-small
     "r.node, r.revision, r.author, r.title, r.content_type, r.props, r.created")
+
+  ;; feed-select : String
+  ;; A feed row's SELECT and FROM, which the page and the lookup share: the
+  ;; list's columns of the node (node-small, for row->node), then the
+  ;; change's, its request last, then the revision of the node's newest
+  ;; snapshot. The node is LEFT JOINed by the change's owner and id, only
+  ;; where it is not purged. Never a body.
+  (define feed-select
+    (string-append "SELECT " node-small ", c.seq, c.op, c.node, c.revision, c.created, c.type, c.target, c.request,"
+                   " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
+                   " FROM changes c LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'"))
 
   ;; node-store-statements : (Listof (Pair Symbol String))
   ;; Every statement this library runs, by name. Each procedure takes its
@@ -551,14 +579,20 @@
      ;; node by nodes_owner and its snapshot's revision by the snapshots'
      ;; key; its tags are tags-of's. Never a body.
      (cons 'changes-newest
-           "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1")
+           "SELECT seq, created, node, revision, op, type, target, request FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1")
      (cons 'change-at
-           "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? AND seq = ?")
+           "SELECT seq, created, node, revision, op, type, target, request FROM changes WHERE owner = ? AND seq = ?")
      (cons 'changes-page
-           (string-append "SELECT " node-small ", c.seq, c.op, c.node, c.revision, c.created, c.type, c.target,"
-                          " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
-                          " FROM changes c LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'"
-                          " WHERE c.owner = ? AND c.seq > ? ORDER BY c.seq LIMIT ?"))
+           (string-append feed-select " WHERE c.owner = ? AND c.seq > ? ORDER BY c.seq LIMIT ?"))
+     ;; A change's request (slice 10). The lookup is the page's own
+     ;; statement, by the owner and the ID: one search of changes_request,
+     ;; as `c.request = ?` implies the index's `request IS NOT NULL`. The stamp
+     ;; is the one UPDATE on changes, by the key, and only on a row that
+     ;; holds no ID: the procedure checks it changed exactly one row.
+     (cons 'change-of-request
+           (string-append feed-select " WHERE c.owner = ? AND c.request = ?"))
+     (cons 'stamp-request
+           "UPDATE changes SET request = ? WHERE owner = ? AND seq = ? AND request IS NULL")
      ;; Tags (slice 7a). A read or delete by node searches node_tags_node,
      ;; (owner, node), which in a table WITHOUT ROWID holds the key's tag
      ;; too: a node's tags come in order with no sort.
@@ -969,10 +1003,12 @@
   ;;; The feed (slice 8)
 
   ;; row->change : (U (Vectorof Any) #f) -> (U ChangeRow #f)
-  ;; A row of: seq, created, node, revision, op, type, target; NULL as #f.
+  ;; A row of: seq, created, node, revision, op, type, target, request;
+  ;; NULL as #f.
   (define (row->change r)
     (and r (make-change-row (vector-ref r 0) (vector-ref r 1) (vector-ref r 2)
-                            (vector-ref r 3) (vector-ref r 4) (col (vector-ref r 5)) (col (vector-ref r 6)))))
+                            (vector-ref r 3) (vector-ref r 4) (col (vector-ref r 5)) (col (vector-ref r 6))
+                            (col (vector-ref r 7)))))
 
   ;; changes-newest : Tx Bytevector -> (U ChangeRow #f)
   ;; owner -> the owner's newest change row, by ORDER BY seq DESC LIMIT 1:
@@ -1024,14 +1060,44 @@
   ;; one before it, and on a row that names no node of the owner. Its
   ;; snapshot is the revision of that node's newest snapshot, #f wherever
   ;; the Node is #f. Type and target are a link's, on a link or unlink
-  ;; row written since migration 9; #f on every other row. AFTER and N are
-  ;; below 2^63.
+  ;; row written since migration 9; #f on every other row. Its request is
+  ;; the ID stamped on it, or #f. AFTER and N are below 2^63.
   (define (changes-page tx owner after n)
-    (map (lambda (r)
-           (let ((c (lambda (i) (col (vector-ref r i)))))
-             (make-feed-row (c 12) (c 13) (c 14) (c 15) (c 16) (c 17) (c 18) (c 19)
-                            (and (c 0) (row->node tx r #f)))))
+    (map (lambda (r) (row->feed tx r))
          (tx-query tx (statement 'changes-page) owner after n)))
+
+  ;; row->feed : Tx (U (Vectorof Any) #f) -> (U FeedRow #f)
+  ;; A row of feed-select: node-small at 0 to 11 (all NULL where the node
+  ;; is purged, or no node of the owner), then seq, op, node, revision,
+  ;; created, type, target and request at 12 to 19, the snapshot's
+  ;; revision at 20; NULL as #f.
+  (define (row->feed tx r)
+    (and r
+         (let ((c (lambda (i) (col (vector-ref r i)))))
+           (make-feed-row (c 12) (c 13) (c 14) (c 15) (c 16) (c 17) (c 18) (c 19) (c 20)
+                          (and (c 0) (row->node tx r #f))))))
+
+  ;; change-of-request : Tx Bytevector Bytevector -> (U FeedRow #f)
+  ;; owner request -> the owner's change row that holds the ID REQUEST, as
+  ;; changes-page has it (its Node as it now is, or #f once purged); #f
+  ;; when no row of the owner holds it, another account's row too. One
+  ;; search of changes_request: the ID is unique in its account.
+  (define (change-of-request tx owner request)
+    (row->feed tx (tx-query-row tx (statement 'change-of-request) owner request)))
+
+  ;; stamp-request! : Tx Bytevector Natural Bytevector -> Void
+  ;; owner seq request: puts the ID REQUEST on the owner's change row at
+  ;; SEQ, only while that row holds none, and checks that exactly one row
+  ;; changed: else an assertion violation whose one irritant is SEQ (a row
+  ;; already stamped, or no row of the owner at SEQ). An ID another row of
+  ;; the owner holds is refused by the unique index, and one that is not
+  ;; 16 bytes by the column: each a SQLite constraint. The one UPDATE on
+  ;; changes. A job that raises after it keeps nothing (the doorway rolls
+  ;; back), and no store procedure catches.
+  (define (stamp-request! tx owner seq request)
+    (tx-execute! tx (statement 'stamp-request) request owner seq)
+    (unless (= (changes tx) 1)
+      (assertion-violation 'stamp-request! "the owner has no change row at that seq, or it holds a request already" seq)))
 
   ;;; Tags
 

@@ -5,10 +5,12 @@
 ;;;   make-cursor     resume, newest, digest and mark to 64 hex digits
 ;;;   parse-cursor    a client's text to those four numbers, 'old for a
 ;;;                   slice 8 (48 digit) cursor, or #f
-;;;   row-digest      a change row's 64-bit FNV-1a check
+;;;   row-digest      a change row's 64-bit FNV-1a check, its request ID
+;;;                   too where it has one
 ;;;   cursor-verdict  'page or 'expired, from the cursor, the account now and
 ;;;                   the file's mark
-;;;   change-item     one feed item as the JSON writer's alist
+;;;   change-item     one feed item as the JSON writer's alist, its request
+;;;                   among it
 ;;;
 ;;; Nothing here raises on a client's text, and the text is never read by
 ;;; string->number (in radix 16 it takes "-..f", "#e...", "a/b" and "a@b").
@@ -97,13 +99,17 @@
             (assertion-violation 'row-digest "a field is at most 254 bytes" x))
           (cons (bytevector-length bv) (bytevector->u8-list bv)))))
 
-  ;; row-digest : Natural Natural Bytevector Natural String (U String #f)
+  ;; row-digest : Natural Natural Bytevector Natural String (U String #f) (U Bytevector #f)
   ;;              (U Bytevector #f) -> Natural
   ;; 64-bit FNV-1a over seq (8 bytes big-endian), created (8), the node's
-  ;; 16 bytes, revision (8), then op, type and target, each as `field`.
-  (define (row-digest seq created node revision op type target)
+  ;; 16 bytes, revision (8), then op, type and target, each as `field`;
+  ;; then REQUEST, the row's request ID, as one more `field` only when the
+  ;; row has one (slice 10). A row without, given #f, digests as before
+  ;; migration 11, so no cursor made before it expires.
+  (define (row-digest seq created node revision op type target request)
     (let ((bytes (append (be8 seq) (be8 created) (bytevector->u8-list node) (be8 revision)
-                         (field op) (field type) (field target))))
+                         (field op) (field type) (field target)
+                         (if request (field request) '()))))
       (let loop ((bs bytes) (h 14695981039346656037))
         (if (null? bs)
             h
@@ -126,14 +132,17 @@
             (else 'page))))
 
   ;; change-item : Natural String String Natural Natural
-  ;;               (U (Pair String String) 'none 'unknown) Any -> Alist
+  ;;               (U (Pair String String) 'none 'unknown) Any (U String #f) -> Alist
   ;; Members: seq, op, id, revision, created, link (unless LINK is 'none:
-  ;; an object, or null for 'unknown), node (NODE's alist, or null).
-  (define (change-item seq op id revision created link node)
+  ;; an object, or null for 'unknown), request (the ID's 36-character
+  ;; text, request-id->string's, or null for #f: slice 10), node (NODE's
+  ;; alist, or null).
+  (define (change-item seq op id revision created link node request)
     (append (list (cons "seq" seq) (cons "op" op) (cons "id" id)
                   (cons "revision" revision) (cons "created" created))
             (cond ((eq? link 'none) '())
                   ((eq? link 'unknown) (list (cons "link" 'null)))
                   (else (list (cons "link" (list (cons "type" (car link))
                                                  (cons "target" (cdr link)))))))
+            (list (cons "request" (or request 'null)))
             (list (cons "node" node)))))

@@ -800,6 +800,52 @@ it.
   from Techo.
 - **Rule:** 256 MiB. `make check-image`'s case 6 holds it.
 
+## SQLite's `hex(NULL)` is the empty string
+
+- **Expected:** `hex(request)` of a row with no request ID reads as NULL.
+- **Happened:** it reads as `''`, which is not NULL: a check by
+  `hex(request) IS NULL` finds an ID on every row.
+- **See it again:** `sqlite3 :memory: "select hex(NULL) = '', hex(NULL) IS NULL"`
+  answers `1|0` (3.53).
+- **Rule:** test the column itself (`request IS NULL`), or select
+  `CASE WHEN request IS NULL THEN NULL ELSE hex(request) END`.
+
+## A wrong argument count is an assertion violation in Chez
+
+- **Expected:** a test that expects an `&assertion` from a guard clause proves the
+  guard was reached.
+- **Happened:** calling the procedure with one argument too many raises an
+  `&assertion` too ("incorrect number of arguments"): such a test passes
+  without the guard ever running.
+- **See it again:** `(define (f a) a)`, then
+  `(guard (e (#t (assertion-violation? e))) ((eval 'f) 1 2))` answers `#t`.
+- **Rule:** assert the condition's `who` or message, not only its type.
+
+## The server trims a header's value before any handler
+
+- **Expected:** a route's test that sends `Techo-Request-Id:  <id>  ` holds the
+  route's own trim.
+- **Happened:** chez-http-server's `field-value` strips the spaces and tabs
+  first (`vendor/chez-http-server/src/http-server/view.sls`). The handler never
+  sees them: the test passes with the trim removed.
+- **Rule:** hold a parser's trim in the parser's own suite, on a string. A
+  route-level test shows only what the whole stack does.
+
+## A header a route sets is missing from answers the stack makes
+
+- **What:** a `500`, `503` and `504`, the router's `404` and `405`, and the
+  server's refusals before any handler never pass through the route. A wrapper
+  around a handler (`echoed`, the lookup's `no-store`) is not on them.
+- **Rule:** promise a header "on every answer the route makes", and name the
+  statuses.
+
+## A mutant planted in `src/` reaches every program started meanwhile
+
+- **What:** suites load libraries from source. Any run begun while a fault is
+  planted loads it, another session's and a child process's too.
+- **Rule:** run nothing else in the directory while one is in place, or put
+  the mutated copy in a directory placed first on `--libdirs`.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

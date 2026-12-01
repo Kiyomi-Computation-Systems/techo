@@ -862,10 +862,10 @@
 (test-equal "shipped list: the list equals its recorded copy"
   (read-datum "tests/shipped-migrations.scm")
   migrations)
-(test-equal "shipped list: the copy is one datum, a list of ten migrations, versions 1 to 10"
-  '(1 2 3 4 5 6 7 8 9 10)
+(test-equal "shipped list: the copy is one datum, a list of eleven migrations, versions 1 to 11"
+  '(1 2 3 4 5 6 7 8 9 10 11)
   (let ((r (read-datum "tests/shipped-migrations.scm")))
-    (if (and (list? r) (= (length r) 10)) (map car r) r)))
+    (if (and (list? r) (= (length r) 11)) (map car r) r)))
 (test-equal "shipped list: migration 1 is the one that sets the id"
   '(1 "techo's database" ("PRAGMA application_id = 1952801640"))
   (car migrations))
@@ -950,6 +950,15 @@
         (list "CREATE TABLE restores (id INTEGER PRIMARY KEY CHECK (id = 1), mark INTEGER NOT NULL) STRICT"
               "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)"))
   (let ((m (if (> (length migrations) 9) (list-ref migrations 9) '(10 "none" ())))) (list (cadr m) (caddr m))))
+;; Slice 10's two statements (ADR-0014, the plan's design): a change row's
+;; request ID, a 16-byte blob or NULL, on every row from before it NULL;
+;; then the index that makes an ID unique in its account, beginning with
+;; the owner, and partial: a row without an ID costs it nothing.
+(test-equal "shipped list: migration 11 is two statements, named for a change's request: the request column with its CHECK, then the unique index by owner and request, partial on request IS NOT NULL"
+  (list "a change's request"
+        (list "ALTER TABLE changes ADD COLUMN request BLOB CHECK (request IS NULL OR length(request) = 16)"
+              "CREATE UNIQUE INDEX changes_request ON changes(owner, request) WHERE request IS NOT NULL"))
+  (let ((m (if (> (length migrations) 10) (list-ref migrations 10) '(11 "none" ())))) (list (cadr m) (caddr m))))
 ;; holds? : String String -> Boolean     NEEDLE is somewhere in HAY
 (define (holds? hay needle)
   (let ((n (string-length needle)) (h (string-length hay)))

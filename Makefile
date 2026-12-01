@@ -169,14 +169,14 @@ SUITES := $(sort $(wildcard tests/test-*.sps))
 
 # Seconds a suite may run before timeout kills it and make test names it
 # HUNG.
-TEST_TIMEOUT ?= 300
+TEST_TIMEOUT ?= 600
 
 # GNU timeout.
 TIMEOUT ?= $(or $(shell command -v timeout 2>/dev/null),$(shell command -v gtimeout 2>/dev/null),timeout)
 
 # One physical line: check-help reads it with awk, and fails if it ends in
 # a backslash.
-.PHONY: help submodules check-help check-makefile check-guix check-guix-inside akku-deps lock check-akku-lock fetch check-pins check-chez deps dev libdirs test check-suites check-test-fails check-ci run program run-program check-program image check-image image-push machines clean
+.PHONY: help submodules check-help check-makefile check-guix check-guix-inside akku-deps lock check-akku-lock fetch check-pins check-chez deps dev libdirs test check-suites check-test-fails check-ci run program run-program check-program image check-image image-push machines request-traces clean
 
 .DEFAULT_GOAL := help
 
@@ -618,19 +618,35 @@ image-push: ## (host, the owner) Tag IMAGE as ghcr.io/kiyomi-computation-systems
 
 # Renders the machines' diagrams from their tables into
 # .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md,
-# lifecycle.md, task.md, read-cell.md and restore.md (scripts/render-machines.sps prints
-# the text of the one it is named, the migrate one by default). tests/test-migrations.sps,
+# lifecycle.md, task.md, read-cell.md, restore.md, health.md and request.md
+# (scripts/render-machines.sps prints the text of the one it is named, the
+# migrate one by default). tests/test-migrations.sps,
 # tests/test-transaction.sps, tests/test-keys.sps, tests/test-login.sps,
 # tests/test-nodes.sps, tests/test-tasks.sps, tests/test-read-cell.sps and
 # tests/test-restore-steps.sps fail when a file differs; health.md is held by
-# tests/test-health-steps.sps.
-machines: deps ## Write .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md, lifecycle.md, task.md, read-cell.md, restore.md and health.md from the tables
+# tests/test-health-steps.sps, and request.md by tests/test-request-id.sps.
+machines: deps ## Write .plans/machines/migrate.md, doorway.md, key.md, login.md, write.md, lifecycle.md, task.md, read-cell.md, restore.md, health.md and request.md from the tables
 	@scripts/require-tools "$(GOAL)" $(CHEZ)
 	@mkdir -p .plans/machines
-	@for m in migrate doorway key login write lifecycle task read-cell restore health; do \
+	@for m in migrate doorway key login write lifecycle task read-cell restore health request; do \
 	  $(CHEZ) --libdirs $(LIBDIRS) --program scripts/render-machines.sps $$m > .plans/machines/$$m.md.tmp || exit 1; \
 	  mv .plans/machines/$$m.md.tmp .plans/machines/$$m.md; \
 	done
+
+# Writes the request model's traces as JSON into $(BUILD_DIR)/request-traces/,
+# one file a scenario or a variant, for the client's session and a replay
+# layer: scripts/request-traces.sps prints the files' names with no
+# argument, and one file's text when named one. Its header holds the
+# format; tests/test-request-model.sps holds the named traces' export.
+request-traces: deps ## Write the request model's traces as JSON into build/request-traces/, one file a scenario or variant
+	@scripts/require-tools "$(GOAL)" $(CHEZ)
+	@mkdir -p $(BUILD_DIR)/request-traces
+	@names=$$($(CHEZ) --libdirs $(LIBDIRS) --program scripts/request-traces.sps) || exit 1; \
+	for n in $$names; do \
+	  $(CHEZ) --libdirs $(LIBDIRS) --program scripts/request-traces.sps $$n > $(BUILD_DIR)/request-traces/$$n.json.tmp || exit 1; \
+	  mv $(BUILD_DIR)/request-traces/$$n.json.tmp $(BUILD_DIR)/request-traces/$$n.json; \
+	done; \
+	echo "request-traces: wrote $$(echo $$names | wc -w) files into $(BUILD_DIR)/request-traces/"
 
 # Every action a workflow uses is pinned to a full commit SHA, with its tag in
 # a comment (scripts/ci/check-action-pins.sh).

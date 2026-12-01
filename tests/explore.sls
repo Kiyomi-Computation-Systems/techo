@@ -3,9 +3,12 @@
 ;;;
 ;;; Test-only: it lives in tests/, which make test puts on Chez's library
 ;;; path, not in src/. Slice 2's migration model and slice 2b's shutdown
-;;; machine use it.
+;;; machine use it. Slice 10's request model adds explore-find, a
+;;; reachability query: the shortest trace to a world a predicate picks;
+;;; explore-follow, the worlds a trace passes through; and explore-traces,
+;;; the traces of the breadth-first tree to a depth, for the trace export.
 (library (explore)
-  (export explore)
+  (export explore explore-find explore-follow explore-traces)
   (import (rnrs))
 
   ;; explore : World (World -> (Listof (Pairof Label World)))
@@ -35,6 +38,72 @@
          (if (and (pair? result) (eq? (car result) 'ok))
              (or (find-cycle start next-worlds hash) result)
              result)))))
+
+  ;; explore-find : World (World -> (Listof (Pairof Label World)))
+  ;;                (World -> Boolean) [(World -> Integer)]
+  ;;                -> (U (List 'found (Listof Label)) (List 'none Natural)
+  ;;                      (List 'raised String (Listof Label)))
+  ;; Breadth-first from the start, as explore: the labels of a shortest
+  ;; path to a world PICK is true of, the start included (found ()); else
+  ;; none, with the number of distinct worlds. No final check and no cycle
+  ;; search: a cycle is no failure here. A raise from PICK or the next
+  ;; worlds is (raised "raised: <message>" trace), the trace to the world
+  ;; it was asked of. The optional hash is as explore's.
+  (define explore-find
+    (case-lambda
+      ((start next-worlds pick) (explore-find start next-worlds pick equal-hash))
+      ((start next-worlds pick hash)
+       (let* ((tag (string-copy "found"))
+              (r (breadth-first start next-worlds (lambda (w) (and (pick w) tag))
+                                (lambda (w) #f) hash)))
+         (cond ((eq? (car r) 'ok) (list 'none (cadr r)))
+               ((eq? (cadr r) tag) (list 'found (caddr r)))
+               (else (cons 'raised (cdr r))))))))
+
+  ;; explore-follow : World (World -> (Listof (Pairof Label World))) (Listof Label)
+  ;;                  -> (U (List 'path (Listof World)) (List 'no-step Natural Label))
+  ;; The worlds a trace passes through, the start first: at each world the
+  ;; next world is the first one whose label is equal? to the trace's
+  ;; next. Else the index and the label of the first step not offered.
+  (define (explore-follow start next-worlds labels)
+    (let loop ((w start) (ls labels) (i 0) (acc (list start)))
+      (if (null? ls)
+          (list 'path (reverse acc))
+          (let ((step (assoc (car ls) (next-worlds w))))
+            (if step
+                (loop (cdr step) (cdr ls) (+ i 1) (cons (cdr step) acc))
+                (list 'no-step i (car ls)))))))
+
+  ;; explore-traces : World (World -> (Listof (Pairof Label World))) Natural
+  ;;                  [(World -> Integer)] -> (Listof (Listof Label))
+  ;; Breadth-first to DEPTH steps: the traces of the tree it draws, each
+  ;; world reached once, by a shortest trace. Answers the trace of every
+  ;; world within DEPTH that no other world was first reached from (at the
+  ;; depth, with no step left, or every step leading to a world reached
+  ;; already), in the order the worlds were reached. Every world within
+  ;; DEPTH lies on one of them. No invariant and no cycle search. The
+  ;; optional hash is as explore's.
+  (define explore-traces
+    (case-lambda
+      ((start next-worlds depth) (explore-traces start next-worlds depth equal-hash))
+      ((start next-worlds depth hash)
+       (let ((seen (make-hashtable hash equal?))
+             (parent? (make-hashtable hash equal?)))
+         (hashtable-set! seen start #f)
+         (let loop ((front (list start)) (d 0) (order (list start)))
+           (if (or (null? front) (= d depth))
+               (map (lambda (w) (trace seen w))
+                    (filter (lambda (w) (not (hashtable-contains? parent? w))) (reverse order)))
+               (let step ((ws front) (next '()) (order order))
+                 (if (null? ws)
+                     (loop (reverse next) (+ d 1) order)
+                     (let add ((rest (next-worlds (car ws))) (next next) (order order))
+                       (cond ((null? rest) (step (cdr ws) next order))
+                             ((hashtable-contains? seen (cdar rest)) (add (cdr rest) next order))
+                             (else
+                              (hashtable-set! seen (cdar rest) (cons (car ws) (caar rest)))
+                              (hashtable-set! parent? (car ws) #t)
+                              (add (cdr rest) (cons (cdar rest) next) (cons (cdar rest) order)))))))))))))
 
   ;; safely : (-> A) (String -> B) -> (U A B)
   ;; The thunk's value, or on a raise FAIL applied to "raised: <message>".

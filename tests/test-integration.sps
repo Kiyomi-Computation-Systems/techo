@@ -24,7 +24,7 @@
 ;;; path is the one this process runs with, (library-directories).
 (import (rnrs)
         (srfi :64)
-        (only (chezscheme) system process getenv real-time sleep make-time
+        (only (chezscheme) system process getenv real-time sleep make-time list-head
                            library-directories file-length current-time time-second time-nanosecond)
         (only (chez-sqlite3) open-database close-database! execute! query query-row)
         (techo-testing)
@@ -271,9 +271,10 @@
 ;; The shipped schema, as the file's facts count it: accounts, api_keys, the
 ;; index, and the automatic indexes of the primary and unique keys, and migration 5's index;
 ;; migration 8 adds six: the view, the index and its four tables; migration
-;; 10 one, restores, whose key is its rowid.
+;; 10 one, restores, whose key is its rowid; migration 11 one, the index
+;; changes_request.
 (define shipped-latest (latest-version migrations))
-(define shipped-objects 26)
+(define shipped-objects 27)
 ;; A version no shipped migration reaches: what "a file from a newer Techo" holds.
 (define ahead-version (+ shipped-latest 1))
 (define shipped-tables '("accounts" "api_keys" "changes" "links" "node_tags" "nodes"
@@ -2293,6 +2294,49 @@
         (g! "fd:bad" "/v1/changes?after=nope")
         (call! #f "fd:no-key" 'get "/v1/changes" '() #f)))))
 
+;; --- a write's request ID over the wire (slice 10): the observing ---------------
+
+(define nd-rq "request pw of the one")
+(define (rq-id n) (string-append "0190b3a4-5c6d-7e8f-9a0b-0000000500" (if (< n 16) "0" "") (string-downcase (number->string n 16))))
+
+;; rq-rid : Natural -> String     request ID K, a v4 UUID, lower case
+(define (rq-rid k) (string-append "5f0c1d2e-3a4b-4c5d-8e6f-0000000000" (if (< k 16) "0" "") (string-downcase (number->string k 16))))
+
+;; observe-requests! : String -> Void
+;; One account's writes with Techo-Request-Id, as a client sends them over
+;; the wire: a create, then the same create again (the replay); an
+;; archive at its If-Match, then the same archive again (the replay, its
+;; If-Match now stale); a create with no ID; then the lookup of each ID
+;; and of one never used, the feed, and a write with a bad header.
+(define (observe-requests! dir)
+  (define db (string-append dir "/requests.db"))
+  (define env (list (string-append "TECHO_DB_PATH=" db)))
+  (obs-set! "rq:migrate" (car (run-cli-in dir "rqmigrate" "" '() env '("migrate"))))
+  (obs-set! "rq:a-id" (id-of-added (run-cli-in dir "rq-add" (string-append nd-rq "\n") '() env
+                                               (list "user" "add" "--username" "rqa" "--email" "rqa@example.com"))))
+  (with-server dir "rqsrv" db #f
+    (lambda (port)
+      (let* ((r (hcall port 'post "/v1/login" "application/json" (login-json "rqa@example.com" nd-rq "requests") '()))
+             (k (jget (lg-json r) "key"))
+             (ka (if (string? k) k "techo_missing"))
+             (path (lambda (id) (string-append "/v1/nodes/" id))))
+        (define (call! name method target headers body)
+          (obs-set! name (attempt (lambda ()
+                                    (hcall port method target (and body "application/json") (or body "")
+                                           (append (bearer ka) headers))))))
+        (define (rid-h k) (list (cons "Techo-Request-Id" (rq-rid k))))
+        (define doc "{\"kind\":\"note\",\"title\":\"t\",\"body\":\"b\",\"content_type\":\"text/plain\"}")
+        (call! "rq:create" 'put (path (rq-id 1)) (append nd-create (rid-h 1)) doc)
+        (call! "rq:create-again" 'put (path (rq-id 1)) (append nd-create (rid-h 1)) doc)
+        (call! "rq:archive" 'post (string-append (path (rq-id 1)) "/archive") (append (nd-match 1) (rid-h 2)) #f)
+        (call! "rq:archive-again" 'post (string-append (path (rq-id 1)) "/archive") (append (nd-match 1) (rid-h 2)) #f)
+        (call! "rq:plain" 'put (path (rq-id 2)) nd-create doc)
+        (call! "rq:lookup-1" 'get (string-append "/v1/requests/" (rq-rid 1)) '() #f)
+        (call! "rq:lookup-2" 'get (string-append "/v1/requests/" (rq-rid 2)) '() #f)
+        (call! "rq:lookup-3" 'get (string-append "/v1/requests/" (rq-rid 3)) '() #f)
+        (call! "rq:feed" 'get "/v1/changes" '() #f)
+        (call! "rq:bad" 'put (path (rq-id 3)) (append nd-create (list (cons "Techo-Request-Id" (string-upcase (rq-rid 4))))) doc)))))
+
 ;; leftovers : String -> (Listof Boolean)
 ;; Whether DB's `-wal` and `-shm` exist.
 (define (leftovers db)
@@ -2342,6 +2386,7 @@
     (observe "tags-run" (observe-tags! dir))
     (observe "search-run" (observe-search! dir))
     (observe "feed-run" (observe-feed! dir))
+    (observe "requests-run" (observe-requests! dir))
     ;; The command line.
     (set! cli-version (attempt (lambda () (run-cli dir "version" '() '() '("version")))))
     (set! cli-none (attempt (lambda () (run-cli dir "none" '() '() '()))))
@@ -4457,6 +4502,40 @@
               (length (filter (lambda (l) (equal? (field-of l "path") "/v1/changes")) (request-lines o)))
               (length (filter (lambda (l) (equal? (field-of l "path") "/v1/changes/latest")) (request-lines o))))
         o)))
+
+(test-equal "requests: the run's setup worked: migrated, one account, the server stopped with 0 and raised nothing"
+  '(0 #t 0 unobserved #f)
+  (list (obs "rq:migrate")
+        (and (string? (obs "rq:a-id")) (= 36 (string-length (obs "rq:a-id"))))
+        (obs "rqsrv:exit") (obs "rqsrv:raised")
+        (let ((r (obs "requests-run"))) (and (pair? r) (eq? (car r) 'raised)))))
+
+;; rq-seen : String -> (List ...)
+;; An observed answer's status, Techo-Replayed, echo, whether it has an
+;; ETag, its Cache-Control, and its item's seq, op and request.
+(define (rq-seen k)
+  (list (lg-st k) (nd-h k "techo-replayed") (nd-h k "techo-request-id") (and (nd-h k "etag") #t)
+        (nd-h k "cache-control")
+        (jget (nd-j k) "seq") (jget (nd-j k) "op") (jget (nd-j k) "request")))
+
+(test-equal "requests: two copies of a create, one after the other: the first applies, with the echo; the second is the replay: 200, Techo-Replayed: true, the echo, no ETag, no-store, the feed's item for the create"
+  (list (list 201 #f (rq-rid 1) #t #f) (list 200 "true" (rq-rid 1) #f "no-store" 1 "create" (rq-rid 1)))
+  (list (list-head (rq-seen "rq:create") 5) (rq-seen "rq:create-again")))
+
+(test-equal "requests: two copies of an archive, the second's If-Match now stale: the first applies with its ETag, the second is the replay, not a 412"
+  (list (list 200 #f (rq-rid 2) #t #f) (list 200 "true" (rq-rid 2) #f "no-store" 2 "archive" (rq-rid 2)))
+  (list (list-head (rq-seen "rq:archive") 5) (rq-seen "rq:archive-again")))
+
+(test-equal "requests: the lookup of each ID is 200 and its change's item, no-store, no echo; of an ID never used, 404 unknown_request, no-store"
+  (list (list 200 #f #f #f "no-store" 1 "create" (rq-rid 1)) (list 200 #f #f #f "no-store" 2 "archive" (rq-rid 2))
+        (list 404 "unknown_request" "no-store"))
+  (list (rq-seen "rq:lookup-1") (rq-seen "rq:lookup-2")
+        (list (lg-st "rq:lookup-3") (lg-code "rq:lookup-3") (nd-h "rq:lookup-3" "cache-control"))))
+
+(test-equal "requests: the feed's items carry each write's request, null for the one with none; a bad header is the 400 with no echo"
+  (list (list (rq-rid 1) (rq-rid 2) 'null) (list 400 "invalid_request" #f))
+  (list (let ((is (jitems (nd-j "rq:feed")))) (if (list? is) (map (lambda (i) (jget i "request")) is) is))
+        (list (lg-st "rq:bad") (lg-code "rq:bad") (nd-h "rq:bad" "techo-request-id"))))
 
 (test-end "integration")
 

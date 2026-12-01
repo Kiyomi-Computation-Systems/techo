@@ -204,3 +204,28 @@ Plan: [slice 8](../2026-11-29-slice-8-change-feed.md)
 3. **A page carries `latest`, the newest `seq` alone.** A cursor there would
    invite a client to resume from it and skip rows.
 4. **An expired cursor is `410`, code `cursor_expired`.** The client rebuilds.
+
+## Amendment, 2026-12-01: a request ID
+
+Status: accepted (owner, 2026-11-30 and 2026-12-01, as slice 10's J1 to J7 and K1 to K12)
+Plan: [slice 10](../2026-11-30-slice-10-request-id.md)
+
+The whole decision is [ADR-0014](0014-a-write-may-carry-a-request-id-and-is-replayed-not-repeated.md).
+For the API:
+
+1. **Thirteen routes take `Techo-Request-Id`,** a UUID in lower-case hex. A
+   bad one, or two, is a `400` before any job. `move-children` and a tag's
+   rename and removal refuse it, `400`. Every other route ignores it.
+2. **Those routes echo it** on every answer to a request that carried a good
+   one that the route itself makes. Not promised on a `401`; absent on a
+   `500`, `503`, `504`, the router's own `404` and `405`, and the server's
+   refusals before any handler (ADR-0014, point 8).
+3. **A replay is `200` with `Techo-Replayed: true`,** no `ETag`, and the
+   feed's item for the change.
+4. **`GET /v1/requests/{id}`** answers the feed's item, or `404`
+   `unknown_request`. A used ID on another request is `409`
+   `request_id_reused`.
+5. **The feed's item gains `request`.** An item may gain members: a client
+   ignores one it does not know.
+6. **A write's order of checks is promised:** `404`, `412`, `wrong_state`,
+   `kind_fixed`, the props' refusals.

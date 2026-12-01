@@ -123,3 +123,14 @@ Plan: [slice 4b](../2026-11-25-slice-4b-node-lifecycle.md)
   shrinks the `-wal` file otherwise, and a purge can grow it by the size of the
   history it removes. Probed: 211 MB after a purge, 4 MiB (the probe's limit)
   after the next checkpoint and write.
+
+## Amendment, 2026-12-01: a maybe is settled by a request ID
+
+Status: accepted (owner, 2026-11-30 and 2026-12-01, as slice 10's J1 to J7 and K1 to K12)
+Plan: [slice 10](../2026-11-30-slice-10-request-id.md)
+
+"A client retries it safely" was too strong: a `412` after a lost answer
+does not say whose write took the revision. A write that carries
+`Techo-Request-Id` is replayed, not repeated
+([ADR-0014](0014-a-write-may-carry-a-request-id-and-is-replayed-not-repeated.md)).
+A write without one is the "maybe" it was.

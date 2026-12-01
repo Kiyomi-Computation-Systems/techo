@@ -3,7 +3,8 @@
 ;;; the &refusal condition, and the answer in RFC 9457's format that
 ;;; problem-res and status-problem-res make (slice 3a, task 3); 3b's codes,
 ;;; slice 4's three (its D10), slice 4b's wrong_state (its L9), slice 5a's
-;;; three (its T10), and slice 6's four (its plan's review, blocker 9). A
+;;; three (its T10), slice 6's four (its plan's review, blocker 9), slice
+;;; 8's cursor_expired, and slice 10's request_id_reused and unknown_request. A
 ;;; body is parsed with jsonparse and compared as a value, never as a string.
 ;;;
 ;;; Everything that can raise is computed under `attempt`, and a raise comes
@@ -35,10 +36,11 @@
 
 (test-begin "errors")
 
-(test-equal "codes: the twenty-seven, in status order"
+(test-equal "codes: the twenty-nine, in status order"
   '(invalid_json invalid_request unauthorized invalid_credentials forbidden not_found
-    method_not_allowed too_many_keys kind_fixed wrong_state invalid_parent would_loop
-    has_children not_a_task wrong_status status_fixed cursor_expired precondition_failed
+    unknown_request method_not_allowed too_many_keys kind_fixed wrong_state invalid_parent
+    would_loop has_children not_a_task wrong_status status_fixed request_id_reused
+    cursor_expired precondition_failed
     payload_too_large props_too_large unsupported_media_type precondition_required rate_limited internal
     unavailable timeout error)
   error-codes)
@@ -62,9 +64,13 @@
 (define six '(not_a_task wrong_status status_fixed props_too_large))
 ;; Slice 8's one: cursor_expired is the only 410, so a bare 410 never gets it.
 (define seven '(cursor_expired))
+;; Slice 10's two: request_id_reused shares 409, and unknown_request, the
+;; lookup's own 404, shares 404 with not_found, so a bare 409 or 404 gets
+;; neither (K3: a client tells the lookup's 404 from an unknown path's).
+(define ten '(request_id_reused unknown_request))
 (define old-fixed
   (filter (lambda (c) (not (or (memq c three-b) (memq c four) (memq c four-b) (memq c five-a)
-                               (memq c six) (memq c seven))))
+                               (memq c six) (memq c seven) (memq c ten))))
           fixed))
 
 (test-assert "status: every fixed code has one in 400 to 599"
@@ -73,8 +79,8 @@
            fixed))
 
 (test-equal "status: the table, code by code"
-  '(400 400 401 401 403 404 405 409 409 409 409 409 409 409 409 409 410 412 413 413 415 428 429 500 503
-    504)
+  '(400 400 401 401 403 404 404 405 409 409 409 409 409 409 409 409 409 409 410 412 413 413 415 428 429
+    500 503 504)
   (attempt (lambda () (map error-status fixed))))
 
 (test-equal "status: the fallback has none" #f (attempt (lambda () (error-status 'error))))
@@ -135,6 +141,16 @@
 
 (test-equal "status->code: a bare 410 is the fallback, never cursor_expired" 'error
   (attempt (lambda () (status->code 410))))
+
+(test-equal "slice 10 codes: request_id_reused is a 409 and unknown_request a 404, each saying what about the ID refused it"
+  '((409 404)
+    ("The request ID was used for another request."
+     "No change carries this request ID."))
+  (attempt (lambda () (list (map error-status ten) (map error-message ten)))))
+
+(test-equal "status->code: a bare 404 is not_found, never unknown_request; a bare 409 never request_id_reused"
+  '(error not_found)
+  (attempt (lambda () (map (lambda (c) (status->code (error-status c))) ten))))
 
 (test-equal "status: unknown code raises" 'assertion
   (raised-kind (lambda () (error-status 'nope))))
@@ -327,6 +343,15 @@
      (("type" . "about:blank") ("title" . "Content Too Large") ("status" . 413)
       ("code" . "props_too_large") ("detail" . "The props are too large."))))
   (map (lambda (c) (problem-summary (lambda () (problem-res c)))) six))
+
+(test-equal "problem-res: each slice 10 code, in the format"
+  '((409 "application/problem+json"
+     (("type" . "about:blank") ("title" . "Conflict") ("status" . 409)
+      ("code" . "request_id_reused") ("detail" . "The request ID was used for another request.")))
+    (404 "application/problem+json"
+     (("type" . "about:blank") ("title" . "Not Found") ("status" . 404)
+      ("code" . "unknown_request") ("detail" . "No change carries this request ID."))))
+  (map (lambda (c) (problem-summary (lambda () (problem-res c)))) ten))
 
 (test-equal "status-problem-res: a bare 412 and 428 answer slice 4's codes"
   '("precondition_failed" "precondition_required")

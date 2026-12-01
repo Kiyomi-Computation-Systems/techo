@@ -538,6 +538,17 @@ before it show in [the feed](api.md#changes) with `link: null`.
 [feed](api.md#changes) cursor saved before it gets one `410`, so each
 syncing client syncs again once.
 
+**Upgrading to request IDs (migration 11)** adds one column and one index
+to the log of changes. A write that landed on the old Techo kept no
+[request ID](api.md#request-ids). A client that sends it again after the
+upgrade is told it did not land. So:
+
+- **let clients finish, or stop them, before you stop the old server;**
+- a careful client asks a person about such a write rather than guess.
+
+Putting back a backup taken before this upgrade loses the IDs of every
+write since, as it loses the writes.
+
 ## Back up and restore
 
 ### Back up

@@ -87,4 +87,7 @@
      "ALTER TABLE changes ADD COLUMN type TEXT"))
  (10 "the restore mark"
      ("CREATE TABLE restores (id INTEGER PRIMARY KEY CHECK (id = 1), mark INTEGER NOT NULL) STRICT"
-      "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)")))
+      "INSERT INTO restores (id, mark) VALUES (1, (random() & 9223372036854775807) | 1)"))
+ (11 "a change's request"
+     ("ALTER TABLE changes ADD COLUMN request BLOB CHECK (request IS NULL OR length(request) = 16)"
+      "CREATE UNIQUE INDEX changes_request ON changes(owner, request) WHERE request IS NOT NULL")))
