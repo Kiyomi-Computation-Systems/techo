@@ -5,8 +5,9 @@ Regenerate with `scripts/guix-env make machines`; a test fails when this file di
 
 A write starts in what its job found: `none`, no node; `match`, the node at
 the revision given; `differ`, the node at another revision, or a create's id
-in use. The next state is what the same request would find if sent again. No
-state is an end, on purpose.
+in use. The next state is what the same request would find if sent again
+with no request ID (with one, a copy of a write that landed is replayed:
+`request.md`). No state is an end, on purpose.
 
 ```mermaid
 stateDiagram-v2

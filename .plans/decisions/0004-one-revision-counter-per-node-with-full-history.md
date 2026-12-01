@@ -263,3 +263,18 @@ Plan: [slice 9a](../2026-11-29-slice-9a-backup-and-restore.md)
 - A file swapped in by a raw copy of the live file keeps its mark. The
   digest still catches what it caught before.
 - The mark's read is one more statement in the feed's job: 5 µs.
+
+## Amendment, 2026-12-01: a change row may carry a request ID
+
+Status: accepted (owner, 2026-11-30 and 2026-12-01, as slice 10's J1 to J7 and K1 to K12)
+Plan: [slice 10](../2026-11-30-slice-10-request-id.md)
+
+1. **`changes.request` holds the 16 bytes of the request's ID,** or NULL
+   (migration 11), unique in an account where there is one.
+2. **It is written by an `UPDATE` of the row the job just made,** in the
+   job's transaction: the only `UPDATE` on `changes`. No row is deleted,
+   as before.
+3. **A row's digest covers the ID only where there is one,** so a cursor
+   made before the migration stays good.
+4. **A route that takes the header writes at most one change row,** on the
+   node its path names (a link's: its source).

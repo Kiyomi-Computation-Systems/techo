@@ -29,6 +29,7 @@
       (invalid_credentials 401 "The email or password is wrong.")
       (forbidden 403 "A key can only regenerate itself.")
       (not_found 404 "There is no such thing here.")
+      (unknown_request 404 "No change carries this request ID.")
       (method_not_allowed 405 "That method is not allowed here.")
       (too_many_keys 409 "This account has 100 active keys; revoke one first.")
       (kind_fixed 409 "A node's kind cannot be changed.")
@@ -39,6 +40,7 @@
       (not_a_task 409 "The node is not a Task.")
       (wrong_status 409 "The Task's status does not allow this request.")
       (status_fixed 409 "A replace cannot change a Task's status or closed time.")
+      (request_id_reused 409 "The request ID was used for another request.")
       (cursor_expired 410 "The cursor is no longer valid; start again from the beginning.")
       (precondition_failed 412 "The node has changed or already exists; read it again.")
       (payload_too_large 413 "The request body is too large.")
@@ -74,9 +76,12 @@
   ;; a handler's own choice); 401, 403, 404, 405, 412, 413, 415, 428, 500,
   ;; 503 and 504 are theirs; any other is `error`. invalid_credentials,
   ;; too_many_keys, kind_fixed, wrong_state, invalid_parent, would_loop,
-  ;; has_children, not_a_task, wrong_status, status_fixed, props_too_large
-  ;; and rate_limited are a handler's own choice, like invalid_json: a bare
-  ;; 401, 409, 413 or 429 never gets them (413 is payload_too_large).
+  ;; has_children, not_a_task, wrong_status, status_fixed, request_id_reused,
+  ;; unknown_request, props_too_large and rate_limited are a handler's own
+  ;; choice, like invalid_json: a bare 401, 404, 409, 413 or 429 never gets
+  ;; them (404 is not_found, 413 payload_too_large). unknown_request is the
+  ;; request lookup's own 404, so a client tells it from an unknown path's
+  ;; (slice 10's K3).
   (define (status->code status)
     (case status
       ((400) 'invalid_request)

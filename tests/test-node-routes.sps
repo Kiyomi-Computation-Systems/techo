@@ -7196,14 +7196,16 @@
 (define (latest-get g who) (get! g who "/v1/changes/latest"))
 
 ;; change-row-at : Rig Bytevector Natural
-;;                 -> (U (List Natural Natural Bytevector Natural String (U String #f) (U Bytevector #f)) #f)
+;;                 -> (U (List Natural Natural Bytevector Natural String (U String #f) (U Bytevector #f)
+;;                             (U Bytevector #f))
+;;                       #f)
 ;; OWNER's change row at SEQ, whole, by SQL: seq, created, node, revision,
-;; op, type, target, a NULL as #f.
+;; op, type, target, request (slice 10), a NULL as #f.
 (define (change-row-at g owner seq)
   (run-read (rig-store g)
             (lambda (tx)
-              (let ((r (tx-query-row tx (string-append "SELECT seq, created, node, revision, op, type, target FROM changes"
-                                                       " WHERE owner = ? AND seq = ?")
+              (let ((r (tx-query-row tx (string-append "SELECT seq, created, node, revision, op, type, target, request"
+                                                       " FROM changes WHERE owner = ? AND seq = ?")
                                      owner seq)))
                 (and r (map (lambda (v) (if (sql-null? v) #f v)) (vector->list r)))))))
 
@@ -7236,14 +7238,19 @@
 ;; at : Natural -> Natural     the wall clock of the request that makes change S
 (define (at s) (+ now0 (* 1000 s)))
 
-;; feed-item : Natural String Natural Natural Natural (U Alist 'none 'null) (U Alist 'null) -> Alist
+;; feed-item : Natural String Natural Natural Natural (U Alist 'none 'null) (U Alist 'null)
+;;             [(U String 'null)] -> Alist
 ;; An item as the client reads it: seq, op, id (node N's), revision,
-;; created, link (left out for 'none), node.
-(define (feed-item seq op n revision created link node)
-  (append (list (cons "seq" seq) (cons "op" op) (cons "id" (nid-text n)) (cons "revision" revision)
-                (cons "created" created))
-          (if (eq? link 'none) '() (list (cons "link" link)))
-          (list (cons "node" node))))
+;; created, link (left out for 'none), request (slice 10: the ID's text,
+;; null unless given), node.
+(define feed-item
+  (case-lambda
+    ((seq op n revision created link node) (feed-item seq op n revision created link node 'null))
+    ((seq op n revision created link node request)
+     (append (list (cons "seq" seq) (cons "op" op) (cons "id" (nid-text n)) (cons "revision" revision)
+                   (cons "created" created))
+             (if (eq? link 'none) '() (list (cons "link" link)))
+             (list (cons "request" request) (cons "node" node))))))
 
 ;; snapped : Alist Natural -> Alist     a list's item J with "snapshot" S last
 (define (snapped j s) (append j (list (cons "snapshot" s))))
@@ -7596,6 +7603,30 @@
            (list (expired ahead) (expired other) before
                  (list (expired (feed-get g 1 (string-append "after=" page-c)))
                        (expired (feed-get g 1 (string-append "after=" latest-c)))))))))))
+
+(test-equal "410: a row's request changed behind the server (slice 10): a page's and latest's cursor bound to a row with no ID expire once an ID is put on it by SQL, and again once that ID is changed; before, each was a page"
+  (list (list 200 200) (list gone gone) (list 200 200) (list gone gone))
+  (attempt
+   (lambda ()
+     (with-rig "feed-410-request.db"
+       (lambda (g)
+         (seed-many! g acct-a 1 3 (lambda (n) '()))
+         (let* ((after (lambda (c) (string-append "after=" c)))
+                (cursors (lambda ()
+                           (list (member-of (answer-json (feed-get g 1 "limit=1")) "cursor")
+                                 (member-of (answer-json (latest-get g 1)) "cursor"))))
+                (statuses (lambda (cs) (map (lambda (c) (answer-status (feed-get g 1 (after c)))) cs)))
+                (cs (cursors))
+                (before (statuses cs)))
+           (with-raw g (lambda (db) (execute! db "UPDATE changes SET request = ? WHERE owner = ? AND seq = 3"
+                                              (make-bytevector 16 #x5f) acct-a)))
+           (let* ((stamped (map (lambda (c) (expired (feed-get g 1 (after c)))) cs))
+                  (cs2 (cursors))
+                  (before2 (statuses cs2)))
+             (with-raw g (lambda (db) (execute! db "UPDATE changes SET request = ? WHERE owner = ? AND seq = 3"
+                                                (make-bytevector 16 #x60) acct-a)))
+             (list before stamped before2
+                   (map (lambda (c) (expired (feed-get g 1 (after c)))) cs2)))))))))
 
 (test-equal "410: a cursor that is not the zero one on an empty account, a seq ahead or a digest with seq 0; never the zero cursor of the file's mark, on an empty account or not"
   (list gone gone (list 200 0) (list 200 2))

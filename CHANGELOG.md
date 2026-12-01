@@ -155,6 +155,16 @@ Each release's changes. Dates are UTC.
   `make check-program` holds that, in CI too.
 - `techo user add` and `user password` at a terminal with no `stty` now
   print one line, not `stty`'s own as well.
+- Request IDs: a write may carry `Techo-Request-Id`, a UUID. Sent again, it
+  is replayed (`200`, `Techo-Replayed: true`, the feed's item), not
+  repeated. Thirteen routes take it and echo it; `move-children` and a
+  tag's rename and removal refuse it. `GET /v1/requests/{id}` asks what
+  became of an ID. A feed item has `request`. New codes:
+  `request_id_reused` (409), `unknown_request` (404). See "Request IDs" in
+  `docs/api.md`.
+- The eleventh migration: `changes.request` and its index. Run
+  `techo migrate`.
+- `make request-traces` writes the request model's traces as JSON.
 
 ### Changed
 

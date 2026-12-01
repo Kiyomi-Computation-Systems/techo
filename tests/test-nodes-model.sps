@@ -3,7 +3,8 @@
 ;;; (slice 4, task 5a), the node lifecycle (slice 4b, task 4a), the tree
 ;;; (slice 5a, task 4a), links (slice 5b, task 4a), props and a Task's
 ;;; commands (slice 6, task 4a), tags (slice 7a, task 4a), search (slice
-;;; 7b, task 4) and the change feed (slice 8, task 3). Seeded random
+;;; 7b, task 4), the change feed (slice 8, task 3) and request IDs (slice
+;;; 10, task 4). Seeded random
 ;;; sequences of requests by two accounts run against the real handlers
 ;;; (make-app inside wrap-server, raw HTTP through a test host) and real
 ;;; SQLite (the test doorway on a migrated file), with a wall clock the
@@ -24,7 +25,9 @@
 ;;; saved cursor, its new items held to the model's log and world (slice
 ;;; 8); one request in four is followed by a refused, an expired or a
 ;;; latest request of the feed; and each sequence ends with both feeds read
-;;; whole.
+;;; whole. Writes carry Techo-Request-Id, fresh, sent again or borrowed
+;;; from another request (slice 10): each is held to the plan's lookup
+;;; (the replay, the 409, the stamp) and every answer to the echo.
 ;;;
 ;;;   1. the oracle on hand-made worlds, pure: the lifecycle's, then a tree
 ;;;      on it, then a chain to the depth's boundary, then links on it, then
@@ -71,8 +74,8 @@
 ;;;      ones (a Contact by its words, an older snapshot's words, a body
 ;;;      over 64 KiB found, a step its budget stopped)
 ;;;   4. teeth: the oracle given a twisted rule disagrees with the handlers;
-;;;      each tree, link, slice 6 and search twist on the first seeds whose
-;;;      run reached what it bends
+;;;      each tree, link, slice 6, search and request twist on the first
+;;;      seeds whose run reached what it bends
 ;;;
 ;;; No sequence reaches a bulk move's cap of 1,000 children: the route
 ;;; suite holds it (tests/test-node-routes.sps, "bulk: of 1,005 children").
@@ -806,6 +809,94 @@
    (lambda ()
      (list (expectation-status (expect link-to-trashed hand (put-link lat 'a 1 "related" 4)))
            (expectation-status (expect kept-refused-when-trashed made-then-trashed (put-link (+ lat 2) 'a 1 "related" 3)))))))
+
+;;; Request IDs, on the hand world (slice 10)
+
+(define (rid k) (make-bytevector 16 k))
+(define (rid-text k) (node-id->string (rid k)))
+(define (with-id e k) (with-request e (rid k)))
+(define rat (+ t0 400))
+
+;; req : World Event -> (List Status Code ETag Replay? Jobs)
+(define (req w e)
+  (attempt (lambda () (let ((x (expect-requested as-planned w e)))
+                        (list (expectation-status x) (expectation-code x) (expectation-etag x)
+                              (replay-expected? x) (expectation-jobs x))))))
+
+;; req-world : World Event -> World
+(define (req-world w e) (attempt (lambda () (expectation-world (expect-requested as-planned w e)))))
+
+;; stamps : World Symbol -> (Listof (List Natural String Bytevector))     TAG's rows that hold an ID
+(define (stamps w tag)
+  (map (lambda (c) (list (mchange-seq c) (mchange-op c) (mchange-request c)))
+       (filter mchange-request (world-changes-of w tag))))
+
+(define archived-1 (attempt (lambda () (req-world hand (with-id (life-at rat 'a a1 1 2 'archive) 1)))))
+
+(test-equal "oracle: a write with an ID on no row is answered as without (200, its ETag, one write job), and the one change row it makes, a's 10th, holds the ID"
+  (list (list 200 #f "\"3\"" #f 1) (list (list 10 "archive" (rid 1))))
+  (list (req hand (with-id (life-at rat 'a a1 1 2 'archive) 1)) (stamps archived-1 'a)))
+
+(test-equal "oracle: the same request again is the replay: 200, no ETag, one write job, the feed's item for the 10th row with the ID as request, nothing written but last_used"
+  (list (list 200 #f #f #t 1) (list 10 "archive" (rid-text 1) "archived") 10)
+  (attempt
+   (lambda ()
+     (let* ((e (with-id (life-at (+ rat 1) 'a a1 1 2 'archive) 1))
+            (x (expect-requested as-planned archived-1 e))
+            (j (expectation-json x)))
+       (list (req archived-1 e)
+             (list (member-of j "seq") (member-of j "op") (member-of j "request") (member-of (member-of j "node") "state"))
+             (length (world-changes-of (expectation-world x) 'a)))))))
+
+(test-equal "oracle: the ID on another change is 409 request_id_reused before the node is read, one write job, nothing written; b's same ID is b's own and applies"
+  (list (list 409 "request_id_reused" #f #f 1) #t (list 200 #f "\"2\"" #f 1) (list (list 2 "archive" (rid 1))))
+  (attempt
+   (lambda ()
+     (let ((trash (with-id (life-at (+ rat 1) 'a a1 1 3 'trash) 1))
+           (theirs (with-id (life-at (+ rat 1) 'b b1 2 1 'archive) 1)))
+       (list (req archived-1 trash)
+             (eq? archived-1 (req-world archived-1 trash))
+             (req archived-1 theirs)
+             (stamps (req-world archived-1 theirs) 'b))))))
+
+(test-equal "oracle: a refusal keeps no ID: a stale archive with an ID is 412, no row holds it; at the head's revision the same ID applies; a refusal before the job (no precondition, 428) is as without, though the ID is on a row"
+  (list (list 412 "precondition_failed" #f #f 1) '() (list (list 10 "archive" (rid 2)))
+        (list 428 "precondition_required" #f #f 0))
+  (attempt
+   (lambda ()
+     (list (req hand (with-id (life-at rat 'a a1 1 1 'archive) 2))
+           (stamps (req-world hand (with-id (life-at rat 'a a1 1 1 'archive) 2)) 'a)
+           (stamps (req-world hand (with-id (life-at rat 'a a1 1 2 'archive) 2)) 'a)
+           (req archived-1 (with-id (bare-at (+ rat 1) 'a 'archive 1 'missing) 1))))))
+
+(test-equal "oracle: a link's PUT with an ID is stamped and replayed; one that finds the link there (200, kept) keeps no ID"
+  (list (list 201 #f #f #f 1) (list (list 10 "link" (rid 3))) (list 200 #f #f #t 1) (list 200 #f #f #f 1) '())
+  (attempt
+   (lambda ()
+     (let* ((e (with-id (put-link rat 'a 1 "related" 3) 3))
+            (w1 (req-world hand e))
+            (plain (expectation-world (expect as-planned hand (put-link rat 'a 1 "related" 3)))))
+       (list (req hand e) (stamps w1 'a)
+             (req w1 (with-id (put-link (+ rat 1) 'a 1 "related" 3) 3))
+             (req plain (with-id (put-link (+ rat 1) 'a 1 "related" 3) 4))
+             (stamps (req-world plain (with-id (put-link (+ rat 1) 'a 1 "related" 3) 4)) 'a))))))
+
+;; request-forgotten : the lookup's decision ignored: every request with an ID applies.
+(define (request-forgotten cell decision s)
+  (if (and (pair? cell) (eq? (car cell) 'request)) '(apply) decision))
+
+;; reuse-applies : an ID on another change is no refusal: the request applies.
+(define (reuse-applies cell decision s)
+  (if (equal? decision '(refuse-reused)) '(apply) decision))
+
+(test-equal "oracle: each request twist changes the answer it bends: the replay forgotten is the 412 its stale If-Match meets; the reused ID applied is 200"
+  (list (list 412 "precondition_failed") (list 200 #f))
+  (attempt
+   (lambda ()
+     (list (let ((x (expect-requested request-forgotten archived-1 (with-id (life-at (+ rat 1) 'a a1 1 2 'archive) 1))))
+             (list (expectation-status x) (expectation-code x)))
+           (let ((x (expect-requested reuse-applies archived-1 (with-id (life-at (+ rat 1) 'a a1 1 3 'trash) 1))))
+             (list (expectation-status x) (expectation-code x)))))))
 
 ;;; Props and a Task's commands, on the hand world (slice 6)
 
@@ -1876,6 +1967,22 @@
   (list (cons feed-probe-aims 250) (cons feed-item-aims 25) (cons feed-read-aims 60)))
 (define feed-aims-all (apply append (map car feed-floors)))
 
+;; request-floors : (Listof (Pair (Listof Symbol) Natural))
+;; Slice 10's: how a request came to carry an ID (fresh, sent again,
+;; borrowed), and what came of it: a replay (of a link's change, of a
+;; purged node's, after a later write), a 409 of a reused ID, the ID
+;; stamped, a refusal that kept none, a write that changed nothing (a link
+;; kept), and an ID refused once and stamped later. About half the fewest
+;; seen in a run of 300 (FIRST 1): a replay 223, a 409 202, a purged
+;; node's replay 20.
+(define request-floors
+  (list (cons '(request-fresh request-resent request-borrowed request-refused-kept-none) 700)
+        (cons '(request-replay request-reused request-stamped) 100)
+        (cons '(request-changed-nothing request-refused-then-stamped) 40)
+        (cons '(request-replay-after-later request-replay-link) 20)
+        (cons '(request-replay-node-null) 10)))
+(define request-aims-all (apply append (map car request-floors)))
+
 (define (at-least floor n) (if (>= n floor) (list 'at-least floor) (list 'only n)))
 
 (define (cell-name c) (format "~a x ~a x ~a" (car c) (or (cadr c) "-") (caddr c)))
@@ -1982,7 +2089,7 @@
           (list 'at-least (cdr group))
           (at-least (cdr group) (hashtable-ref aims-hit aim 0))))
       (car group)))
-   (append tree-floors link-floors props-floors tag-floors search-floors feed-floors))
+   (append tree-floors link-floors props-floors tag-floors search-floors feed-floors request-floors))
 
   (for-each
    (lambda (v)
@@ -2055,13 +2162,19 @@
               (display (format "   at least ~a:\n" (cdr group)))
               (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0)))) (car group)))
             feed-floors)
+  (display "  request IDs (slice 10):\n")
+  (for-each (lambda (group)
+              (display (format "   at least ~a:\n" (cdr group)))
+              (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0)))) (car group)))
+            request-floors)
   (display "  and with no floor:\n")
   (for-each (lambda (aim) (display (format "    ~a: ~a\n" aim (hashtable-ref aims-hit aim 0))))
             (list-sort (lambda (x y) (string<? (symbol->string x) (symbol->string y)))
                        (filter (lambda (aim) (not (or (memq aim aims) (memq aim some-aims) (memq aim rare-aims)
                                                       (memq aim tree-aims-all) (memq aim link-aims-all)
                                                       (memq aim props-aims-all) (memq aim tag-aims-all)
-                                                      (memq aim search-aims-all) (memq aim feed-aims-all))))
+                                                      (memq aim search-aims-all) (memq aim feed-aims-all)
+                                                      (memq aim request-aims-all))))
                                (vector->list (hashtable-keys aims-hit))))))
 
 ;;; 4. Teeth: the oracle with a twisted rule, the handlers as they are
@@ -2177,6 +2290,16 @@
   (test-equal "teeth: a rule whose excerpt is always the body's opening disagrees with the handlers' items (D4)"
     #t
     (bites? search-excerpt-opening '(search-excerpt-passage) '("GET /v1/search" "the items: the model has"))))
+
+;; Slice 10's: the request's lookup twisted
+(unless replay-seed
+  (test-equal "teeth: a rule that forgets a used ID disagrees with the handlers' replay"
+    #t
+    (bites? request-forgotten '(request-replay) '("Techo-Request-Id" "Techo-Replayed: the model has #f, the handlers answered \"true\"")))
+
+  (test-equal "teeth: a rule that applies a request whose ID is on another change disagrees with the handlers' 409"
+    #t
+    (bites? reuse-applies '(request-reused) '("Techo-Request-Id" "request_id_reused"))))
 
 (unless (raised? store) (close-test-store! store))
 

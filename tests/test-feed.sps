@@ -160,10 +160,23 @@
 (define tgt-iota (u8-list->bytevector '(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)))
 
 ;; digest : Any ... -> (U Natural (List 'raised String))
-(define (digest . args) (attempt (lambda () (apply row-digest args))))
+;; row-digest of ARGS, a row's seven fields, and #f for its request ID: a
+;; row without one. The 7-argument form is gone (slice 10, task 4); the
+;; answers recorded for it hold for a row given #f.
+(define (digest . args) (attempt (lambda () (apply row-digest (append args '(#f))))))
+
+;; digest-of : Any ... -> (U Natural (List 'raised String))
+;; row-digest of ARGS as given, the request ID last.
+(define (digest-of . args) (attempt (lambda () (apply row-digest args))))
 
 ;; digest-violation : Any ... -> (U 'violation 'other (List Natural))
+;; As digest, a row's seven fields and #f.
 (define (digest-violation . args)
+  (guard (e ((assertion-violation? e) 'violation) (#t 'other))
+    (list (apply row-digest (append args '(#f))))))
+
+;; digest-violation-of : as digest-violation, ARGS as given
+(define (digest-violation-of . args)
   (guard (e ((assertion-violation? e) 'violation) (#t 'other))
     (list (apply row-digest args))))
 
@@ -215,6 +228,36 @@
     (if (and (pair? r) (integer? (car r))) 'ok r)))
 (test-equal "digest: a type of 128 two-byte characters is 256 bytes, a violation" 'violation
   (digest-violation 1 2 node-b 3 "link" (make-string 128 #\xe9) #f))
+
+;;; The digest and a request ID (slice 10)
+;;;
+;;; A row's ID is one more field, the last, only when the row has one: a
+;;; row without, given #f, digests as above, so no cursor made before
+;;; migration 11 expires. Known answers by the same python3 script, the
+;;; ID appended as a field (16, then its bytes).
+
+(define req-a (make-bytevector 16 #x5f))
+
+(test-equal "digest: a row without an ID, given #f, keeps every recorded answer: a create, a link, all zero, the top of every field"
+  (list 17249916636322232439 17925287086591142023 9454952789660952461 2933849839230913415)
+  (list (digest-of 1 2 node-b 3 "create" #f #f #f)
+        (digest-of 1 2 node-b 3 "link" "blocks" tgt-iota #f)
+        (digest-of 0 0 node-a 0 "" #f #f #f)
+        (digest-of (- two63 1) (- two64 1) node-ff (- two64 1) "\xe9;" "\xe9;" node-ff #f)))
+(test-equal "digest: a create with an ID" 11735303056918536501
+  (digest-of 1 2 node-b 3 "create" #f #f req-a))
+(test-equal "digest: the same create with another ID" 17378734592569869141
+  (digest-of 1 2 node-b 3 "create" #f #f tgt-iota))
+(test-equal "digest: a link with an ID" 13923055276776863621
+  (digest-of 1 2 node-b 3 "link" "blocks" tgt-iota req-a))
+(test-assert "digest: a row with an ID differs from the same row without, and from it with another ID"
+  (let ((with-a (digest-of 1 2 node-b 3 "create" #f #f req-a))
+        (with-b (digest-of 1 2 node-b 3 "create" #f #f tgt-iota))
+        (without (digest-of 1 2 node-b 3 "create" #f #f #f)))
+    (and (integer? with-a) (integer? with-b) (integer? without)
+         (not (= with-a without)) (not (= with-b without)) (not (= with-a with-b)))))
+(test-equal "digest: an ID of 255 bytes is an assertion violation, as any field" 'violation
+  (digest-violation-of 1 2 node-b 3 "create" #f #f (make-bytevector 255 7)))
 
 ;;; The verdict
 
@@ -268,29 +311,45 @@
 
 (define node-json '(("id" . "n1") ("title" . "T")))
 
-(test-equal "item: a plain item, no link member"
-  `(("seq" . 5) ("op" . "update") ("id" . "abc") ("revision" . 3) ("created" . 1700)
-    ("node" . ,node-json))
-  (item 5 "update" "abc" 3 1700 'none node-json))
-(test-equal "item: a link item"
-  `(("seq" . 6) ("op" . "link") ("id" . "abc") ("revision" . 1) ("created" . 1701)
-    ("link" . (("type" . "blocks") ("target" . "def")))
-    ("node" . ,node-json))
-  (item 6 "link" "abc" 1 1701 '("blocks" . "def") node-json))
-(test-equal "item: an unknown link is null"
-  `(("seq" . 7) ("op" . "unlink") ("id" . "abc") ("revision" . 2) ("created" . 1702)
-    ("link" . null) ("node" . ,node-json))
-  (item 7 "unlink" "abc" 2 1702 'unknown node-json))
-(test-equal "item: a null node"
-  '(("seq" . 8) ("op" . "purge") ("id" . "abc") ("revision" . 4) ("created" . 1703)
-    ("node" . null))
-  (item 8 "purge" "abc" 4 1703 'none 'null))
-(test-equal "item: a link and a null node"
+(test-equal "item: a link with no request and a null node"
   '(("seq" . 9) ("op" . "link") ("id" . "abc") ("revision" . 1) ("created" . 1704)
-    ("link" . (("type" . "refs") ("target" . "zzz"))) ("node" . null))
-  (item 9 "link" "abc" 1 1704 '("refs" . "zzz") 'null))
+    ("link" . (("type" . "refs") ("target" . "zzz"))) ("request" . null) ("node" . null))
+  (item 9 "link" "abc" 1 1704 '("refs" . "zzz") 'null #f))
+
+;; Slice 10: an item given the request has the member `request`, the ID's
+;; text as handed in or null, after the link and before the node: the
+;; row's own columns in the row's order, then the node.
+
+(define rq "5f0c0000-0000-4000-8000-000000000001")
+
+(test-equal "item: a plain item with its request"
+  `(("seq" . 5) ("op" . "update") ("id" . "abc") ("revision" . 3) ("created" . 1700)
+    ("request" . ,rq) ("node" . ,node-json))
+  (item 5 "update" "abc" 3 1700 'none node-json rq))
+(test-equal "item: a plain item whose write carried no request: null"
+  `(("seq" . 5) ("op" . "update") ("id" . "abc") ("revision" . 3) ("created" . 1700)
+    ("request" . null) ("node" . ,node-json))
+  (item 5 "update" "abc" 3 1700 'none node-json #f))
+(test-equal "item: a link item with its request, after the link"
+  `(("seq" . 6) ("op" . "link") ("id" . "abc") ("revision" . 1) ("created" . 1701)
+    ("link" . (("type" . "blocks") ("target" . "def"))) ("request" . ,rq)
+    ("node" . ,node-json))
+  (item 6 "link" "abc" 1 1701 '("blocks" . "def") node-json rq))
+(test-equal "item: an unknown link, no request"
+  `(("seq" . 7) ("op" . "unlink") ("id" . "abc") ("revision" . 2) ("created" . 1702)
+    ("link" . null) ("request" . null) ("node" . ,node-json))
+  (item 7 "unlink" "abc" 2 1702 'unknown node-json #f))
+(test-equal "item: a purge's item with its request and a null node"
+  `(("seq" . 8) ("op" . "purge") ("id" . "abc") ("revision" . 4) ("created" . 1703)
+    ("request" . ,rq) ("node" . null))
+  (item 8 "purge" "abc" 4 1703 'none 'null rq))
 
 ;;; The rules
+
+(test-equal "row-digest and change-item: the 7-argument forms are gone (slice 10, task 4): each raises"
+  '(raised raised)
+  (list (guard (e (#t 'raised)) (row-digest 1 2 node-b 3 "create" #f #f) 'answered)
+        (guard (e (#t 'raised)) (change-item 5 "update" "abc" 3 1700 'none node-json) 'answered)))
 
 (test-equal "no export is a name (rnrs) or (chezscheme) exports"
   '()

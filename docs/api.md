@@ -189,8 +189,10 @@ It answers `201`, the node, `ETag: "1"`, and `Location`.
 Add `"parent":"<id>"` to make it inside a Project or a Journal. See
 [folders](#folders).
 
-**If the answer never arrives,** send it again. A `412` then means the first try
-got through: read the node.
+**If the answer never arrives,** send it again with the same
+[request ID](#request-ids): it is applied or replayed, never both. Without
+one, a `412` then means the first try may have got through, or someone
+else's write did: read the node.
 
 ### `PUT /v1/nodes/{id}`: replace a node's content
 
@@ -305,8 +307,9 @@ nothing else. It cannot be undone.
   server stopped (see [the search index](running.md#the-search-index)). A
   copy can stay in the `-wal` file beside it until the next write.
 
-**If an answer never arrives,** send it again. For the four `POST`s a `412` then
-means the first try may have got through: read the node. For the `DELETE` a
+**If an answer never arrives,** send it again with the same
+[request ID](#request-ids). Without one: for the four `POST`s a `412` then
+means the first try may have got through, read the node; for the `DELETE` a
 `404` means it is done.
 
 ### Folders
@@ -339,8 +342,9 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
   goes up by one, as for any change, even when the parent is the one it had.
 - A move keeps no copy in the node's revisions. **Restoring an old revision does
   not move a node back.** Move it back yourself.
-- **If the answer never arrives,** send it again. A `412` then means the first
-  try may have got through: read the node.
+- **If the answer never arrives,** send it again with the same
+  [request ID](#request-ids). Without one, a `412` then means the first try
+  may have got through: read the node.
 
 **List a folder:** `GET /v1/nodes?parent=<id>`. It shows active children. Ask
 again with `?state=archived` and `?state=trashed` to see them all.
@@ -945,11 +949,12 @@ curl -H "Authorization: Bearer $KEY" \
   {"seq":17,"op":"link","id":"0193a5c0-9000-7000-8000-000000000001","revision":2,
    "created":1795515280000,
    "link":{"type":"mentions","target":"0193a5c0-9000-7000-8000-000000000002"},
+   "request":null,
    "node":{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
     "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":[],
     "revision":3,"created":1795515226123,"updated":1795515300000,"snapshot":3}},
   {"seq":18,"op":"update","id":"0193a5c0-9000-7000-8000-000000000001","revision":3,
-   "created":1795515300000,
+   "created":1795515300000,"request":"5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10",
    "node":{"id":"0193a5c0-9000-7000-8000-000000000001","kind":"note","state":"active",
     "parent":null,"title":"Shopping","content_type":"text/org","props":{},"tags":[],
     "revision":3,"created":1795515226123,"updated":1795515300000,"snapshot":3}}],
@@ -983,7 +988,10 @@ curl -H "Authorization: Bearer $KEY" \
 | `revision` | The node's revision **at that change**. Do not send it as `If-Match`. |
 | `created` | When it happened. |
 | `link` | On `link` and `unlink` items only: the one edge made or removed, from `id` to `target`, of `type`. `null` on a change written before the feed was added: then read the node's [links](#links). |
+| `request` | The [request ID](#request-ids) of the write that made the change, or `null`. Your own writes are the ones that carry your IDs. |
 | `node` | The node **as it is now**, as the list shows it, without its body. `null` once the node is [deleted](#putting-a-node-away). |
+
+An item may gain members later: ignore one you do not know.
 
 `node.snapshot` is the revision of the node's newest kept content. **The
 body changed after revision R only if `snapshot` is above R.** An archive, a
@@ -1058,6 +1066,170 @@ cursor, or given twice, and for a `limit` the list refuses; a `410`
 `cursor_expired`. A cursor from another account gets a `410` or your own
 items, never theirs.
 
+### Request IDs
+
+A write whose answer you never got may or may not have landed. Give the
+write an ID, and sending it again is always safe: **Techo applies it once
+and replays it after that.**
+
+```sh
+curl -X PUT -H "Authorization: Bearer $KEY" -H 'If-Match: "7"' \
+  -H 'Techo-Request-Id: 5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10' \
+  -H 'Content-Type: application/json' -d '{"title":"Shopping","body":"milk"}' \
+  http://127.0.0.1:8080/v1/nodes/0193a5c0-9000-7000-8000-000000000001
+```
+
+- The ID is a UUID you make: 36 characters, lower-case hex, any version. A
+  bad one, or two, is a `400`.
+- It is optional. A write without one behaves as it always did.
+- **A new request gets a new ID.** The same ID goes only on copies of the
+  same request: same route, same node, same `If-Match`.
+
+**These take it:** a node's `PUT` and `DELETE`; `archive`, `unarchive`,
+`trash`, `untrash`; `done`, `wontdo`, `reopen`; `move`; a revision's
+`restore`; a link's `PUT` and `DELETE`.
+
+**These refuse it, `400`:** `move-children`, and a tag's `rename` and
+`remove`. One call changes many nodes; call them again until nothing is
+left. Every other route ignores it.
+
+#### What comes back
+
+| The ID is | Techo |
+|---|---|
+| on no change of yours | does the write. If it changed something, the ID is kept on that change, for ever. |
+| on the change this request made | **replays:** changes nothing, and answers as below. |
+| on another change | refuses: `409` `request_id_reused`. |
+
+"The change this request made" is judged by the node, the kind of write and
+the `If-Match`; for a link, by its type and target. **Not by the body,** a
+move's parent or the revision a restore copies.
+
+A replay is `200` with `Techo-Replayed: true`, no `ETag`, and
+[the feed's item](#changes) for that change:
+
+```json
+{"seq":18,"op":"update","id":"0193a5c0-9000-7000-8000-000000000001","revision":8,
+ "created":1795515300000,"request":"5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10",
+ "node":{"id":"0193a5c0-9000-7000-8000-000000000001","revision":9,"snapshot":8,"…":"…"}}
+```
+
+- `revision` is the revision **your request made**.
+- `node` is the node **as it is now**, without its body, or `null` once it
+  is deleted. If `node.revision` equals `revision`, nobody wrote after you.
+  If it is above, read the node; your own write is at
+  `GET /v1/nodes/{id}/revisions/{revision}` for a create, a replace, a
+  restore, and `done`, `wontdo` and `reopen`.
+- A replay is checked like any request before it is looked up: send the
+  same valid body.
+
+#### The echo
+
+Every answer one of those routes makes to a request with a good ID has the
+ID back in `Techo-Request-Id`. **The echo means this server keeps these
+promises.** A Techo from before request IDs ignores the header and sends
+no echo.
+
+No echo, on any server: a `500`, a `503`, a `504`; a `404` or `405` for a
+path or method Techo does not have; and a request that was not readable
+HTTP or was past the server's size limit. Read nothing from an echo on a
+`401`.
+
+#### `GET /v1/requests/{id}`
+
+Asks what became of an ID without writing. It answers `200` and the feed's
+item for the change the ID made, or `404` with the code
+**`unknown_request`**: "not so far". A copy still on its way can land
+later. Another account's ID is unknown too. Its `200`, `400`, `401` and
+`404` have `Cache-Control: no-store`.
+
+A plain `404` `not_found` for a well-formed ID means the server is a Techo
+from before request IDs.
+
+#### What you may rely on
+
+1. **Send it again with the same ID.** It is applied or replayed, never
+   both, however many copies are on their way, after a `500`, a `504` or
+   silence alike.
+2. **An answer that applied, and a replay, are true whenever they arrive,**
+   from any server, before or after a refusal for the same ID.
+3. **A refusal is not remembered, and most are not final.** A refused
+   request made no change and kept no ID: a copy still on its way can land
+   later, when a parent is back from the trash, say. Final, **with the
+   echo**:
+   - a `412`, when your `If-Match` was a revision the server gave you. That
+     request did not land and never will; merge from the revision you
+     expected.
+   - a `404` on a node's own routes, for a node you have seen, when your
+     `If-Match` was a revision the server gave you.
+   - a `409` `request_id_reused`: that ID is spent. Your client has a bug.
+   - never a link's `404`: it also means "no such link".
+
+   "The server gave you" means in an answer you have read. **Do not send a
+   write to a node before its create is answered,** guessing `If-Match:
+   "1"`: its `404` and `412` are then not final, and if you give the
+   create up, it can land on the node your next create makes, unseen.
+4. **An ID is kept only on a change.** A link's `PUT` that found the link
+   there (`200`) and a link's `DELETE` that found none (`404`) keep none.
+   So a late copy of one can make a link again after it was removed, or
+   remove one made since. When the feed shows a link item with one of your
+   old IDs, compare the node's links with what you expect.
+5. **IDs are per account, and kept for ever.** Days offline are fine.
+6. **After a restore from a backup the IDs are the backup's.** A write made
+   after the backup is gone, and its ID with it. The feed's `410` tells you
+   the server was restored.
+7. **A Techo from before request IDs kept none.** A final answer is final
+   only for a request **every copy of which went to a server that keeps
+   these promises.** So:
+   - keep one saved flag, "this server keeps the promises": set it on an
+     echo, or on an answer of `GET /v1/requests/{id}` that is a `200` or
+     `unknown_request`; clear it on an answer from one of those routes
+     without the echo (but the statuses that never have one);
+   - a request with any copy sent while the flag was not set is never
+     final by a `412`, a `404` or `unknown_request`. Only an applied answer
+     or a replay settles it; else ask a person;
+   - before your first write, ask `GET /v1/requests/{a fresh ID}`:
+     `unknown_request` sets the flag.
+
+   This matters once: for requests on their way while the server is
+   upgraded. A link the old Techo made can be made again by the new one,
+   if it was removed in between.
+
+#### Giving a request up
+
+Say a request was refused, or got no answer, and you send a different one
+in its place. **A copy of the old one may still land.** Before you merge
+your work into that node:
+
+1. **First learn where the node stands:** read it, or, for a create, get an
+   echoed `412` to a create of that node.
+2. **Then, and only then,** ask `GET /v1/requests/{id}` for each ID you gave
+   up on that node.
+3. A `200`: it landed, at `revision`. That write is yours: do not merge it
+   in a second time.
+4. `unknown_request` is final, "it did not land and never can", **only if
+   step 1 showed the old request can no longer apply:**
+   - a replace, a move or another write with `If-Match`: the node is past
+     that revision, or gone;
+   - a create: the node is there, or you hold an echoed `412` to a create
+     of it. A read that says `404` shows nothing.
+
+   Otherwise it still means "not so far".
+
+In that order. Asked before step 1, `unknown_request` proves nothing: the
+copy can land between the two. Do not send the old write again to find
+out: it may apply.
+
+If the node you find is one none of your IDs made, you may merge into it or
+stop and ask a person. Both are safe.
+
+Two smaller things:
+
+- An ID you gave up and replaced with nothing is settled by no merge.
+  Expect its node to appear: watch the feed, or ask the lookup.
+- Send a child's create after its parent's is answered. Sent early it is
+  only refused (`invalid_parent`, not final), but it wastes requests.
+
 ### What can go wrong with a node
 
 | Status | `code` | When |
@@ -1073,6 +1245,7 @@ items, never theirs.
 | 409 | `not_a_task` | `done`, `wontdo` or `reopen` on a node that is no Task. |
 | 409 | `wrong_status` | The Task's status does not allow the command. |
 | 409 | `status_fixed` | A replace sent a `status` or `closed` other than the Task's own. |
+| 409 | `request_id_reused` | The [request ID](#request-ids) is on another change. Make a new ID for a new request. |
 | 412 | `precondition_failed` | The node is not at the revision you gave, or the id you want to make is in use. |
 | 413 | `payload_too_large` | The body is over 1 MiB, or the whole request is over 2 MiB. A move's request, or a tag command's, is over 16 KiB. |
 | 413 | `props_too_large` | `props` is over 4,096 bytes. |
@@ -1088,6 +1261,8 @@ A `400` `invalid_request` is one of:
 - a bad `If-Match` or `If-None-Match`: both at once, `If-None-Match` that is not
   `*`, `If-None-Match` on a restore, a change of state, a move or a `DELETE`,
   or either on a link's `PUT` or `DELETE`, or on a tag's rename or removal;
+- a `Techo-Request-Id` that is not a UUID as [above](#request-ids), sent
+  twice, or sent to a route that refuses it;
 - no body, or a body that is not one JSON object;
 - a field missing, unknown, given twice or of the wrong type;
 - a `kind` that is not one of the five, or `props` its kind does not take;
@@ -1097,6 +1272,10 @@ A `400` `invalid_request` is one of:
 
 Other things to know:
 
+- **A write is checked in a fixed order,** once its key and its body have
+  passed: `404`, then `412`, then `wrong_state`, then `kind_fixed`, then
+  what is wrong with the props. So a `409` means your revision was right.
+  A later Techo may accept what this one refuses.
 - **A bad key is a `401` before the body is looked at.** So fix the key first: a
   `PUT` with a bad key and a bad body answers `401`, not `400` or `413`.
 
@@ -1183,6 +1362,7 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 | `invalid_credentials` | 401 | The email or password is wrong. Login only. |
 | `forbidden` | 403 | A key can only regenerate itself. |
 | `not_found` | 404 | There is no such thing here. |
+| `unknown_request` | 404 | No change carries this request ID. `GET /v1/requests/{id}` only. |
 | `method_not_allowed` | 405 | That method is not allowed here. Has `Allow`. |
 | `too_many_keys` | 409 | The account has 100 active keys; revoke one first. Login only. |
 | `kind_fixed` | 409 | A node's kind cannot be changed. |
@@ -1190,6 +1370,7 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 | `invalid_parent` | 409 | The parent cannot hold this node. |
 | `would_loop` | 409 | The move would put a node under itself. |
 | `has_children` | 409 | The node still has children. |
+| `request_id_reused` | 409 | The request ID was used for another request. |
 | `cursor_expired` | 410 | The feed's cursor no longer fits the server's changes; sync again from the start. |
 | `precondition_failed` | 412 | The node has changed, or already exists; read it again. |
 | `payload_too_large` | 413 | The request body is too large. |

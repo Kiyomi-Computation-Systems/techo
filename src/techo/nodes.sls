@@ -487,8 +487,9 @@
      "a test fails when this file differs.\n\n"
      "A write starts in what its job found: `none`, no node; `match`, the node at\n"
      "the revision given; `differ`, the node at another revision, or a create's id\n"
-     "in use. The next state is what the same request would find if sent again. No\n"
-     "state is an end, on purpose.\n\n"
+     "in use. The next state is what the same request would find if sent again\n"
+     "with no request ID (with one, a copy of a write that landed is replayed:\n"
+     "`request.md`). No state is an end, on purpose.\n\n"
      "```mermaid\n"
      (machine->mermaid write-machine)
      "```\n\n"

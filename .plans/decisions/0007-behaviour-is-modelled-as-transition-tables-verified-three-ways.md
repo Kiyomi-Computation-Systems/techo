@@ -106,3 +106,22 @@ leaves the state as it is. A purged node has no tags, so that cell cannot
 happen. `node-command` does not answer it, as it answers no link event. The
 store's list of states a step may touch is held equal to the table's by a
 test.
+
+## Amendment, 2026-12-01: the request's table
+
+Status: accepted (owner, 2026-11-30 and 2026-12-01, as slice 10's J1 to J7 and K1 to K12)
+Plan: [slice 10](../2026-11-30-slice-10-request-id.md)
+
+- **A request's ID has a table:** `unused` and `used`, by `changed`,
+  `unchanged`, `same` and `other`. It has no end. It is
+  [machines/request.md](../machines/request.md).
+- **A fourth pure function, `request-command`, is asked before every
+  other:** an ID on the change this request would have made is a replay,
+  on another a `409`, and only an unused one goes on to `node-command`,
+  `task-command` or `link-command`. The order is now: the request, stale,
+  the state, the parent, the children.
+- **No other table changes.**
+- **The protocol between a client and the server is a model too,** explored
+  whole: the server's steps are these pure functions, the client is a
+  reference client that follows the guide's rules, and the model carries
+  wrong servers and wrong clients it must break (ADR-0014, point 13).

@@ -3,9 +3,9 @@
 ;;; for tests/test-nodes-model.sps: D5's versioned write (slice 4, task 5a),
 ;;; the node lifecycle (slice 4b, task 4a), the tree (slice 5a, task 4a),
 ;;; links (slice 5b, task 4a), props and a Task's commands (slice 6, task
-;;; 4a), tags (slice 7a, task 4a), search (slice 7b, task 4) and the change
-;;; feed (slice 8, task 3). Test-only: it lives in tests/, which make test
-;;; puts on Chez's library path.
+;;; 4a), tags (slice 7a, task 4a), search (slice 7b, task 4), the change
+;;; feed (slice 8, task 3) and request IDs (slice 10, task 4). Test-only: it
+;;; lives in tests/, which make test puts on Chez's library path.
 ;;;
 ;;; The model (pure)
 ;;; ----------------
@@ -166,6 +166,29 @@
 ;;; and held to the whole log in the final world. Every cursor answered is
 ;;; 64 digits and ends in the file's restore mark, read by SQL (slice 9a).
 ;;;
+;;; Request IDs (slice 10) are the plan's rules written again here too,
+;;; never (techo request-id): a write of the thirteen routes that take the
+;;; header (a PUT, a purge, the four state changes, a Task's three
+;;; commands, a move, a restore, a link's PUT and DELETE) may carry
+;;; Techo-Request-Id. Each change row of the model's log holds the ID its
+;;; write carried, or none. A request with an ID that reaches its write job
+;;; is looked up first, among its account's rows: on none, it is answered
+;;; as without, and an ID it carried is put on the one change row it made
+;;; (none: no trace); on a row that is the change it would have made (the
+;;; node, the op, the revision its If-Match leads to, 1 for a create; a
+;;; link's type and target, no revision), it is the replay: 200, the
+;;; feed's item for that row as the world shows it now, no ETag,
+;;; Techo-Replayed: true, nothing written but the asking key's last_used
+;;; when due; on another, 409 request_id_reused, nothing written. Every
+;;; answer to a request with an ID is the ID echoed, but a 401, a 500, a
+;;; 503 and a 504. Past a seed's script, the run draws, by a generator of
+;;; its own, three writes in sixteen of those routes with a fresh ID, one
+;;; in sixteen a request sent before with an ID, sent again exactly, and
+;;; one in sixteen with the ID of a request sent before (another of the
+;;; account's, or the other account's): so IDs are reused, and replays,
+;;; 409s and refusals sent again are met. A replay and a 409 of a reused
+;;; ID step no other table, and count no other rule's aims.
+;;;
 ;;; A Twist stands between the decision and its performance. The run uses
 ;;; `as-planned`, which changes nothing; the suite's teeth pass a twisted
 ;;; rule, and the model must then disagree with the handlers. A Twist sees
@@ -265,7 +288,8 @@
           expectation-situation situation-verdict situation-judged? situation-parent situation-kind
           situation-loop-at situation-depth situation-if-ok situation-children situation-by-kind
           msnap-revision msnap-title msnap-body msnap-type msnap-created
-          mchange-seq mchange-node mchange-revision mchange-op mchange-created
+          mchange-seq mchange-node mchange-revision mchange-op mchange-created mchange-request
+          expect-requested with-request event-request replay-expected?
           link-type-names make-link-spec make-link-event world-links
           mlink-tag mlink-source mlink-type mlink-target mlink-created
           run-sequence verdict-seed verdict-steps verdict-requests verdict-cells
@@ -483,7 +507,7 @@
   ;;   writes no snapshot (L3)
   (define-record-type mnode (fields id tag label kind created state revision updated snaps parent tags))
 
-  ;; MChange: seq node revision op created type target
+  ;; MChange: seq node revision op created type target request
   ;; mchange-seq, mchange-revision, mchange-created : MChange -> Natural
   ;; mchange-node : MChange -> Bytevector
   ;; mchange-op : MChange -> String
@@ -491,7 +515,10 @@
   ;; mchange-target : MChange -> (U Bytevector #f)
   ;;   a link's or an unlink's type and other end (slice 8, migration 9);
   ;;   #f on every other row
-  (define-record-type mchange (fields seq node revision op created type target))
+  ;; mchange-request : MChange -> (U Bytevector #f)
+  ;;   the request ID stamped on the row (slice 10, migration 11); #f for
+  ;;   a row whose write carried none
+  (define-record-type mchange (fields seq node revision op created type target request))
 
   ;; MLink: tag source type target created     slice 5b's link, of TAG's
   ;; mlink-tag : MLink -> Tag     the account that owns it
@@ -588,7 +615,7 @@
   ;; world-with-change's row, naming a link's TYPE and TARGET (slice 8).
   (define (world-with-link-change w tag id rev op now type target)
     (let* ((old (world-changes-of w tag))
-           (c (make-mchange (+ 1 (length old)) id rev op now type target)))
+           (c (make-mchange (+ 1 (length old)) id rev op now type target #f)))
       (make-world (world-nodes w) (world-keys w)
                   (map (lambda (p) (if (eq? (car p) tag) (cons tag (append old (list c))) p))
                        (world-changes w))
@@ -2249,6 +2276,155 @@
           ((eq? (event-kind e) 'search) (expect-search twist w e))
           ((eq? (event-kind e) 'search-purge) (expect-search-purge twist w e))
           (else (expect-read w e))))
+
+  ;;; The oracle of a request ID (slice 10)
+  ;;;
+  ;;; The plan's rules (ADR-0014) written again here, never (techo
+  ;;; request-id) nor (techo node-routes): see the header.
+
+  ;; event-requests : a weak table from an Event to the 16 bytes of the
+  ;; Techo-Request-Id it carries; an event it has not carries none
+  (define event-requests (make-weak-eq-hashtable))
+
+  ;; event-request : Event -> (U Bytevector #f)
+  (define (event-request e) (hashtable-ref event-requests e #f))
+
+  ;; with-request : Event Bytevector -> Event     E, now carrying RID
+  (define (with-request e rid) (hashtable-set! event-requests e rid) e)
+
+  ;; request-kinds : (Listof Symbol)     the event kinds whose routes take the header
+  (define request-kinds '(put purge archive unarchive trash untrash done wontdo reopen move restore link unlink))
+  (define (request-kind? k) (and (memq k request-kinds) #t))
+
+  ;; request-headers : Event -> (Listof Header)     the ID's field, when E carries one
+  (define (request-headers e)
+    (let ((rid (event-request e)))
+      (if rid (list (cons "Techo-Request-Id" (id-text rid))) '())))
+
+  ;; same-change? : MChange Event -> Boolean
+  ;; Whether C, the change row holding E's ID, is the change E would have
+  ;; made: E's node (a link's source), the op E's route writes, and for a
+  ;; node's own write the revision its If-Match leads to (1 for a create);
+  ;; for a link or an unlink the type and target, and no revision.
+  (define (same-change? c e)
+    (and (bytevector=? (mchange-node c) (event-id e))
+         (string=? (mchange-op c) (op-of e))
+         (if (link-kind? (event-kind e))
+             (let ((spec (event-link e)) (t (mchange-target c)))
+               (and (equal? (mchange-type c) (link-spec-type spec))
+                    t (bytevector? (link-spec-target spec)) (bytevector=? t (link-spec-target spec))))
+             (eqv? (mchange-revision c) (if (eq? (event-pre e) 'create) 1 (+ (event-pre e) 1))))))
+
+  ;; request-cell : the cell a Twist is shown for a request's lookup, with
+  ;; the lookup's decision, (apply), (replay) or (refuse-reused): of four,
+  ;; as a link's, so a twist that reads a cell's parts reads none of a
+  ;; node's here
+  (define request-cell '(request #f request #f))
+
+  ;; replays : the expectations that are replays
+  (define replays (make-weak-eq-hashtable))
+  ;; replay-expected? : Expectation -> Boolean
+  ;; Whether X is a replay's expectation (replay-expectation's).
+  (define (replay-expected? x) (hashtable-ref replays x #f))
+
+  ;; replay-expectation : World Event MChange -> Expectation
+  ;; 200, the feed's item for C as W shows it, no ETag, no Location;
+  ;; nothing written but the asking key's last_used when due; one write
+  ;; job.
+  (define (replay-expectation w e c)
+    (let* ((due (touch-due? (world-key-last-used w (event-key e)) (event-now e)))
+           (w1 (if due (world-touched w (event-key e) (event-now e)) w))
+           (x (make-expectation 200 #f #f #f (feed-expected w c) #f w1 '() #f due
+                                "the same request again is replayed: 200, the feed's item for its change, nothing written"
+                                no-situation 1)))
+      (hashtable-set! replays x #t)
+      x))
+
+  ;; with-world : Expectation World -> Expectation     X with the world after it W
+  (define (with-world x w)
+    (make-expectation (expectation-status x) (expectation-code x) (expectation-etag x) (expectation-location x)
+                      (expectation-json x) (expectation-items x) w (expectation-cells x) (expectation-problem x)
+                      (expectation-touched x) (expectation-clause x) (expectation-situation x) (expectation-jobs x)))
+
+  ;; stamped : Expectation World Event Bytevector -> Expectation
+  ;; X, the answer E gets as without an ID, when its ID RID is on no row
+  ;; of its account's: the ID put on the one change row X's world adds to
+  ;; the account's log; none added, X as it is. More than one is a step
+  ;; the model cannot take: a route that takes the header makes at most one.
+  (define (stamped x w e rid)
+    (let* ((tag (event-tag e))
+           (old (world-changes-of w tag))
+           (w1 (expectation-world x))
+           (new (world-changes-of w1 tag))
+           (added (- (length new) (length old))))
+      (case added
+        ((0) x)
+        ((1) (let* ((c (car (reverse new)))
+                    (c1 (make-mchange (mchange-seq c) (mchange-node c) (mchange-revision c) (mchange-op c)
+                                      (mchange-created c) (mchange-type c) (mchange-target c) rid)))
+               (with-world x (make-world (world-nodes w1) (world-keys w1)
+                                         (map (lambda (p) (if (eq? (car p) tag) (cons tag (append old (list c1))) p))
+                                              (world-changes w1))
+                                         (world-held w1) (world-links w1) (world-seeded w1)))))
+        (else (cannot w (expectation-cells x)
+                      (format "a request with an ID made ~a change rows: a route that takes the header makes at most one" added))))))
+
+  ;; expect-requested : Twist World Event -> Expectation
+  ;; expect's answer to E, its ID judged: none, a refusal before the job,
+  ;; or a step the model cannot take, as it is. Else the account's row
+  ;; holding the ID, and TWIST's word on the lookup's decision: none,
+  ;; apply (stamped); the change E would have made, the replay; another,
+  ;; 409 request_id_reused, nothing written (the job rolled back), one
+  ;; write job.
+  (define (expect-requested twist w e)
+    (let ((x (expect twist w e)) (rid (event-request e)))
+      (if (or (not rid) (not (request-kind? (event-kind e))) (expectation-problem x) (= 0 (expectation-jobs x)))
+          x
+          (let* ((c (find (lambda (c) (let ((r (mchange-request c))) (and r (bytevector=? r rid))))
+                          (world-changes-of w (event-tag e))))
+                 (decision (twist request-cell
+                                  (cond ((not c) '(apply)) ((same-change? c e) '(replay)) (else '(refuse-reused)))
+                                  no-situation)))
+            (case (car decision)
+              ((apply) (stamped x w e rid))
+              ((replay) (if c (replay-expectation w e c) (cannot w '() "a replay of an ID on no row")))
+              ((refuse-reused)
+               (make-expectation 409 "request_id_reused" #f #f #f #f w '() #f #f
+                                 "an ID on another change is 409 request_id_reused, before the node is read"
+                                 no-situation 1))
+              (else (cannot w '() (format "the lookup's decision ~s" decision))))))))
+
+  ;; request-law-breaks : Event Obs -> (Listof String)
+  ;; K7, K9: a single answer to a request with an ID, of a route that
+  ;; takes the header, echoes it, but a 401, 500, 503 and 504; an answer to
+  ;; one without, and a walk's, neither echoes nor is replayed; a replay
+  ;; is a request with an ID's.
+  (define (request-law-breaks e o)
+    (let ((rid (event-request e)) (status (obs-status o)))
+      (append
+       (if (and rid (request-kind? (event-kind e)) (not (memv status '(401 500 503 504))))
+           (if (equal? (obs-echo o) (id-text rid)) '()
+               (list (format "K7: the ~a to a request with the ID ~a echoes ~s" status (id-text rid) (obs-echo o))))
+           (if (obs-echo o) (list (format "K7: the ~a to a request with no ID echoes ~s" status (obs-echo o))) '()))
+       (if (and (obs-replayed o) (not (and rid (request-kind? (event-kind e)))))
+           (list (format "ADR-0014: the ~a to a request with no ID has Techo-Replayed ~s" status (obs-replayed o)))
+           '()))))
+
+  ;; replay-law-breaks : Event Obs -> (Listof String)
+  ;; A replay is 200, Techo-Replayed: true, no ETag, no Location, and an
+  ;; item: E's node, its route's op, a natural seq, and E's ID as request.
+  (define (replay-law-breaks e o)
+    (let ((j (obs-json o)) (rid (event-request e)))
+      (append
+       (if (and (eqv? (obs-status o) 200) (equal? (obs-replayed o) "true")) '()
+           (list (format "ADR-0014: a replay is ~a, Techo-Replayed ~s" (obs-status o) (obs-replayed o))))
+       (if (obs-etag o) (list (format "ADR-0014: a replay has the ETag ~s" (obs-etag o))) '())
+       (if (obs-location o) (list (format "ADR-0014: a replay has the Location ~s" (obs-location o))) '())
+       (let ((m (lambda (name) (let ((p (and (list? j) (assoc name j)))) (if p (cdr p) 'absent)))))
+         (if (and (natural? (m "seq")) (equal? (m "op") (op-of e)) (equal? (m "id") (id-text (event-id e)))
+                  rid (equal? (m "request") (id-text rid)))
+             '()
+             (list (format "ADR-0014: a replay's item is ~s" j)))))))
 
   ;;; The oracle of a tag's rename and removal (slice 7a)
 
@@ -4755,9 +4931,9 @@
                    (old (cdr (assq owner changes)))
                    (rows (append (if (= rev 2)
                                      (list (make-mchange (+ 2 (length old)) id 2 (if (eq? state 'archived) "archive" "trash")
-                                                         (+ created 1) #f #f))
+                                                         (+ created 1) #f #f #f))
                                      '())
-                                 (list (make-mchange (+ 1 (length old)) id 1 "create" created #f #f)))))
+                                 (list (make-mchange (+ 1 (length old)) id 1 "create" created #f #f #f)))))
               (loop (+ i 1) (cons node nodes)
                     (map (lambda (p) (if (eq? (car p) owner) (cons owner (append rows old)) p)) changes)))))))
 
@@ -5065,9 +5241,18 @@
   ;; Obs: what the client read. status code etag location json items
   ;; problems (a walk's own) requests inner (slice 7b: a search-purge's
   ;; purge, its own Obs; #f for every other request)
-  (define-record-type (obs make-obs* obs?) (fields status code etag location json items problems requests inner))
+  ;; heads (slice 10): a single answer's Techo-Replayed, Techo-Request-Id
+  ;; and Cache-Control, each #f when absent; '() for a walk's
+  (define-record-type (obs make-obs** obs?) (fields status code etag location json items problems requests inner heads))
+  (define (make-obs* status code etag location json items problems requests inner)
+    (make-obs** status code etag location json items problems requests inner '()))
   (define (make-obs status code etag location json items problems requests)
     (make-obs* status code etag location json items problems requests #f))
+
+  ;; obs-replayed, obs-echo, obs-store : Obs -> (U String #f)
+  (define (obs-replayed o) (let ((h (obs-heads o))) (and (pair? h) (car h))))
+  (define (obs-echo o) (let ((h (obs-heads o))) (and (pair? h) (cadr h))))
+  (define (obs-store o) (let ((h (obs-heads o))) (and (pair? h) (caddr h))))
 
   (define (problem-code a)
     (let ((j (answer-json a)))
@@ -5075,8 +5260,10 @@
            (let ((c (assoc "code" j))) (and c (cdr c))))))
 
   (define (single a)
-    (make-obs (answer-status a) (problem-code a) (answer-header a "etag") (answer-header a "location")
-              (answer-json a) #f '() 1))
+    (make-obs** (answer-status a) (problem-code a) (answer-header a "etag") (answer-header a "location")
+                (answer-json a) #f '() 1 #f
+                (list (answer-header a "techo-replayed") (answer-header a "techo-request-id")
+                      (answer-header a "cache-control"))))
 
   (define (field j name)
     (let ((p (and (list? j) (assoc name j))))
@@ -5243,22 +5430,24 @@
       (case (event-kind e)
         ((put)
          (single (exchange h 'PUT (node-path e)
-                           (append (list auth (cons "Content-Type" "application/json")) (event-headers e))
+                           (append (list auth (cons "Content-Type" "application/json")) (event-headers e)
+                                   (request-headers e))
                            (content->text (event-content e)))))
         ((restore)
          (single (exchange h 'POST (string-append (node-path e) "/revisions/" (number->string (event-snap e))
                                                   "/restore")
-                           (cons auth (event-headers e)))))
+                           (cons auth (append (event-headers e) (request-headers e))))))
         ((archive unarchive trash untrash)
          (single (exchange h 'POST (string-append (node-path e) "/" (symbol->string (event-kind e)))
-                           (cons auth (event-headers e)))))
-        ((purge) (single (exchange h 'DELETE (node-path e) (cons auth (event-headers e)))))
+                           (cons auth (append (event-headers e) (request-headers e))))))
+        ((purge) (single (exchange h 'DELETE (node-path e) (cons auth (append (event-headers e) (request-headers e))))))
         ((done wontdo reopen)
          (single (exchange h 'POST (string-append (node-path e) "/" (symbol->string (event-kind e)))
-                           (cons auth (event-headers e)))))
+                           (cons auth (append (event-headers e) (request-headers e))))))
         ((move move-children)
          (single (exchange h 'POST (string-append (node-path e) "/" (symbol->string (event-kind e)))
-                           (append (list auth (cons "Content-Type" "application/json")) (event-headers e))
+                           (append (list auth (cons "Content-Type" "application/json")) (event-headers e)
+                                   (request-headers e))
                            (json->string (list (cons "parent" (ref-text (event-parent e))))))))
         ((get-node) (single (exchange h 'GET (node-path e) (list auth))))
         ((get-snapshot)
@@ -5287,7 +5476,8 @@
         ((search) (search-walk h auth e (search-spec-after (event-tagq e))))
         ((search-purge) (search-purge-walk h auth e))
         ((link unlink)
-         (single (exchange h (if (eq? (event-kind e) 'link) 'PUT 'DELETE) (link-path e) (cons auth (event-headers e)))))
+         (single (exchange h (if (eq? (event-kind e) 'link) 'PUT 'DELETE) (link-path e)
+                           (cons auth (append (event-headers e) (request-headers e))))))
         ((list-links)
          (let* ((spec (event-link e)) (a (link-spec-after spec)))
            (walk* h (cons auth (event-headers e)) (string-append (node-path e) "/links")
@@ -5389,6 +5579,8 @@
            '())
        (same "ETag" (expectation-etag x) (obs-etag o))
        (same "Location" (expectation-location x) (obs-location o))
+       (same "Techo-Replayed" (and (replay-expected? x) "true") (obs-replayed o))
+       (if (replay-expected? x) (same "a replay's Cache-Control" "no-store" (obs-store o)) '())
        (obs-problems o)
        (if (and (eqv? want got) (memv want '(200 201 204)))
            (append (let ((j (expectation-json x)))
@@ -5417,6 +5609,11 @@
   ;; live nodes (H6, G14), each in the state asked (G8) and under the
   ;; parent asked, each once, by id (H18').
   (define (law-breaks w e o)
+    (append (request-law-breaks e o)
+            (if (obs-replayed o) (replay-law-breaks e o) (answer-law-breaks w e o))))
+
+  ;; answer-law-breaks : World Event Obs -> (Listof String)     law-breaks' laws of an answer that is no replay
+  (define (answer-law-breaks w e o)
     (let ((status (obs-status o)) (kind (event-kind e)) (j (obs-json o)))
       (append
        (if (and (memv status '(200 201)) (memq kind (cons 'get-node write-kinds)) (not (eq? kind 'move-children))
@@ -5696,8 +5893,8 @@
                        (snaps (tx-query tx (string-append "SELECT node, revision, author, title, content_type,"
                                                           " props, created, body, tags FROM revisions"
                                                           " ORDER BY node, revision")))
-                       (changes (tx-query tx (string-append "SELECT owner, seq, node, revision, op, created, type, target"
-                                                            " FROM changes ORDER BY owner, seq")))
+                       (changes (tx-query tx (string-append "SELECT owner, seq, node, revision, op, created, type, target,"
+                                                            " request FROM changes ORDER BY owner, seq")))
                        (keys (tx-query tx "SELECT id, account, last_used FROM api_keys ORDER BY id"))
                        (links (tx-query tx (string-append "SELECT owner, source, type, target, created FROM links"
                                                           " ORDER BY owner, source, type, target")))
@@ -6154,7 +6351,7 @@
            (list (format "Q9: a bulk move of ~a's children changed links" name)))
        (if (equal? (db-tag-rows db0) (db-tag-rows db1)) '()
            (list (format "G6', L5: a bulk move of ~a's children changed tag rows" name)))
-       (let ((want (map (lambda (r1 i) (list asker (+ m0 i) (n-id r1) (n-rev r1) "move" now #f #f))
+       (let ((want (map (lambda (r1 i) (list asker (+ m0 i) (n-id r1) (n-rev r1) "move" now #f #f #f))
                         (list-sort (lambda (x y) (bytevector<? (n-id x) (n-id y))) changed)
                         (from-to 1 (length changed)))))
          (if (and (equal? added want) (= (length (caddr db1)) (+ (length (caddr db0)) (length added)))) '()
@@ -6249,7 +6446,7 @@
                 '() changed)
                (if (equal? (cadr db0) (cadr db1)) '()
                    (list (format "H3', L5: ~a wrote, changed or removed a snapshot" what)))
-               (let ((want (map (lambda (id i) (list asker (+ m0 i) id (let ((r (hashtable-ref by1 id #f))) (and r (n-rev r))) "tags" now #f #f))
+               (let ((want (map (lambda (id i) (list asker (+ m0 i) id (let ((r (hashtable-ref by1 id #f))) (and r (n-rev r))) "tags" now #f #f #f))
                                 touched (from-to 1 (length touched)))))
                  (if (and (equal? added want) (= (length (caddr db1)) (+ (length (caddr db0)) (length added)))) '()
                      (list (format "H4, G6', L5: ~a touched ~a nodes; it adds a change row tags for each, at its new revision, by id, numbered from ~a, and no other: it added ~a"
@@ -6295,7 +6492,7 @@
                  (mine0 (filter mine? (cadr db0)))
                  (mine1 (filter mine? (cadr db1)))
                  (m0 (length (filter (lambda (c) (bytevector=? (c-owner c) asker)) (caddr db0))))
-                 (want-change (list asker (+ m0 1) id rev op now #f #f))
+                 (want-change (list asker (+ m0 1) id rev op now #f #f (event-request e)))
                  (changes1 (caddr db1)))
             (append
              (if (= rev (+ 1 (if r0 (n-rev r0) 0))) '()
@@ -6479,7 +6676,7 @@
                                (length gone) (length l0) (length l1))))))
        (cond
         ((not r0) (list (format "H1': an accepted ~a's source ~a has no row" op (id-text source))))
-        ((and (equal? added (list (list asker (+ m0 1) source (n-rev r0) op now type target)))
+        ((and (equal? added (list (list asker (+ m0 1) source (n-rev r0) op now type target (event-request e))))
               (= (length (caddr db1)) (+ 1 (length (caddr db0)))))
          '())
         (else
@@ -6519,6 +6716,18 @@
                     (if (equal? t0 t1) acc (cons (format "H5, G13, H4'', L10: ~a changed ~a" what name) acc)))
                   '() '("nodes" "revisions" "changes" "api_keys' last_used" "links" "node_tags") db0 db1)))
 
+  ;; replayed-breaks : Event Db Db -> (Listof String)
+  ;; ADR-0014: a replay writes nothing, no node, snapshot, change row, link
+  ;; or tag row; the asking key's last_used alone may move, to now (H5).
+  (define (replayed-breaks e db0 db1)
+    (append
+     (fold-right (lambda (name t0 t1 acc)
+                   (if (equal? t0 t1) acc (cons (format "ADR-0014: a replay changed ~a" name) acc)))
+                 '() '("nodes" "revisions" "changes" "links" "node_tags")
+                 (list (car db0) (cadr db0) (caddr db0) (db-links db0) (db-tag-rows db0))
+                 (list (car db1) (cadr db1) (caddr db1) (db-links db1) (db-tag-rows db1)))
+     (key-breaks e "replay" db0 db1)))
+
   ;; other-breaks : Event Db Db -> (Listof String)
   ;; H6, G7, G7': no request changes a row of the other account's, its
   ;; links among them.
@@ -6546,7 +6755,8 @@
            (kind (event-kind e))
            (accepted? (and (write-kind? kind) (memv status '(200 201 204)) #t)))
       (append (always-breaks db1)
-              (cond (accepted? (accepted-breaks e o db0 db1))
+              (cond ((obs-replayed o) (replayed-breaks e db0 db1))
+                    (accepted? (accepted-breaks e o db0 db1))
                     ((and (step-kind? kind) (eqv? status 200)) (step-breaks e o db0 db1))
                     ((and (link-kind? kind) (memv status '(201 204))) (link-breaks e db0 db1))
                     ((and (eq? kind 'link) (eqv? status 200)) (kept-breaks e db0 db1))
@@ -6586,7 +6796,8 @@
            (map (lambda (tag)
                   (map (lambda (c)
                          (list (account-id-of tag) (mchange-seq c) (mchange-node c) (mchange-revision c)
-                               (mchange-op c) (mchange-created c) (mchange-type c) (mchange-target c)))
+                               (mchange-op c) (mchange-created c) (mchange-type c) (mchange-target c)
+                               (mchange-request c)))
                        (world-changes-of w tag)))
                 '(a b))))
 
@@ -6622,7 +6833,7 @@
   (define tag-columns '(("owner" . "L6, L9") ("tag" . "L2, L4, L5") ("node" . "L3, L5, L7, L11")))
   (define change-columns
     '(("owner" . "H4") ("seq" . "H4") ("node" . "H4") ("revision" . "H4") ("op" . "H4, L10") ("created" . "H4")
-      ("type" . "F4") ("target" . "F4")))
+      ("type" . "F4") ("target" . "F4") ("request" . "ADR-0014")))
   (define key-columns '(("id" . "H5") ("account" . "H5") ("last_used" . "H5")))
   (define link-columns
     '(("owner" . "Q1, G7'") ("source" . "H1', Q5") ("type" . "H1', Q2") ("target" . "H1', Q1") ("created" . "Q15")))
@@ -6711,6 +6922,7 @@
       (sorted (append (list (cons "seq" (mchange-seq c)) (cons "op" (mchange-op c))
                             (cons "id" (id-text (mchange-node c))) (cons "revision" (mchange-revision c))
                             (cons "created" (mchange-created c))
+                            (cons "request" (let ((r (mchange-request c))) (if r (id-text r) 'null)))
                             (cons "node" (if (and n (live? n))
                                              (sorted (cons (cons "snapshot" (msnap-revision (node-top n))) (node-json n #f)))
                                              'null)))
@@ -7586,6 +7798,12 @@
            (feed-saved (vector #f #f))
            (feed-seen (vector 0 0))
            (feed-rng (make-rng (+ seed 1000003)))
+           ;; Request IDs (slice 10): a generator of their own, so the
+           ;; requests are drawn as before, and every request sent with
+           ;; an ID, newest first.
+           (req-rng (make-rng (+ seed 2000029)))
+           (sent-ids '())
+           (refused-ids (make-hashtable equal-hash equal?))
            ;; The file's restore mark, read by SQL once the store is
            ;; reset; no request changes it (slice 9a).
            (mark-cell (vector #f)))
@@ -7663,6 +7881,73 @@
       (define (verdict steps report)
         (make-verdict seed steps requests (hashtable->alist cells) (hashtable->alist aims) report style))
 
+      ;; with-id : Event Natural -> Event
+      ;; E, step I's request as drawn, but for a route that takes the
+      ;; header past a deep, family, linked or crowd seed's script (whose
+      ;; steps build what the rest needs): three in sixteen with a fresh ID;
+      ;; one in sixteen a request sent before with an ID, sent again
+      ;; exactly, now; one in sixteen E with the ID of a request sent before
+      ;; (of either account). A request sent before is drawn from the 12
+      ;; newest half the time, else from all of them.
+      (define (with-id e i)
+        (if (or (not (request-kind? (event-kind e)))
+                (<= i (case style
+                        ((deep) (+ chain-steps script-steps)) ((family) family-steps) ((linked) linked-steps)
+                        ((crowd) crowd-steps) (else 0))))
+            e
+            (let* ((r (let ((d (rng-below! req-rng 16)))
+                        (cond ((< d 10) 0) ((< d 13) 4) ((= d 13) 6) ((= d 14) 7) (else 0))))
+                   (pick (lambda ()
+                           (let ((pool (if (= 0 (rng-below! req-rng 2)) (take* sent-ids 12) sent-ids)))
+                             (rng-pick! req-rng pool)))))
+              (cond ((< r 4) e)
+                    ((or (< r 6) (null? sent-ids))
+                     (with-request (again e (append (event-aims e) '(request-fresh)) (event-now e))
+                                   (rng-bytes! req-rng 16)))
+                    ((= r 6)
+                     (let ((old (pick)))
+                       (with-request (again old (append (event-aims old) '(request-resent)) (event-now e))
+                                     (event-request old))))
+                    (else
+                     (with-request (again e (append (event-aims e) '(request-borrowed)) (event-now e))
+                                   (event-request (pick))))))))
+
+      ;; again : Event (Listof Symbol) Natural -> Event     E with AIMS, sent at NOW
+      (define (again e aims now)
+        (make-event* (event-kind e) now (event-tag e) (event-key e) (event-id e) (event-pre e) (event-headers e)
+                     (event-content e) (event-snap e) (event-limit e) (event-query e) (event-upper? e) aims
+                     (event-parent e) (event-link e) (event-tagq e)))
+
+      ;; request-aims : World Event Expectation Obs -> (Listof Symbol)
+      ;; What came of a request with an ID: a replay (of a purged node's
+      ;; change, of a link's), a 409, the ID stamped, or none (a refusal,
+      ;; or a link kept), and a refused ID that applied later.
+      (define (request-aims w e x o)
+        (let ((rid (event-request e)))
+          (if (not (and rid (request-kind? (event-kind e))))
+              '()
+              (let* ((tag (event-tag e))
+                     (on (lambda (w) (find (lambda (c) (let ((r (mchange-request c))) (and r (bytevector=? r rid))))
+                                           (world-changes-of w tag))))
+                     (key (cons tag rid))
+                     (status (obs-status o)))
+                (cond ((obs-replayed o)
+                       (append '(request-replay)
+                               (if (eq? (member-or (obs-json o) "node" #f) 'null) '(request-replay-node-null) '())
+                               (if (link-kind? (event-kind e)) '(request-replay-link) '())
+                               (if (and (integer? (event-pre e)) (> (node-rev* w e) (+ (event-pre e) 1)))
+                                   '(request-replay-after-later) '())))
+                      ((equal? (obs-code o) "request_id_reused") '(request-reused))
+                      ((and (not (on w)) (on (expectation-world x)))
+                       (cons 'request-stamped
+                             (if (hashtable-ref refused-ids key #f) '(request-refused-then-stamped) '())))
+                      ((>= status 400) (hashtable-set! refused-ids key #t) '(request-refused-kept-none))
+                      (else '(request-changed-nothing)))))))
+
+      ;; node-rev* : World Event -> Natural     E's node's revision in W, 0 for none
+      (define (node-rev* w e)
+        (let ((n (world-node w (event-id e)))) (if n (node-rev n) 0)))
+
       ;; event-at : World Natural Natural -> Event     step I's request
       (define (event-at w now i)
         (cond ((and (eq? style 'deep) (<= i chain-steps)) (chain-event rng w now deep-tag))
@@ -7712,8 +7997,10 @@
 
       ;; step! : World Natural Event Db -> (U (Pair World Db) String)
       (define (step! w i e db0)
-        (let* ((desc (describe-event w e t0))
-               (x (expect twist w e)))
+        (let* ((desc (string-append (describe-event w e t0)
+                                    (let ((rid (event-request e)))
+                                      (if rid (format ", Techo-Request-Id ~a" (substring (id-text rid) 0 8)) ""))))
+               (x (expect-requested twist w e)))
           (if (expectation-problem x)
               (report w e i desc x #f (list "the model cannot take this step"))
               (begin
@@ -7746,11 +8033,16 @@
                         (set! requests (+ requests (obs-requests o)))
                         (for-each (lambda (c) (count! cells c)) (expectation-cells x))
                         (for-each (lambda (a) (count! aims a)) (event-aims e))
-                        (for-each (lambda (a) (count! aims a)) (tree-aims w e x))
-                        (for-each (lambda (a) (count! aims a)) (link-aims w e x o))
-                        (for-each (lambda (a) (count! aims a)) (props-aims w e x))
-                        (for-each (lambda (a) (count! aims a)) (tag-aims w e x o))
-                        (for-each (lambda (a) (count! aims a)) (search-aims w e x o))
+                        ;; A replay and a reused ID's 409 step no other rule's
+                        ;; table: their aims are the request's alone.
+                        (unless (or (replay-expected? x) (equal? (expectation-code x) "request_id_reused"))
+                          (for-each (lambda (a) (count! aims a)) (tree-aims w e x))
+                          (for-each (lambda (a) (count! aims a)) (link-aims w e x o))
+                          (for-each (lambda (a) (count! aims a)) (props-aims w e x))
+                          (for-each (lambda (a) (count! aims a)) (tag-aims w e x o))
+                          (for-each (lambda (a) (count! aims a)) (search-aims w e x o)))
+                        (for-each (lambda (a) (count! aims a)) (request-aims w e x o))
+                        (when (event-request e) (set! sent-ids (cons e sent-ids)))
                         (let ((p (purged-aim w e))) (when p (count! aims p)))
                         (when (expectation-touched x) (count! aims 'last-used-set))
                         (when (and (write-kind? (event-kind e))
@@ -7791,7 +8083,7 @@
                                 (string-append (format "seed ~a, after its last step:\n" seed)
                                                (apply string-append (map (lambda (b) (string-append "  - " b "\n")) breaks))
                                                (format "  replay: TECHO_NODES_MODEL_SEED=~a\n" seed)))))
-                (let* ((e (event-at w now i))
+                (let* ((e (with-id (event-at w now i) i))
                        (r (step! w i e db0)))
                   (if (string? r)
                       (verdict i r)

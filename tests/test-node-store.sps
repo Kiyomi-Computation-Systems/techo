@@ -3909,7 +3909,7 @@
 ;;; Migration 8 on an old file (S10)
 
 (test-equal "migration 8 on a file at version 7: its nodes are found in their own states by title, newest body and tags, never an older body; a Contact by its words, but not by a skipped member's; an old purged Contact's words stay '' and it is found by none; the other account's by its own; the index is whole (S10)"
-  (list '(applied (8 9 10) #f 10)
+  (list '(applied (8 9 10 11) #f 11)
         (list "" "" "" "Ada Main St" "" "")
         '((1) () (1) (1) (2) (3) (4) () () () () () (6))
         '(ok #t))
@@ -4193,11 +4193,13 @@
         (feed-row-revision f) (feed-row-created f)))
 
 ;; change->list : (U ChangeRow #f)
-;;                 -> (U (List Natural Natural Bytevector Natural String (U String #f) (U Bytevector #f)) #f)
-;; (seq created id revision op type target), the ids whole
+;;                 -> (U (List Natural Natural Bytevector Natural String (U String #f) (U Bytevector #f)
+;;                             (U Bytevector #f)) #f)
+;; (seq created id revision op type target request), the ids whole
 (define (change->list c)
   (and c (list (change-row-seq c) (change-row-created c) (change-row-id c)
-               (change-row-revision c) (change-row-op c) (change-row-type c) (change-row-target c))))
+               (change-row-revision c) (change-row-op c) (change-row-type c) (change-row-target c)
+               (change-row-request c))))
 
 ;; node->full : (U Node #f) -> (U (List ...) #f)     every field of a Node
 (define (node->full n)
@@ -4405,8 +4407,8 @@
 
 (test-equal "changes: another account's rows never appear: B's page is B's rows alone, the newest row and the row at a seq are each owner's own, the same seq in two accounts is two rows; a row of A's that names B's node has no Node, and B's page is as it was"
   (list feed-b-rows
-        (list (list 18 118 A4 3 "purge" #f #f) (list 4 204 B1 2 "link" "related" B2))
-        (list (list 2 102 A2 1 "create" #f #f) (list 2 202 B2 1 "create" #f #f))
+        (list (list 18 118 A4 3 "purge" #f #f #f) (list 4 204 B1 2 "link" "related" B2 #f))
+        (list (list 2 102 A2 1 "create" #f #f #f) (list 2 202 B2 1 "create" #f #f #f))
         '(((19 "update" 4 2 119) #f #f))
         feed-b-rows)
   (attempt
@@ -4455,7 +4457,7 @@
                  (feed-walk r acct-a 5))))))))
 
 (test-equal "changes-newest, change-at and changes-page: an account with no change has no newest row, none at 0 or 1, and an empty page; at 0 and above the newest there is no row; at the newest, its row"
-  (list #f #f #f '() #f #f #f (list 18 118 A4 3 "purge" #f #f) (list 18 118 A4 3 "purge" #f #f))
+  (list #f #f #f '() #f #f #f (list 18 118 A4 3 "purge" #f #f #f) (list 18 118 A4 3 "purge" #f #f #f))
   (attempt
    (lambda ()
      (with-store "feed-edges.db"
@@ -4468,9 +4470,9 @@
                            (change->list (change-at tx acct-a 18))
                            (change->list (changes-newest tx acct-a)))))))))))
 
-(test-equal "rows: a ChangeRow is a record of seq, created, the node's id, revision, op, type and target; a FeedRow one of seq, op, id, revision, created, type, target, snapshot and Node; the ids are whole, 16 bytes"
-  (list #t #f (list 11 111 A1 4 "link" "mentions" A2)
-        #t #f (list 13 "link" A1 4 113 "related" A4 6 #t) '(16 16))
+(test-equal "rows: a ChangeRow is a record of seq, created, the node's id, revision, op, type, target and request; a FeedRow one of seq, op, id, revision, created, type, target, request, snapshot and Node; the ids are whole, 16 bytes; a row's request is #f until it is stamped"
+  (list #t #f (list 11 111 A1 4 "link" "mentions" A2 #f)
+        #t #f (list 13 "link" A1 4 113 "related" A4 #f 6 #t) '(16 16))
   (attempt
    (lambda ()
      (with-store "feed-rows.db"
@@ -4481,7 +4483,7 @@
            (list (change-row? c) (feed-row? c) (change->list c)
                  (feed-row? f) (change-row? f)
                  (list (feed-row-seq f) (feed-row-op f) (feed-row-id f) (feed-row-revision f) (feed-row-created f)
-                       (feed-row-type f) (feed-row-target f) (feed-row-snapshot f) (node? (feed-row-node f)))
+                       (feed-row-type f) (feed-row-target f) (feed-row-request f) (feed-row-snapshot f) (node? (feed-row-node f)))
                  (list (bytevector-length (change-row-id c)) (bytevector-length (feed-row-target f))))))))))
 
 (test-equal "changes-newest and change-at: a link's and an unlink's row carry its type and other end, whole, as the table holds them; every other row #f for both; so does a link row with neither, as one written before migration 9"
@@ -4631,7 +4633,7 @@
 ;;; Migration 9 on a file at version 8
 
 (test-equal "migration 9 on a file at version 8: its link row reads #f type and target, its other columns as they were; a link made after writes both; a target of 15 or 17 bytes is refused"
-  (list '(applied (9 10) #f 10)
+  (list '(applied (9 10 11) #f 11)
         '((1 "create" 1 1 10 #f #f) (2 "create" 2 1 11 #f #f) (3 "link" 1 1 12 #f #f) (4 "link" 1 1 13 "mentions" 2))
         '((raised (sqlite constraint)) (raised (sqlite constraint))))
   (attempt
@@ -4669,11 +4671,11 @@
 
 ;;; The feed's statements, their text and their plans
 
-(test-equal "statements: the feed's three have exactly the decided text: the newest row by ORDER BY seq DESC LIMIT 1, no aggregate; the row at a seq by the key, each the whole row, type and target last (slice 9a: the digest covers them); the page, the list's columns of a node joined only where it is not purged, by the owner and the id, then the change's, then its newest snapshot's revision"
-  (list "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1"
-        "SELECT seq, created, node, revision, op, type, target FROM changes WHERE owner = ? AND seq = ?"
+(test-equal "statements: the feed's three have exactly the decided text: the newest row by ORDER BY seq DESC LIMIT 1, no aggregate; the row at a seq by the key, each the whole row, type, target and request last (slice 9a and 10: the digest covers them); the page, the list's columns of a node joined only where it is not purged, by the owner and the id, then the change's, its request too, then its newest snapshot's revision"
+  (list "SELECT seq, created, node, revision, op, type, target, request FROM changes WHERE owner = ? ORDER BY seq DESC LIMIT 1"
+        "SELECT seq, created, node, revision, op, type, target, request FROM changes WHERE owner = ? AND seq = ?"
         (string-append "SELECT n.id, n.owner, n.author, n.kind, n.title, n.content_type, n.props, n.revision, n.created, n.updated, n.state, n.parent,"
-                       " c.seq, c.op, c.node, c.revision, c.created, c.type, c.target,"
+                       " c.seq, c.op, c.node, c.revision, c.created, c.type, c.target, c.request,"
                        " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
                        " FROM changes c LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'"
                        " WHERE c.owner = ? AND c.seq > ? ORDER BY c.seq LIMIT ?"))
@@ -4690,7 +4692,8 @@
 
 ;; reads-changes? : String -> Boolean     the statement names the table changes
 (define (reads-changes? s)
-  (or (contains? s "FROM changes") (contains? s "JOIN changes") (contains? s "INTO changes")))
+  (or (contains? s "FROM changes") (contains? s "JOIN changes") (contains? s "INTO changes")
+      (contains? s "UPDATE changes")))
 
 ;; aggregates-in : String -> Natural     how many aggregate calls S spells
 (define (aggregates-in s)
@@ -4707,8 +4710,8 @@
   (map aggregates-in '("SELECT seq FROM changes" "SELECT max(seq) FROM changes" "SELECT min(seq), max(seq) FROM changes"
                        "SELECT max(seq), max(created) FROM changes" "SELECT count(*), sum(seq) FROM changes")))
 
-(test-equal "statements: those on changes are these seven, and none holds two aggregates: min with max reads the owner's every row (traps.md)"
-  (list '(change-at changes-newest changes-page insert-change learn-changed retag-changes retag-seq) '())
+(test-equal "statements: those on changes are these nine, and none holds two aggregates: min with max reads the owner's every row (traps.md)"
+  (list '(change-at change-of-request changes-newest changes-page insert-change learn-changed retag-changes retag-seq stamp-request) '())
   (attempt
    (lambda ()
      (let ((on (filter (lambda (s) (reads-changes? (cdr s))) node-store-statements)))
@@ -4742,6 +4745,245 @@
                "SEARCH n USING INDEX nodes_owner (owner=? AND id=?) LEFT-JOIN"
                "CORRELATED SCALAR SUBQUERY 1"
                "SEARCH r USING COVERING INDEX sqlite_autoindex_revisions_1 (node=?)"))))
+
+;;; Request IDs (slice 10)
+;;;
+;;; Migration 11's column, the ID a write carried, kept on the change row
+;;; it made. The stamp, stamp-request!, is the one UPDATE on changes: the
+;;; owner's row at a seq, only while it holds none, exactly one row. The
+;;; lookup, change-of-request, answers the owner's row holding an ID as
+;;; the feed's page has it, or #f. Both name the owner; the lookup searches
+;;; changes_request, the stamp the key. A write's wrapper (task 4) reads
+;;; the owner's newest seq by changes-newest before and after its work, and
+;;; stamps the one new row. The ids of feed-set-up! are A's 161 (#xA1) and
+;;; B's 178 (#xB2) by their first byte.
+
+;; rid : Natural -> Bytevector     a request ID: 16 bytes of N
+(define (rid n) (bv 16 n))
+
+;; nullable : Any -> Any     SQL NULL as #f
+(define (nullable v) (if (sql-null? v) #f v))
+
+;; feed->all : (U FeedRow #f) -> (U (List ...) #f)
+;; Every field of a FeedRow, in the record's order, its Node as node->full.
+(define (feed->all f)
+  (and f (list (feed-row-seq f) (feed-row-op f) (feed-row-id f) (feed-row-revision f) (feed-row-created f)
+               (feed-row-type f) (feed-row-target f) (feed-row-request f) (feed-row-snapshot f)
+               (node->full (feed-row-node f)))))
+
+;; requests-of : Tx -> (Listof (List Natural Natural (U Natural #f)))
+;; Every change row of every account, by owner and seq: the owner's first
+;; byte, the seq, the request's first byte or #f; read by SQL.
+(define (requests-of tx)
+  (map (lambda (row) (list (first-byte (car row)) (cadr row) (first-byte (nullable (caddr row)))))
+       (raw tx "SELECT owner, seq, request FROM changes ORDER BY owner, seq")))
+
+;; stamp-refusal : (-> Any) -> (U (List 'assertion Any (Listof Any)) 'constraint (List 'other String) 'no-raise)
+;; What THUNK raised: an assertion violation as its who and irritants, a
+;; SQLite constraint as 'constraint, anything else as its text.
+(define (stamp-refusal thunk)
+  (guard (e ((sqlite-constraint? e) 'constraint)
+            ((assertion-violation? e)
+             (list 'assertion (and (who-condition? e) (condition-who e))
+                   (if (irritants-condition? e) (condition-irritants e) '())))
+            (#t (list 'other (describe e))))
+    (thunk)
+    'no-raise))
+
+(test-equal "stamp-request!: each stamp, in its own job, puts the ID on exactly the owner's row at the seq named: A's 5 and 11, B's 3 and 4; every other row keeps NULL and no row is made; two accounts hold one ID; change-of-request finds each row, as the feed's page has it, its request too; an ID the owner holds on no row is #f, one only another account holds too, and any ID of an account with no change"
+  (list '((161 5 7) (161 11 8) (178 3 7) (178 4 10))
+        22
+        '((5 7) (11 8) (3 7) (4 10))
+        #t
+        '(#f #f #f))
+  (attempt
+   (lambda ()
+     (with-store "request-stamp.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (for-each (lambda (s) (w (lambda (tx) (stamp-request! tx (car s) (cadr s) (caddr s)))))
+                   (list (list acct-a 5 (rid 7)) (list acct-a 11 (rid 8)) (list acct-b 3 (rid 7)) (list acct-b 4 (rid 10))))
+         (let* ((rows (ok-of (r requests-of)))
+                (found (ok-of (r (lambda (tx)
+                                   (map (lambda (q) (change-of-request tx (car q) (cdr q)))
+                                        (list (cons acct-a (rid 7)) (cons acct-a (rid 8))
+                                              (cons acct-b (rid 7)) (cons acct-b (rid 10))))))))
+                (pa (feed-page r acct-a 0 100))
+                (pb (feed-page r acct-b 0 100)))
+           (list (filter caddr rows)
+                 (length rows)
+                 (map (lambda (f) (list (feed-row-seq f) (first-byte (feed-row-request f)))) found)
+                 (equal? (map feed->all found)
+                         (map feed->all (list (list-ref pa 4) (list-ref pa 10) (list-ref pb 2) (list-ref pb 3))))
+                 (ok-of (r (lambda (tx) (list (change-of-request tx acct-a (rid 9))
+                                              (change-of-request tx acct-a (rid 10))
+                                              (change-of-request tx acct-c (rid 7)))))))))))))
+
+(test-equal "change-of-request: a link row as the feed's page has it, its type and other end, its node as it is now and its newest snapshot's revision; a purged node's row, its purge, with no Node and no snapshot; the ID whole, 16 bytes"
+  (list (list 11 "link" A1 4 111 "mentions" A2 (rid 8) 6 a1-now)
+        (list 18 "purge" A4 3 118 #f #f (rid 11) #f #f))
+  (attempt
+   (lambda ()
+     (with-store "request-lookup.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (w (lambda (tx) (stamp-request! tx acct-a 11 (rid 8)) (stamp-request! tx acct-a 18 (rid 11))))
+         (ok-of (r (lambda (tx) (list (feed->all (change-of-request tx acct-a (rid 8)))
+                                      (feed->all (change-of-request tx acct-a (rid 11))))))))))))
+
+(test-equal "stamp-request!: a row already stamped, a seq of B's that B lacks (A's 10), and a seq no row has (A's 0 and 19) are each an assertion violation of stamp-request! naming the seq alone; a second row of A's with A's ID is refused by the index, and an ID of 15 bytes, or of text, by the column; each job is undone, A's 10 too, and every row is as it was"
+  (list (list (list 'assertion 'stamp-request! '(5))
+              (list 'assertion 'stamp-request! '(10))
+              (list 'assertion 'stamp-request! '(0))
+              (list 'assertion 'stamp-request! '(19)))
+        '(constraint constraint constraint)
+        #t
+        '((161 5 7)))
+  (attempt
+   (lambda ()
+     (with-store "request-refused.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (w (lambda (tx) (stamp-request! tx acct-a 5 (rid 7))))
+         (let* ((before (ok-of (r requests-of)))
+                (refused (lambda (owner seq id)
+                           (cadr (car (rolled-back w (lambda (tx) (stamp-refusal (lambda () (stamp-request! tx owner seq id)))) (lambda (tx) #f))))))
+                (seen (list (refused acct-a 5 (rid 8)) (refused acct-b 10 (rid 8))
+                            (refused acct-a 0 (rid 8)) (refused acct-a 19 (rid 8))))
+                (unique (list (refused acct-a 6 (rid 7)) (refused acct-a 6 (bv 15 8)) (refused acct-a 6 "0123456789abcdef"))))
+           (list seen unique
+                 (equal? before (ok-of (r requests-of)))
+                 (filter caddr (ok-of (r requests-of))))))))))
+
+(test-equal "stamp-request!: a stamp in a job that then raises is found by the lookup inside that job, and by none after: the job is undone"
+  (list (list 'value 6 9) #f '())
+  (attempt
+   (lambda ()
+     (with-store "request-undone.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((seen (rolled-back w (lambda (tx) (stamp-request! tx acct-a 6 (rid 9)))
+                                  (lambda (tx) (let ((f (change-of-request tx acct-a (rid 9))))
+                                                 (and f (list (feed-row-seq f) (first-byte (feed-row-request f)))))))))
+           (list (cons (car (car seen)) (cadr seen))
+                 (ok-of (r (lambda (tx) (change-of-request tx acct-a (rid 9)))))
+                 (filter caddr (ok-of (r requests-of))))))))))
+
+(test-equal "the wrapper's store half: in one write job, the owner's newest seq by changes-newest, a write, the newest again (one more), the stamp of that seq: the lookup finds the write's row, in the job and after; the page shows its request, every other row none"
+  (list '(18 19 (19 "update" 2 5 119 7))
+        '(19 "update" 2 5 119 7)
+        '((19 7)))
+  (attempt
+   (lambda ()
+     (with-store "request-wrap.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (let ((show (lambda (f) (and f (append (feed->list f) (list (first-byte (feed-row-request f))))))))
+           (list (ok-of (w (lambda (tx)
+                             (let* ((before (change-row-seq (changes-newest tx acct-a)))
+                                    (n (write-node! tx A2 acct-a 4 "A2 t2" "A2 b2" "a/a" "{}" 'keep "update" 119))
+                                    (after (change-row-seq (changes-newest tx acct-a))))
+                               (stamp-request! tx acct-a after (rid 7))
+                               (list before after (show (change-of-request tx acct-a (rid 7))))))))
+                 (ok-of (r (lambda (tx) (show (change-of-request tx acct-a (rid 7))))))
+                 (map (lambda (f) (list (feed-row-seq f) (first-byte (feed-row-request f))))
+                      (filter feed-row-request (feed-page r acct-a 0 100))))))))))
+
+(test-equal "changes-newest and change-at: a stamped row's request is read whole, 16 bytes, an unstamped one's #f"
+  (list (list 5 (rid 7)) (list 18 #f) (list 4 #f))
+  (attempt
+   (lambda ()
+     (with-store "request-change-row.db"
+       (lambda (w r p)
+         (w feed-set-up!)
+         (w (lambda (tx) (stamp-request! tx acct-a 5 (rid 7))))
+         (ok-of (r (lambda (tx)
+                     (map (lambda (c) (list (change-row-seq c) (change-row-request c)))
+                          (list (change-at tx acct-a 5) (changes-newest tx acct-a) (changes-newest tx acct-b)))))))))))
+
+;;; Migration 11 on a file at version 10
+
+(test-equal "migration 11 on a file at version 10: its change rows read request #f by changes-page, changes-newest and change-at, their other columns as they were; the lookup finds none; an old row stamped after it is found"
+  (list '(applied (11) #f 11)
+        '((1 "create" 1 1 10 #f) (2 "create" 2 1 11 #f) (3 "link" 1 1 12 #f))
+        (list (list 3 12 A1 1 "link" "related" A2 #f) (list 2 11 A2 1 "create" #f #f #f))
+        #f
+        '(2 "create" 2 1 11 9))
+  (attempt
+   (lambda ()
+     (let ((p (path "request-v10.db")))
+       (clean! p)
+       (migrate! p (filter (lambda (m) (<= (car m) 10)) migrations))
+       (let ((db (open-techo-db p 'read-write)))
+         (dynamic-wind
+           (lambda () #f)
+           (lambda ()
+             (execute! db "INSERT INTO accounts(id, username, email, password_hash, created) VALUES (?, 'alice', 'alice@example.com', 'h', 1)" acct-a)
+             (for-each (lambda (id t)
+                         (execute! db "INSERT INTO nodes(id, owner, author, kind, title, content_type, props, revision, created, updated) VALUES (?, ?, ?, 'note', 'T', 'a/a', '{}', 1, ?, ?)" id acct-a acct-a t t)
+                         (execute! db "INSERT INTO revisions(node, revision, author, title, content_type, props, created, body) VALUES (?, 1, ?, 'T', 'a/a', '{}', ?, 'b')" id acct-a t))
+                       (list A1 A2) '(10 11))
+             (execute! db "INSERT INTO links(owner, source, type, target, created) VALUES (?, ?, 'related', ?, 12)" acct-a A1 A2)
+             (for-each (lambda (seq id op t)
+                         (execute! db "INSERT INTO changes(owner, seq, node, revision, op, created) VALUES (?, ?, ?, 1, ?, ?)" acct-a seq id op t))
+                       '(1 2) (list A1 A2) '("create" "create") '(10 11))
+             (execute! db "INSERT INTO changes(owner, seq, node, revision, op, created, type, target) VALUES (?, 3, ?, 1, 'link', 12, 'related', ?)" acct-a A1 A2))
+           (lambda () (close-database! db))))
+       (let ((applied (migrate! p migrations)))
+         (with-store-on p
+           (lambda (w r)
+             (w rebuild-index!)
+             (let* ((page (map (lambda (f) (append (feed->list f) (list (feed-row-request f)))) (feed-page r acct-a 0 10)))
+                    (reads (ok-of (r (lambda (tx) (list (change->list (changes-newest tx acct-a))
+                                                        (change->list (change-at tx acct-a 2)))))))
+                    (none (ok-of (r (lambda (tx) (change-of-request tx acct-a (rid 9)))))))
+               (w (lambda (tx) (stamp-request! tx acct-a 2 (rid 9))))
+               (list applied page reads none
+                     (ok-of (r (lambda (tx)
+                                 (let ((f (change-of-request tx acct-a (rid 9))))
+                                   (and f (append (feed->list f) (list (first-byte (feed-row-request f))))))))))))))))))
+
+;;; The statements of slice 10, their text and their plans
+
+(test-equal "statements: the lookup is the page's own statement by the owner and the ID: the list's columns of a node joined only where it is not purged, then the change's, its request too, then its newest snapshot's revision; the stamp has exactly the decided text"
+  (list (string-append "SELECT n.id, n.owner, n.author, n.kind, n.title, n.content_type, n.props, n.revision, n.created, n.updated, n.state, n.parent,"
+                       " c.seq, c.op, c.node, c.revision, c.created, c.type, c.target, c.request,"
+                       " (SELECT max(r.revision) FROM revisions r WHERE r.node = n.id)"
+                       " FROM changes c LEFT JOIN nodes n ON n.owner = c.owner AND n.id = c.node AND n.state <> 'purged'"
+                       " WHERE c.owner = ? AND c.request = ?")
+        "UPDATE changes SET request = ? WHERE owner = ? AND seq = ? AND request IS NULL")
+  (map statement-of '(change-of-request stamp-request)))
+
+(test-equal "statements: the stamp is the only UPDATE on changes; no statement writes changes but the stamp and the two INSERTs"
+  (list '(stamp-request) '(insert-change retag-changes stamp-request))
+  (attempt
+   (lambda ()
+     (let ((names (lambda (keep?) (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
+                                             (map car (filter (lambda (s) (keep? (cdr s))) node-store-statements))))))
+       (list (names (lambda (s) (contains? (string-downcase s) "update changes")))
+             (names (lambda (s) (exists (lambda (w) (contains? (string-downcase s) w))
+                                        '("update changes" "into changes" "delete from changes" "replace into changes")))))))))
+
+;; The lookup searches changes_request, the index made for it, and the rest
+;; as the page does; the stamp and insert-change the key, never the new
+;; index: changes has two indexes now, and SQLite can pass over the one made
+;; for a statement (traps.md). Each line whole: the same on 3.53.1 and
+;; 3.45.1 for the page's lines (slice 8).
+(for-each
+ (lambda (c)
+   (test-equal (string-append "plan: " (symbol->string (car c)) " is exactly its lines, on a fresh file and on a small one, neither analyzed: no scan, no temp b-tree")
+     (list (caddr c) (caddr c))
+     (attempt
+      (lambda ()
+        (list (apply plan-of feed-plan-fresh (statement-of (car c)) (cadr c))
+              (apply plan-of feed-plan-small (statement-of (car c)) (cadr c)))))))
+ (list (list 'change-of-request (list acct-a (rid 7))
+             '("SEARCH c USING INDEX changes_request (owner=? AND request=?)"
+               "SEARCH n USING INDEX nodes_owner (owner=? AND id=?) LEFT-JOIN"
+               "CORRELATED SCALAR SUBQUERY 1"
+               "SEARCH r USING COVERING INDEX sqlite_autoindex_revisions_1 (node=?)"))
+       (list 'stamp-request (list (rid 7) acct-a 3) '("SEARCH changes USING PRIMARY KEY (owner=? AND seq=?)"))
+       (list 'insert-change (list acct-a A1 1 "create" 1 sql-null sql-null acct-a) '("SEARCH changes USING PRIMARY KEY (owner=?)"))))
 
 (test-equal "every store this suite opened kept its search index whole to the end"
   '()
