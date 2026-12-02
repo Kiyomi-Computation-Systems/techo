@@ -146,13 +146,13 @@ takes no `If-Match` and keeps no copy.
 
 | Field | What it is |
 |---|---|
-| `id` | A UUID of **version 7**, which you make. Anything else is a `400`. |
+| `id` | A UUID of **version 7**, which you make. Anything else is a `400`. Upper case and lower case are the same node; Techo answers in lower case. |
 | `kind` | `project`, `journal`, `note`, `task` or `contact`. Set when the node is made; it never changes. |
 | `state` | `active`, `archived` or `trashed`. See [putting a node away](#putting-a-node-away). You never send it. |
 | `parent` | The id of the Project or Journal it is in, or `null` at the top level. See [folders](#folders). You may give it when you make the node, and never in a replace. |
-| `title` | Up to 1,000 characters. May be empty. |
-| `body` | Text, up to 1 MiB (1,048,576 bytes of UTF-8). Techo never reads it. |
-| `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it and does nothing with it. |
+| `title` | Up to 1,000 characters. May be empty. Kept as sent: line breaks and spaces at either end stay, and nothing is normalised. |
+| `body` | Text, up to 1 MiB (1,048,576 bytes of UTF-8). May be empty. Kept as sent, character for character: `\r\n`, a lone `\r`, and a final newline or none all stay. Techo never reads it. |
+| `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it and does nothing with it: a parameter (`text/org; charset=utf-8`) is kept as part of the string. |
 | `props` | What is particular to the kind: a Task's status, a Contact's details. See [props](#props-by-kind). 4,096 bytes at most. |
 | `tags` | Short labels, at most 50: a list, sorted, `[]` for none. Techo stores each in one form. See [tags](#tags). |
 | `revision` | 1 when made, one more after every write, every change of state, every move, every Task command, and every rename or removal of a tag it carries. |
@@ -197,7 +197,7 @@ else's write did: read the node.
 ### `PUT /v1/nodes/{id}`: replace a node's content
 
 The same route with `If-Match`. Send the whole content: `title`, `body` and
-`content_type`. It answers `200`, the node, and the new `ETag`.
+`content_type`. Leaving one out is a `400`. It answers `200`, the node, and the new `ETag`.
 
 ```sh
 curl -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
@@ -568,8 +568,9 @@ three forms.
 | a moment | `"2026-12-01T20:00:00Z"` | one instant, in UTC |
 
 - Exactly these: 10, 16 or 20 characters, capital `T` and `Z`, no offset, no
-  fraction, no other time zone. It must be a real date. Anything else is a
-  `400`.
+  fraction, no other time zone. It must be a real date, with hours 00 to 23
+  and minutes and seconds 00 to 59: no `24:00`, no leap second. Anything
+  else is a `400`.
 - **Techo stores it as you sent it and never converts or compares it.** What
   is overdue, and what order things come in, is yours to work out.
 - Use a date for "due on the 1st", a local time for "09:00 wherever I am" (it

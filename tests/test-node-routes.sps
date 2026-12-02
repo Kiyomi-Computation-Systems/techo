@@ -7825,6 +7825,91 @@
                  (length (filter (lambda (l) (contains? l (string-append "account=" (id->string acct-a))))
                                  lines)))))))))
 
+;;; The guide's "stored as sent" sentences (after slice 10): what a client
+;;; that compares bytes leans on.
+
+;; codes : Any -> Any     a string's code points, so a failure shows them
+(define (codes s) (if (string? s) (map char->integer (string->list s)) s))
+
+;; read-back : Rig Natural -> (List Any Any Any)     node N's title and body, as code points, and its content type
+(define (read-back g n)
+  (let ((j (answer-json (get! g 1 (node-path n)))))
+    (list (codes (member-of j "title")) (codes (member-of j "body")) (member-of j "content_type"))))
+
+(define cr (string #\return))
+(define odd-title (string-append "  a\nb" cr "\n e" (string (integer->char #x301)) " \t"))
+(define odd-body (string-append "x" cr "\ny" cr "z\n\n"))
+
+(test-equal "as sent: a title with edge blanks, line breaks and a combining mark, a body with CR LF, a lone CR and two final newlines, and a body with no final newline, are read back code point for code point, after a create and after a replace"
+  (list 201 (list (codes odd-title) (codes odd-body) "text/org")
+        200 (list (codes " t ") (codes "x") "text/org")
+        200 (list (codes odd-title) (codes odd-body) "text/org"))
+  (attempt
+   (lambda ()
+     (with-rig "as-sent.db"
+       (lambda (g)
+         (let* ((a (answer-status (create! g 1 1 "note" odd-title odd-body "text/org")))
+                (r1 (read-back g 1))
+                (b (answer-status (replace! g 1 1 1 #f " t " "x" "text/org")))
+                (r2 (read-back g 1))
+                (c (answer-status (replace! g 1 1 2 #f odd-title odd-body "text/org")))
+                (r3 (read-back g 1)))
+           (list a r1 b r2 c r3)))))))
+
+(test-equal "as sent: a content type with a parameter is taken and read back as it was sent"
+  '(201 "text/org; charset=utf-8")
+  (attempt
+   (lambda ()
+     (with-rig "type-param.db"
+       (lambda (g)
+         (let ((a (answer-status (create! g 1 1 "note" "t" "b" "text/org; charset=utf-8"))))
+           (list a (caddr (read-back g 1)))))))))
+
+(test-equal "as sent: an empty body is taken by a create and by a replace, and read back empty"
+  '(201 () 200 ())
+  (attempt
+   (lambda ()
+     (with-rig "no-body.db"
+       (lambda (g)
+         (let* ((a (answer-status (create! g 1 1 "task" "t" "" "text/org")))
+                (r1 (cadr (read-back g 1)))
+                (b (answer-status (replace! g 1 1 1 #f "u" "" "text/org")))
+                (r2 (cadr (read-back g 1))))
+           (list a r1 b r2)))))))
+
+(for-each
+ (lambda (bad)
+   (test-equal (string-append "replace: " (car bad) " is 400 invalid_request, and the node stays at revision 1")
+     '(400 "invalid_request" 1)
+     (attempt
+      (lambda ()
+        (with-rig "replace-whole.db"
+          (lambda (g)
+            (create! g 1 1 "note" "t" "b" "text/org")
+            (let ((a (put! g 1 (list (key-h 1) json-type (match-h 1)) (cdr bad))))
+              (append (status+code a)
+                      (list (member-of (answer-json (get! g 1 (node-path 1))) "revision"))))))))))
+ (list (cons "no title" "{\"body\":\"b\",\"content_type\":\"text/org\"}")
+       (cons "no body" "{\"title\":\"t\",\"content_type\":\"text/org\"}")
+       (cons "no content_type" "{\"title\":\"t\",\"body\":\"b\"}")
+       (cons "a null body" "{\"title\":\"t\",\"body\":null,\"content_type\":\"text/org\"}")))
+
+(test-equal "when: hour 24, minute 60 and second 60 in a Task's deadline are each 400 invalid_request; 23:59 and 23:59:59Z are 201"
+  '((400 "invalid_request") (400 "invalid_request") (400 "invalid_request") (400 "invalid_request") 201 201)
+  (attempt
+   (lambda ()
+     (with-rig "when-edges.db"
+       (lambda (g)
+         (let ((task (lambda (n w)
+                       (put! g n (list (key-h 1) json-type none-match)
+                             (with-props "task" (string-append "{\"status\":\"TODO\",\"deadline\":\"" w "\"}"))))))
+           (list (status+code (task 1 "2026-12-01T24:00"))
+                 (status+code (task 1 "2026-12-01T24:00:00Z"))
+                 (status+code (task 1 "2026-12-01T23:60"))
+                 (status+code (task 1 "2026-12-01T23:59:60Z"))
+                 (answer-status (task 1 "2026-12-01T23:59"))
+                 (answer-status (task 2 "2026-12-01T23:59:59Z")))))))))
+
 (test-end "node-routes")
 
 (exit (suite-exit-status runner))
