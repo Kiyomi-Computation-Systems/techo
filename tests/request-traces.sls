@@ -209,7 +209,9 @@
       ("depth-link" "link" ((flags . (give-up))) 5 1000)
       ("depth-move" "move" ((flags . (give-up))) 5 1000)
       ("depth-create-purged" "create-purged" ((flags . (give-up))) 6 1000)
-      ("depth-two-nodes" "two-nodes" ((flags . (give-up))) 6 1000)))
+      ("depth-two-nodes" "two-nodes" ((flags . (give-up))) 6 1000)
+      ("depth-trash-purge" "trash-purge" ((flags . (give-up))) 6 1000)
+      ("depth-create-replace" "create-replace" ((flags . (pipeline))) 6 1000)))
 
   ;; export-names : (Listof String)
   ;; Every file's name, the depth runs' first, then the named traces',
@@ -242,12 +244,14 @@
             (cons "link" (if l (list (cons "type" (car l)) (cons "target" (str (cadr l)))) 'null))
             (cons "carries" (vec (request-carries r) symbol->string))
             (cons "took" (if (pair? a) (head-value a) 'null))
-            (cons "alternatives" (vec (request-alts r) str)))))
+            (cons "alternatives" (vec (request-alts r) str))
+            (cons "guessed" (request-guessed? r)))))
 
   (define (applied-status r)
     (case (request-operation r)
       ((put) (if (eq? (request-pre r) 'create) 201 200))
-      ((move) 200)
+      ((move trash) 200)
+      ((purge) 204)
       ((link) 201)
       ((unlink) 204)
       (else (assertion-violation 'applied-status "no such operation" r))))
@@ -396,6 +400,10 @@
           (cons "state" (str (caddr n))) (cons "parent" (str (cadddr n)))
           (cons "content" (vec (list-ref n 4) symbol->string))))
 
+  ;; link-value : Link -> Object     (source type target)
+  (define (link-value l)
+    (list (cons "source" (str (car l))) (cons "type" (cadr l)) (cons "target" (str (caddr l)))))
+
   ;; change-value : Row -> Object     (seq node op rev type target id maker blind)
   ;; A change row as the server holds it at the end: REQUEST the ID stamped
   ;; on it, or null. A conformance check sees a wrong stamp here.
@@ -436,6 +444,7 @@
                               (cons "contract" (symbol->string (client-contract c)))
                               (cons "requests" (vec (client-entries c) (lambda (e) (belief-value flags c e))))
                               (cons "nodes" (vec (server-nodes (world-server end)) node-value))
+                              (cons "links" (vec (server-links (world-server end)) link-value))
                               (cons "changes" (vec (reverse (server-changes (world-server end))) change-value)))))))
 
   ;; run-value : Config (Listof Object) -> Object
@@ -451,10 +460,7 @@
             (cons "bounds" (map (lambda (k) (cons (symbol->string k) (config-ref cfg k)))
                                 '(ids copies peer losses restarts restores give-ups upgrades)))
             (cons "start" (list (cons "nodes" (vec (server-nodes (world-server w)) node-value))
-                                (cons "links" (vec (server-links (world-server w))
-                                                   (lambda (l) (list (cons "source" (str (car l)))
-                                                                     (cons "type" (cadr l))
-                                                                     (cons "target" (str (caddr l)))))))
+                                (cons "links" (vec (server-links (world-server w)) link-value))
                                 (cons "requests" (vec (client-entries (world-client w))
                                                       (lambda (e) (request-value (entry-request e)))))))
             (cons "traces" (list->vector traces)))))
