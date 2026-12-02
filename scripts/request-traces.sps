@@ -8,7 +8,9 @@
 ;;; back from this text, are the traces it holds.
 ;;;
 ;;; The files: depth-SCENARIO, each scenario's first traces to a fixed
-;;; depth, with the user free to give requests up; rule-9, l2, v1 to v7
+;;; depth, with the user free to give requests up (depth-create-replace:
+;;; with a client that sends a replace before its create is answered,
+;;; and no give-up); rule-9, l2, v1 to v7
 ;;; (no v5: its outcome is held by the suite, not as a trace), own,
 ;;; limits, upgrade (a server before this slice, then the new build on the
 ;;; same data: the client before the covered rule, and with it) and
@@ -28,24 +30,28 @@
 ;;;             slice. mode: the build at the start, new, or old (it answers
 ;;;             as v2 until the upgrade step). client: the client's
 ;;;             variants (no-covered-rule: the client before the covered
-;;;             rule; reuse-id: a wrong client), and give-up where the user
-;;;             may give a request up. contract: the client's flag at the
+;;;             rule; reuse-id: a wrong client; pipeline: a client that
+;;;             sends a replace before its node's create is answered), and
+;;;             give-up where the user may give a request up. contract: the client's flag at the
 ;;;             start, set, clear or fresh (clear, and nothing sent yet)
 ;;;   node      {"node", "kind", "revision", "state", "parent", "content":
 ;;;              [mark]}: revision null for a node never made; content the
 ;;;              marks of the writes in its lineage
 ;;;   link      {"source", "type", "target"}
-;;;   request   {"id", "op": put|move|link|unlink, "node", "create",
-;;;              "if_match", "parent", "link": {"type", "target"} | null,
-;;;              "carries": [mark], "took": head | null, "alternatives":
-;;;              [parent]}: parent is a create's or a move's new one; took
-;;;              what the client took the node to be at its If-Match
+;;;   request   {"id", "op": put|move|link|unlink|trash|purge, "node",
+;;;              "create", "if_match", "parent", "link": {"type", "target"}
+;;;              | null, "carries": [mark], "took": head | null,
+;;;              "alternatives": [parent], "guessed"}: parent is a create's
+;;;              or a move's new one; took what the client took the node to
+;;;              be at its If-Match; guessed true when the If-Match is one
+;;;              the client guessed, no answer gave it (its 404 and 412
+;;;              are then never final)
 ;;;   head      {"revision", "content": [mark], "state", "parent"} | null
 ;;;             (null: a 404)
 ;;;   trace     {"name", "kind": shortest|given|depth, "expect":
 ;;;              [property], "steps": [step], "end": {"broken":
 ;;;              [property], "contract", "requests": [belief], "nodes":
-;;;              [node], "changes": [change]}}
+;;;              [node], "links": [link], "changes": [change]}}
 ;;;             expect: what the trace is held to break; broken: what its
 ;;;             last world breaks (the invariant's, and final when no step
 ;;;             is left and the final check fails); contract: the client's
@@ -60,7 +66,7 @@
 ;;;   answer    {"kind": applied|replay|kept|refused, "status", "code",
 ;;;              "replayed", "echo", "revision", "node_revision"}: status
 ;;;              as the route answers (201 a create or a link made, 200, 204
-;;;              an unlink, 404, 409, 412); revision the write's, or the
+;;;              an unlink or a purge, 404, 409, 412); revision the write's, or the
 ;;;              replayed item's; node_revision on a replay only: the node's
 ;;;              revision when the server answered (the item's node), null
 ;;;              once purged

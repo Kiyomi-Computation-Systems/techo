@@ -1132,3 +1132,27 @@ A builder (Opus), test files only.
 - **`TEST_TIMEOUT` is 600 s** (was 300): the two long suites passed 300 s
   under load. Splitting them is left for later.
 - Commit and open the pull request.
+
+## After the merge (2026-12-01): the guide's seven sentences, the export
+
+Branch `guide-and-trace-export`, at the owner's word. The client session's
+slice 0d found seven places where the guide was silent or loose. Each
+sentence is true of the build and held by a test already there; none
+changes behaviour.
+
+| | Where | Added |
+|---|---|---|
+| 1 | Folders | `move-children` takes a trashed folder (T7). |
+| 2 | Folders, move | `would_loop` only when the new parent is there and not in the trash. Not the five-step order: four of its causes answer one code. |
+| 3 | Links | A `404` before any `409`; a link already there is `200` even if an end is trashed. |
+| 4 | Tasks | A node in the trash takes no command, whatever its kind or status; an archived Task does. |
+| 5 | Replay | A link's `revision` is the source's when the link was made or removed. |
+| 6 | Rule 3 | The final `404` includes a node's `DELETE`. |
+| 7 | `move-children` | A missing, trashed or childless new parent is `invalid_parent`, not a `404`. |
+
+The export (`scripts/request-traces.sps`, format unchanged in name):
+two more depth files, `depth-trash-purge` and `depth-create-replace` (a
+client that sends early, flag `pipeline`); `end.links`; a request's
+`guessed`; ops `trash` and `purge`. 21 files. Four tests, each watched
+failing on the old export. Not exported: the wrong server `v6-purge` and
+the wrong client `seen-at-belief`, as named traces.

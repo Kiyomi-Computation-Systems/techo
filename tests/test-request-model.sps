@@ -863,9 +863,56 @@
                       (list (cdr (assoc "status" a)) (cdr (assoc "code" a)) (cdr (assoc "echo" a)))))
                   (vector->list (cdr (assoc "traces" (vector-ref (cdr (assoc "runs" (export-file "reused"))) 0))))))))
 
-(test-equal "export: the files: the seven depth runs', then the named traces' twelve"
+;; depth-traces : String -> (Listof Object)     the traces of a depth run's file
+(define (depth-traces file)
+  (vector->list (cdr (assoc "traces" (vector-ref (cdr (assoc "runs" (export-file file))) 0)))))
+
+;; steps-where : (Listof Object) (Object -> Boolean) -> Natural
+;; How many steps of TRACES PICK is true of.
+(define (steps-where traces pick)
+  (apply + (map (lambda (t) (length (filter pick (vector->list (cdr (assoc "steps" t)))))) traces)))
+
+(define (member-of o k) (let ((p (assoc k o))) (and p (cdr p))))
+
+(test-equal "export: the end's links: in the link run, some trace ends with a link and some with none; a link is source, type, target"
+  '(#t #t ("source" "type" "target"))
+  (attempt (lambda ()
+             (let* ((ends (map (lambda (t) (vector->list (cdr (assoc "links" (cdr (assoc "end" t))))))
+                               (depth-traces "depth-link")))
+                    (made (filter pair? ends)))
+               (list (pair? made) (pair? (filter null? ends)) (and (pair? made) (map car (caar made))))))))
+
+(test-equal "export: the trash-then-purge run: a client's purge that applies is a 204 with no revision, and some copy is replayed"
+  '(#t #t)
+  (attempt (lambda ()
+             (let ((ts (depth-traces "depth-trash-purge")))
+               (list (> (steps-where ts (lambda (s)
+                                          (let ((a (member-of s "answer")))
+                                            (and (equal? (member-of s "step") "arrive") a
+                                                 (equal? (member-of a "status") 204)
+                                                 (eq? (member-of a "revision") 'null)))))
+                        0)
+                     (> (steps-where ts (lambda (s)
+                                          (let ((a (member-of s "answer")))
+                                            (and (equal? (member-of s "step") "arrive") a
+                                                 (equal? (member-of a "kind") "replay")))))
+                        0))))))
+
+(test-equal "export: the early-write run: some request is frozen with its If-Match guessed, at 1; another run's start requests are not guessed"
+  '(#t (("guessed" . #f)))
+  (attempt (lambda ()
+             (let ((ts (depth-traces "depth-create-replace")))
+               (list (> (steps-where ts (lambda (s)
+                                          (let ((r (member-of s "request")))
+                                            (and (pair? r) (eq? (member-of r "guessed") #t)
+                                                 (equal? (member-of r "if_match") 1)))))
+                        0)
+                     (map (lambda (r) (assoc "guessed" r))
+                          (vector->list (cdr (assoc "requests" (cdr (assoc "start" (vector-ref (cdr (assoc "runs" (export-file "depth-replace-twice"))) 0))))))))))))
+
+(test-equal "export: the files: the nine depth runs', then the named traces' twelve"
   '("depth-replace" "depth-replace-twice" "depth-create" "depth-link" "depth-move" "depth-create-purged"
-    "depth-two-nodes" "rule-9" "l2" "v1" "v2" "v3" "v4" "v6" "v7" "own" "limits" "upgrade" "reused")
+    "depth-two-nodes" "depth-trash-purge" "depth-create-replace" "rule-9" "l2" "v1" "v2" "v3" "v4" "v6" "v7" "own" "limits" "upgrade" "reused")
   export-names)
 
 (display (s+ "request model: " (number->string (hashtable-ref worlds 'total 0))

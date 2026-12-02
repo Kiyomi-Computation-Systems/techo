@@ -365,7 +365,9 @@ which reason applied: count the parents above it if you need to know.
 
 **A node cannot go inside itself,** or inside anything under it. That is a `409`
 `would_loop`. (More than 64 levels under it, the answer is `invalid_parent`
-instead: too deep is found first.)
+instead: too deep is found first.) `would_loop` is answered only when the new
+parent is there and not in the trash: a trashed folder under the node is an
+`invalid_parent`.
 
 #### Trashing a folder does not trash what is in it
 
@@ -391,7 +393,8 @@ What Techo checks, and what it does not:
 
 - Nothing can be made **directly** in a trashed folder or moved directly into
   it, and a trashed node cannot be moved. Untrash it first. Things can be moved
-  **out**.
+  **out**: `move-children` takes a trashed folder, and moves out its children
+  that are not in the trash and that the new parent can hold.
 - Only the folder you name is looked at. A folder that is active but sits
   inside a trashed one still takes new nodes.
 
@@ -420,7 +423,10 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
 - **Each child it moves gets a new revision,** without being asked for its old
   one. No content is lost, but a write you had ready for one of them will get a
   `412`: read it again.
-- The new parent cannot be the folder itself or anything inside it.
+- The new parent cannot be the folder itself or anything inside it
+  (`would_loop`), nor a node that is missing, in the trash, or that holds no
+  children (`invalid_parent`, not a `404`: the `404` is for the folder you
+  name).
 
 There is no way yet to delete a folder and everything in it in one request.
 
@@ -457,6 +463,9 @@ curl -X PUT -H "Authorization: Bearer $KEY" \
 - A link has a direction. From B to A is another link, and so is the same pair
   with another type.
 - A node cannot link to itself: `400`.
+- **A `404` comes before any `409`:** when either end is no node of yours. And
+  a link that is already there answers `200` even if an end is now in the
+  trash.
 - **Neither node's revision changes,** and neither `ETag`. A link is no part of
   a node's history: restoring an old revision brings back no old links.
 
@@ -607,7 +616,8 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'If-Match: "3"' \
   and removed by a reopen.
 - A command that changes nothing (`done` on a `DONE` Task) is a `409`
   `wrong_status`. On a node that is no Task it is a `409` `not_a_task`. A
-  trashed Task takes none: `409` `wrong_state`.
+  node in the trash takes none: `409` `wrong_state`, whatever its kind or
+  status. An archived Task takes them.
 - **Each one is a revision,** with a copy of the Task as it then was.
 - **A replace cannot change `status` or `closed`.** Send them back as you read
   them, or leave them out: both are kept. Another status, or another
@@ -1114,7 +1124,9 @@ A replay is `200` with `Techo-Replayed: true`, no `ETag`, and
  "node":{"id":"0193a5c0-9000-7000-8000-000000000001","revision":9,"snapshot":8,"…":"…"}}
 ```
 
-- `revision` is the revision **your request made**.
+- `revision` is the revision **your request made**. For a link it is the
+  source's revision when the link was made or removed: a link changes no
+  revision.
 - `node` is the node **as it is now**, without its body, or `null` once it
   is deleted. If `node.revision` equals `revision`, nobody wrote after you.
   If it is above, read the node; your own write is at
@@ -1160,8 +1172,9 @@ from before request IDs.
    - a `412`, when your `If-Match` was a revision the server gave you. That
      request did not land and never will; merge from the revision you
      expected.
-   - a `404` on a node's own routes, for a node you have seen, when your
-     `If-Match` was a revision the server gave you.
+   - a `404` on a node's own routes, its `DELETE` included, for a node you
+     have seen, when your `If-Match` was a revision the server gave you. The
+     node is gone, and not by this request.
    - a `409` `request_id_reused`: that ID is spent. Your client has a bug.
    - never a link's `404`: it also means "no such link".
 
