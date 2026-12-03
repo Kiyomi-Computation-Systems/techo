@@ -54,6 +54,10 @@
 (test-equal "make-cursor: a 64-bit digest and mark fill their 16"
   "0000000000000001000000000000000affffffffffffffffffffffffffffffff"
   (attempt (lambda () (make-cursor 1 10 (- two64 1) (- two64 1)))))
+(test-equal "make-cursor: the longest cursor is within the guide's bound of 255 characters"
+  #t
+  (guard (e (#t 'raised))
+    (<= (string-length (make-cursor (- two64 1) (- two64 1) (- two64 1) (- two64 1))) 255)))
 (test-equal "make-cursor: a part of 2^64 is an assertion violation" 'violation
   (guard (e ((assertion-violation? e) 'violation) (#t 'other))
     (make-cursor 0 0 0 two64)

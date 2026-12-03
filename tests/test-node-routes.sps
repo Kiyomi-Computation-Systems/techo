@@ -7910,6 +7910,31 @@
                  (answer-status (task 1 "2026-12-01T23:59"))
                  (answer-status (task 2 "2026-12-01T23:59:59Z")))))))))
 
+;; The guide: a node's `updated` changes only when its `revision` does.
+(test-equal "updated: a link made, a link removed, a read and a refused replace, each at a later time, leave the source's revision and updated; a replace then moves both"
+  (list (list 1 now0) (list 1 now0) (list 1 now0) (list 2 (+ now0 9000)))
+  (attempt
+   (lambda ()
+     (with-rig "updated-only.db"
+       (lambda (g)
+         (let ((seen (lambda ()
+                       (let ((j (answer-json (get! g 1 (node-path 1)))))
+                         (list (member-of j "revision") (member-of j "updated"))))))
+           (create! g 1 1 "note" "t" "b" "text/plain")
+           (create! g 1 2 "note" "t" "b" "text/plain")
+           ((rig-set-now! g) (+ now0 5000))
+           (link! g 1 1 "blocks" 2)
+           (let ((a (seen)))
+             ((rig-set-now! g) (+ now0 6000))
+             (unlink! g 1 1 "blocks" 2)
+             (let ((b (seen)))
+               ((rig-set-now! g) (+ now0 7000))
+               (replace! g 1 1 9 #f "t2" "b2" "text/plain")
+               (let ((c (seen)))
+                 ((rig-set-now! g) (+ now0 9000))
+                 (replace! g 1 1 1 #f "t2" "b2" "text/plain")
+                 (list a b c (seen)))))))))))
+
 (test-end "node-routes")
 
 (exit (suite-exit-status runner))
