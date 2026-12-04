@@ -70,6 +70,14 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
+**Slice 12 is merged** (2026-12-04, #37): `POST /v1/tags/normalise`, a
+read with a body in `(techo auth)`, the fold pinned by two digests
+([the plan](2026-12-04-slice-12-tags-normalise.md); ADR-0002 and ADR-0006,
+amended). It answers
+[issue 33](https://github.com/Kiyomi-Computation-Systems/techo/issues/33).
+Next is the owner's: a first release and a first push to ghcr, or new
+work.
+
 **Slice 11 is merged** (2026-12-03, #36): `Techo-Mark` on answers
 and on writes, `412` `restored`, the request machine's new rows, the
 protocol model with one restore
@@ -292,7 +300,7 @@ Task `DONE`.
 | 9b | The image: one compiled program, `guix pack`, `techo health` | merged, #28 | 9a |
 | 10 | A request ID on writes, replayed not repeated | merged, #29 | |
 | 11 | The restore mark on writes: a wrong one is refused | merged, #36 | |
-| 12 | A route that normalises tags and stores nothing ([issue 33](https://github.com/Kiyomi-Computation-Systems/techo/issues/33)) | not planned | 11 |
+| 12 | A route that normalises tags and stores nothing ([issue 33](https://github.com/Kiyomi-Computation-Systems/techo/issues/33)) | merged, #37 | |
 
 ## Sibling projects
 
@@ -329,6 +337,33 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### Slice 12: the tags' normalise route (merged 2026-12-04, #37)
+
+- **Built:** `POST /v1/tags/normalise`: each sent word's stored form, or
+  `null`, in the order sent; nothing written; `parse-normalise-body`;
+  `db-read-with-body-as`, a fourth way into the database, the key checked
+  before a byte of the body; the guide's "Ask what a tag would be stored
+  as". One new suite: 62.
+- **Pinned:** the fold of every code point, alone and after a letter, by
+  two digests (Chez 10.4.1, Unicode 17.0). A change is the owner's to
+  rule on.
+- **Measured:** about 9 ms of CPU for the worst 16 KiB, 13 ms through the
+  stack; the most CPU for each byte of any route, and no rate limit.
+- **Known and left:** the new entry point is for an answer made from the
+  body alone, stated and not enforced; `HEAD` and `OPTIONS` on the path
+  not probed; refused words compared with a real write only at the pure
+  level.
+- **What the reviews caught:**
+  - the client session's: four sentences the contract had to say (the
+    answer is a write's and a rename's; a long word is `null`; each word
+    alone; it counts against nothing);
+  - the closing review: the plan's cost comparison was false (a write
+    stops at its first refused word); the digest pinned a code point
+    alone, not in a word; four tests that could not fail.
+- **Found on the way:** the JSON reader refuses half a surrogate pair;
+  `run-read` inside a handler under test answers a `500` (both in
+  traps.md).
 
 ### Slice 11: the restore mark on writes (merged 2026-12-03, #36)
 

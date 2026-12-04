@@ -48,6 +48,21 @@
 ;;;      note when this job's refusal names none. The pre-check's refusal,
 ;;;      before there is a plan, is answered in the format.
 ;;;
+;;; A read whose request has a body calls db-read-with-body-as (slice 12:
+;;; POST /v1/tags/normalise, which answers from its body and reads no
+;;; data), so that its body too is read only once its key is known to be
+;;; good. It runs one job, the pre-check, and no other. On the loop's
+;;; thread it:
+;;;
+;;;   1. to 5. as the second list's: the key's shape (401, no job), its
+;;;      hash, the Reader asked for (a response is the answer, no job), the
+;;;      pre-check's read job (its 401 in the format; the account and
+;;;      db_ms noted), the Reader called (a response is the answer);
+;;;   6. hands the Reader's data to the handler's answer: no second job,
+;;;      no wall clock, no last_used (a read never writes it).
+;;;
+;;; The two with a body share the steps up to the Reader (pre-checked).
+;;;
 ;;; A job closes over plain data only, and one cell (below): the hash, the
 ;;; time, and the plan's work, which closes over plain data too. Never the
 ;;; request, never a parameter (ADR-0013). The note is written here, on the
@@ -74,7 +89,7 @@
 ;;; wrap-timeout and wrap-catch as if this were not here.
 (library (techo auth)
   (export key-hash key-state touch-due? make-plan plan?
-          db-read-as db-write-as db-write-with-body-as
+          db-read-as db-write-as db-write-with-body-as db-read-with-body-as
           login-read login-write)
   (import (rnrs)
           (only (chezscheme) make-mutex with-mutex)
@@ -271,6 +286,33 @@
 
   ;; Reader = (-> (U Res A))     reads the request's body; may wait; a Res refuses
 
+  ;; pre-checked : Symbol Runner Clock Req (-> (U Res Reader)) (Bytevector Cell A -> Res) -> Res
+  ;; A request with a body, its key checked before the body is read: the
+  ;; header's steps 1 and 2; PREPARE asked, a response the answer with no
+  ;; job; one read job on READ, the pre-check (the key found by its hash,
+  ;; `check` stepped, the account read, nothing written), its refusal
+  ;; answered in the format and the account and db_ms noted (note-request!);
+  ;; then the Reader called, a response the answer; then THEN of the hash,
+  ;; the request's cell, which holds the account, and the Reader's data. A
+  ;; raise from the Reader goes on as it was raised, the note holding the
+  ;; account. What PREPARE answers that is neither a response nor a
+  ;; procedure is WHO's assertion violation.
+  (define (pre-checked who read clock req prepare then)
+    (with-key req
+      (lambda (hash)
+        (let ((reader (prepare)))
+          (cond
+            ((res? reader) reader)
+            ((procedure? reader)
+             (let* ((cell (new-cell))
+                    (pre (outcome-of read (read-job hash checked-only cell) clock req cell
+                                     note-request! refusal-res)))
+               (if (res? pre)
+                   pre
+                   (let ((data (reader)))
+                     (if (res? data) data (then hash cell data))))))
+            (else (assertion-violation who "prepare answers a Reader or a response" reader)))))))
+
   ;; db-write-with-body-as : Runner Runner Clock (-> Natural) Req (-> (U Res Reader))
   ;;                         (A Natural -> Plan) -> Res
   ;; A write whose request has a body, as the header's second list: two
@@ -287,29 +329,30 @@
   ;; nor a procedure, and what PLAN-OF answers that is no plan, are an
   ;; assertion violation.
   (define (db-write-with-body-as read write clock wall-clock req prepare plan-of)
-    (with-key req
-      (lambda (hash)
-        (let ((reader (prepare)))
-          (cond
-            ((res? reader) reader)
-            ((procedure? reader)
-             (let* ((cell (new-cell))
-                    (pre (outcome-of read (read-job hash checked-only cell) clock req cell
-                                     note-request! refusal-res)))
-               (if (res? pre)
-                   pre
-                   (let ((data (reader)))
-                     (if (res? data)
-                         data
-                         (let* ((now (wall-clock))
-                                (plan (plan-of data now)))
-                           (unless (plan? plan)
-                             (assertion-violation 'db-write-with-body-as "plan-of answers a make-plan"
-                                                  plan))
-                           (answered plan (outcome-of write (write-job hash now (plan-work plan) cell)
-                                                      clock req cell note-more! (plan-refused plan)))))))))
-            (else (assertion-violation 'db-write-with-body-as
-                                       "prepare answers a Reader or a response" reader)))))))
+    (pre-checked 'db-write-with-body-as read clock req prepare
+                 (lambda (hash cell data)
+                   (let* ((now (wall-clock))
+                          (plan (plan-of data now)))
+                     (unless (plan? plan)
+                       (assertion-violation 'db-write-with-body-as "plan-of answers a make-plan" plan))
+                     (answered plan (outcome-of write (write-job hash now (plan-work plan) cell)
+                                                clock req cell note-more! (plan-refused plan)))))))
+
+  ;; db-read-with-body-as : Runner Clock Req (-> (U Res Reader)) (A -> Res) -> Res
+  ;; A read whose request has a body (slice 12: POST /v1/tags/normalise),
+  ;; as the header's third list: one job for REQ, a read job on READ that
+  ;; checks the key before the body is read, and no other. CLOCK is the
+  ;; duration clock. PREPARE is asked once the header has passed; its
+  ;; Reader is called once the read job has found the key good; ANSWER is
+  ;; handed the Reader's data on the loop's thread, with no second job: it
+  ;; answers from the body alone. The read job's account and db_ms are the
+  ;; note's. A read never writes last_used (D6). A raise from the Reader, a
+  ;; deadline or the body's 413 among them, goes on as it was raised, the
+  ;; note holding the account. What PREPARE answers that is neither a
+  ;; response nor a procedure is an assertion violation.
+  (define (db-read-with-body-as read clock req prepare answer)
+    (pre-checked 'db-read-with-body-as read clock req prepare
+                 (lambda (hash cell data) (answer data))))
 
   ;;; Login's two jobs (L7)
 

@@ -898,6 +898,24 @@
                 (map answer-status n)))
         (append (list c f l r d g p) n))))
 
+(test-equal "nodes: the tags' fold reaches its route through make-app and the whole stack: POST /v1/tags/normalise 200, each word's stored form or null in the order sent, no Techo-Mark; GET and PUT on it are 405, its allow POST; with no key it is 401"
+  (list (list 200 "application/json" '(("stored" . #("work" "\x65E5;\x672C;" null "work"))) #f)
+        (list 405 "method_not_allowed" "POST")
+        (list 405 "method_not_allowed" "POST")
+        (list 401 "unauthorized"))
+  (let* ((w (node-world "normalise.db"))
+         (a (ask w 'POST "/v1/tags/normalise" (list node-key json-h)
+                 "{\"tags\":[\"Work\",\"\x65E5;\x672C;\",\"\x2764;\xFE0F;\",\"WORK\"]}"))
+         (g (ask w 'GET "/v1/tags/normalise" (list node-key)))
+         (p (ask w 'PUT "/v1/tags/normalise" (list node-key json-h) "{\"tags\":[\"a\"]}"))
+         (n (ask w 'POST "/v1/tags/normalise" (list json-h) "{\"tags\":[\"a\"]}")))
+    (if (for-all answer? (list a g p n))
+        (list (list (answer-status a) (answer-header a "content-type") (answer-json a) (answer-header a "techo-mark"))
+              (list (answer-status g) (code-of g) (answer-header g "allow"))
+              (list (answer-status p) (code-of p) (answer-header p "allow"))
+              (list (answer-status n) (code-of n)))
+        (list a g p n))))
+
 (test-equal "nodes: a stale If-Match is 412 precondition_failed, application/problem+json"
   '(412 "application/problem+json" "precondition_failed")
   (shape (ask w1 'PUT node-path (list node-key json-h (cons "If-Match" "\"7\""))

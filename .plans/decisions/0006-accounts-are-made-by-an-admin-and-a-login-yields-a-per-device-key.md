@@ -204,3 +204,26 @@ hostile JSON held the loop 258 ms, for anyone with a key of the right shape.
   with a body, which runs before there is a plan, keeps the format.
 - **A node route's refusal leaves its job with `&marked` beside the
   `&refusal`,** holding the mark and nothing of the request.
+
+## Amendment, 2026-12-04: a read with a body
+
+- **A fourth way into the database: `db-read-with-body-as`.** The key is
+  checked in one read job, before a byte of the body is read; then the
+  body is read and answered on the loop's thread, with no second job
+  (slice 12).
+- **Why not the three there were:** a read takes no body; a write with a
+  body takes the writer and sets the key's `last_used`, and this route
+  writes nothing.
+- **One key check is enough here.** A write with a body checks the key
+  again in its write job, so a key revoked while the body came cannot
+  write. Here nothing is written, and the answer is the same for every
+  account.
+- **A route reaches the database only through these four.**
+- **The answer is made from the body alone.** The entry point hands its
+  answer no account and no transaction. It is for a route whose answer is
+  the same for every account, and for no other.
+- **Its cost:** any key holder can make the loop spend about 9 ms of CPU
+  on one request of 16 KiB (measured: 22 words of U+FDFA; 13 ms through
+  the whole stack), with no rate limit. That is the most CPU for each byte
+  of any route, though far less for one request than a 2 MiB write's JSON
+  (27 to 161 ms). A key revoked while the body comes still gets one fold.
