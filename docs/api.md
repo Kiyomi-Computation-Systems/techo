@@ -25,6 +25,8 @@ curl -H 'Content-Type: application/json' \
 - The email's ASCII letters are not case sensitive. The password is, all of it.
 - **The key is shown once.** Keep it. Log in again for another.
 - Every login makes a new key. Send it as the [Bearer key](#authenticate) below.
+- **If a login's answer never arrives, a key may have been made.** It counts
+  toward the 100, and [`GET /v1/keys`](#get-v1keys) lists it under its `name`.
 
 What can go wrong:
 
@@ -66,7 +68,9 @@ curl -H 'Authorization: Bearer techo_0123…' http://127.0.0.1:8080/v1/account
 - It is **shown once**, when it is made. Techo keeps only a hash of it, so a lost
   key cannot be looked up. Regenerate it while it still works.
 - No header, a key in the wrong shape, an unknown key and a revoked key all get
-  the same `401`.
+  the same `401`. Every `401` has `WWW-Authenticate: Bearer`, a login's too.
+- **A key that gets a `401` does not work again,** unless the database is
+  restored from a backup made before the key was revoked.
 
 ## The routes
 
@@ -81,6 +85,10 @@ curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/account
 ```json
 {"id":"0193a5c0-7b1e-7000-8000-0123456789ab","username":"ada","email":"ada@example.com","created":1795515226123}
 ```
+
+**An account's `id` never changes.** A restore from a backup keeps it, and so
+does moving the server to another address. One exception: an account made
+after the backup is gone with the restore, and made again it has a new `id`.
 
 ### `GET /v1/keys`
 
@@ -146,7 +154,7 @@ takes no `If-Match` and keeps no copy.
 
 | Field | What it is |
 |---|---|
-| `id` | A UUID of **version 7**, which you make. Anything else is a `400`. Upper case and lower case are the same node; Techo answers in lower case. |
+| `id` | A UUID of **version 7**, which you make. Anything else is a `400`. Upper case and lower case are the same node wherever an id is sent: in a path, as a `parent`, as a link's target. Techo answers in lower case. |
 | `kind` | `project`, `journal`, `note`, `task` or `contact`. Set when the node is made; it never changes. |
 | `state` | `active`, `archived` or `trashed`. See [putting a node away](#putting-a-node-away). You never send it. |
 | `parent` | The id of the Project or Journal it is in, or `null` at the top level. See [folders](#folders). You may give it when you make the node, and never in a replace. |
