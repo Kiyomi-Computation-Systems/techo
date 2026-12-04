@@ -3,8 +3,9 @@
 ;;; lifecycle (L3, L6), slice 5a's tree (T3, T4, T7, T9), slice 5b's links
 ;;; (K3), slice 6's props and a Task's three commands (P7, P10, P11),
 ;;; slice 7a's tags (G1 to G8), slice 7b's search (R1, R5, R8), slice 8's
-;;; change feed (F1 to F8, E1, E3), slice 10's request IDs (ADR-0014), and
-;;; slice 11's restore mark on answers and writes. The imperative shell.
+;;; change feed (F1 to F8, E1, E3), slice 10's request IDs (ADR-0014),
+;;; slice 11's restore mark on answers and writes, and slice 12's fold of
+;;; tags. The imperative shell.
 ;;;
 ;;;   PUT    /v1/nodes/:id                       create, with If-None-Match: * (201), under
 ;;;                                              the JSON's parent when it names one;
@@ -45,6 +46,10 @@
 ;;;                                              200, {"renamed": N, "left": M}, no ETag
 ;;;   POST   /v1/tags/remove                     {"tag"}: a step, 200, {"removed": N,
 ;;;                                              "left": M}, no ETag
+;;;   POST   /v1/tags/normalise                  {"tags": [...]}: 200, {"stored": [...]}, each
+;;;                                              word's stored form or null, in the order
+;;;                                              sent; nothing read but the key, nothing
+;;;                                              written; no ETag, no Techo-Mark
 ;;;   GET    /v1/search?q=&kind=&state=&parent=&tag=
 ;;;                                              the account's nodes the query finds, with
 ;;;                                              the list's filters and a kind; newest made
@@ -71,9 +76,10 @@
 ;;; {"source": id, "type": name, "target": id, "created": ms}. No link
 ;;; answer carries an ETag or a Location.
 ;;;
-;;; Each handler is exactly one call of (techo auth): the PUT's and the two
-;;; moves' are db-write-with-body-as, so no body is read before its key is
-;;; known to be good; each of the others' is db-read-as or db-write-as. On
+;;; Each handler is exactly one call of (techo auth): the PUT's, the two
+;;; moves' and a tag's command's are db-write-with-body-as, and the fold's
+;;; db-read-with-body-as, so no body is read before its key is known to be
+;;; good; each of the others' is db-read-as or db-write-as. On
 ;;; the loop's thread, the prepare thunk makes the cheap checks, and the
 ;;; Reader of a write with a body reads it once the key has passed, so the
 ;;; order of checks is:
@@ -95,16 +101,20 @@
 ;;;   3b. the mark (slice 11): on every write route, the sixteen, a
 ;;;      Techo-Mark of a bad shape (parse-mark's 'invalid) or the field
 ;;;      twice is the 400; a read ignores it;
-;;;   4. the key of a write with a body (401), by a read job of its own;
+;;;   4. the key of a write with a body, and of the fold (401), by a read
+;;;      job of its own;
 ;;;   5. its Content-Type (415), then its body through wrap-json-body, under
-;;;      request-cap for a PUT and move-body-cap for a move and a tag's
-;;;      command (413; 400 invalid_json for JSON that does not parse), then
+;;;      request-cap for a PUT and move-body-cap for a move, a tag's
+;;;      command and the fold (413; 400 invalid_json for JSON that does not
+;;;      parse), then
 ;;;      for a PUT parse-content (400), then request-props (400: the props,
 ;;;      for the kind named, or for every kind when a replace names none),
 ;;;      then request-tags (400), then a body over body-cap (413
 ;;;      payload_too_large), then props over props-cap (413
 ;;;      props_too_large); for a move, parse-move-body (400); for a tag's
-;;;      command, parse-rename-body or parse-remove-body (400). Props and
+;;;      command, parse-rename-body or parse-remove-body (400); for the
+;;;      fold, parse-normalise-body (400), and then its answer, on the
+;;;      loop's thread, with no job after the key's. Props and
 ;;;      tags are judged here, before the job (the plans' reviews): a
 ;;;      request refused for its props or its tags makes no write job (R15,
 ;;;      L10);
@@ -239,6 +249,11 @@
 ;;; Techo-Request-Id (K7, K9). GET /v1/requests/:id is the lookup as a
 ;;; read job.
 ;;;
+;;; The fold (slice 12) is no command and has no plan: it judges no
+;;; precondition, request ID or mark (each ignored, of any shape, as a read
+;;; ignores them), its one job is the key's check, and its answer comes
+;;; from its body alone, so it is true in any history and carries no mark.
+;;;
 ;;; The restore mark (slice 11). Every plan here is `marked`: its job reads
 ;;; the file's restore mark (restore-mark) first, after the key and before
 ;;; any other read, and every answer that job leads to carries it as
@@ -257,7 +272,7 @@
 ;;;
 ;;; Nothing raised here carries a title, a body, props, a tag or q. The
 ;;; database is reached only through db-read-as, db-write-as,
-;;; db-write-with-body-as and (techo node-store).
+;;; db-write-with-body-as, db-read-with-body-as and (techo node-store).
 (library (techo node-routes)
   (export node-routes)
   (import (rnrs)
@@ -268,7 +283,7 @@
           (only (techo errors) problem-res status-problem-res make-refusal refusal? refusal-code)
           (only (techo keys) parse-limit)
           (only (techo store) account-id)
-          (only (techo auth) make-plan db-read-as db-write-as db-write-with-body-as)
+          (only (techo auth) make-plan db-read-as db-write-as db-write-with-body-as db-read-with-body-as)
           (only (techo requests) query-one query-all take json-type? bad-request)
           (only (techo nodes) node-kinds request-cap parse-node-id node-id->string parse-revision etag
                 precondition parse-content content-kind content-title content-body
@@ -281,7 +296,7 @@
           (only (techo tasks) task-command)
           (only (techo search) parse-query match-text)
           (only (techo tags) request-tags filter-tags normalise-tag parse-rename-body
-                parse-remove-body json->tags tag-step-cap tag-step-bytes)
+                parse-remove-body parse-normalise-body json->tags tag-step-cap tag-step-bytes)
           (only (techo links) parse-link-type parse-type-param parse-direction parse-link-cursor
                 link-cursor link-command)
           (only (techo feed) zero-cursor make-cursor parse-cursor row-digest cursor-verdict change-item
@@ -439,6 +454,15 @@
   ;; names no one node.
   (define (retagged word)
     (lambda (step) (make-json-res 200 (list (cons word (car step)) (cons "left" (cdr step))))))
+
+  ;; stored-answer : (Listof (U String #f)) -> Res
+  ;; The fold's answer (slice 12), of parse-normalise-body's: 200,
+  ;; {"stored": [...]}, each word's stored form, or null for one refused,
+  ;; in the order sent; an array, [] for none (the writer writes a list as
+  ;; an object, traps.md). No ETag, Location, Cache-Control or Techo-Mark:
+  ;; it is made from the body alone, so it is true in any history.
+  (define (stored-answer forms)
+    (make-json-res 200 (list (cons "stored" (list->vector (map (lambda (t) (or t 'null)) forms))))))
 
   ;;; The feed's answers (slice 8): pure, of what its job read
 
@@ -1652,6 +1676,38 @@
                                (lambda (data now)
                                  (judged #f #f (car data) (work-of (cdr data) now) (retagged word))))))
 
+    ;; normalise-content : Req -> (U Res (Listof (U String #f)))
+    ;; The fold's body, as wrap-json-body read it: no JSON (an empty body)
+    ;; or what parse-normalise-body refuses is 400. Else its answer, each
+    ;; word's stored form or #f.
+    (define (normalise-content r)
+      (let ((p (if (req-json? r) (parse-normalise-body (req-json r)) 'invalid)))
+        (if (eq? p 'invalid) (bad-request) p)))
+
+    ;; POST /v1/tags/normalise
+    ;; What would be stored for each word sent (slice 12): one
+    ;; db-read-with-body-as call, so its body is read only once its key is
+    ;; known good, by one read job, the key's check alone, and no other
+    ;; job: nothing but the key and its account is read from the database,
+    ;; and nothing written to it, last_used neither. It has no path, takes
+    ;; no precondition and judges no header
+    ;; but the key's and the media type: If-Match, If-None-Match,
+    ;; Techo-Request-Id and Techo-Mark, of any shape, are ignored, as a
+    ;; read ignores them, so prepare answers its Reader at once. Its
+    ;; Reader: the media type (415), the body under move-body-cap (413;
+    ;; invalid_json), parse-normalise-body's judgement (400). The answer,
+    ;; stored-answer's, is made on the loop's thread from the body alone.
+    ;; It is not marked, judged or echoed: no answer it makes carries
+    ;; Techo-Mark or Techo-Request-Id.
+    (define (normalise-tags req)
+      (db-read-with-body-as read clock req
+                            (lambda ()
+                              (lambda ()
+                                (if (json-type? req)
+                                    (read-body move-json-body normalise-content req)
+                                    (problem-res 'unsupported_media_type))))
+                            stored-answer))
+
     (list (route "/v1/nodes" (GET list-nodes))
           (route "/v1/nodes/:id" (GET get-node) (PUT (echoed put-node)) (DELETE (echoed (lifecycle 'purge))))
           (route "/v1/nodes/:id/archive" (POST (echoed (lifecycle 'archive))))
@@ -1672,6 +1728,7 @@
           (route "/v1/tags" (GET list-tags))
           (route "/v1/tags/rename" (POST (retagger parse-rename-body rename-work "renamed")))
           (route "/v1/tags/remove" (POST (retagger parse-remove-body remove-work "removed")))
+          (route "/v1/tags/normalise" (POST normalise-tags))
           (route "/v1/search" (GET search-nodes))
           (route "/v1/changes" (GET list-changes))
           (route "/v1/changes/latest" (GET latest-changes))

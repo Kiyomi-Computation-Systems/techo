@@ -20,7 +20,15 @@
 ;;;   request-tags      absent and none; the cap counted as sent, before any
 ;;;                     entry is read; sorted, distinct; every refusal
 ;;;   filter-tags       10 and 11 as sent; none
+;;;   the digest        every scalar value folded alone, its stored forms
+;;;                     held by one number (slice 12's P9): a Chez or
+;;;                     Unicode upgrade that moves a stored form fails here
 ;;;   the commands      parse-rename-body and parse-remove-body
+;;;   the fold's body   parse-normalise-body (slice 12): the shapes refused,
+;;;                     the order and duplicates kept, a refused word #f,
+;;;                     the caps counted before any entry is read; each
+;;;                     word answered alone, as a node's write and a
+;;;                     rename's to store it
 ;;;   the snapshot      tags->json and json->tags, and what they raise
 ;;;   the rules         nothing else raises, whatever it is given; no raise
 ;;;                     carries a tag; no export is a name (rnrs) or
@@ -596,6 +604,63 @@
                       (if l (+ listed 1) listed)
                       (if m (+ marked 1) marked)))))))))
 
+;;; The fold's digest (slice 12's P9)
+;;;
+;;; The guide promises a stored tag is stored the same by every later
+;;; Techo. Unicode promises that for normalisation, not for lower case, and
+;;; the corpus pins only some of Chez's case tables. So every scalar value
+;;; is folded alone, as the L1 sweep above walks them, and what each
+;;; answers is held by one number: FNV-1a, 64 bits, over the three bytes
+;;; (low first) of each code point, then of each code point of its stored
+;;; form and an end mark (#x110001), or of a refusal's mark (#x110000).
+;;; No code point is either mark.
+
+;; fnv-unit : Natural Natural -> Natural     the 64-bit FNV-1a hash H after the three low bytes of U
+(define (fnv-unit h u)
+  (let loop ((h h) (i 0) (u u))
+    (if (= i 3)
+        h
+        (loop (bitwise-and (* (bitwise-xor h (bitwise-and u 255)) 1099511628211) #xFFFFFFFFFFFFFFFF)
+              (+ i 1)
+              (bitwise-arithmetic-shift-right u 8)))))
+
+;; fold-digest : -> (List Natural Natural)
+;; Every scalar value folded alone: the digest of what each answers, and
+;; how many were refused.
+(define (fold-digest prefix)
+  (let loop ((n 0) (h #xCBF29CE484222325) (refused 0))
+    (cond ((> n #x10FFFF) (list h refused))
+          ((not (scalar? n)) (loop (+ n 1) h refused))
+          (else
+           (let ((t (normalise-tag (string-append prefix (string (integer->char n)))))
+                 (h (fnv-unit h n)))
+             (if (eq? t 'invalid)
+                 (loop (+ n 1) (fnv-unit h #x110000) (+ refused 1))
+                 (loop (+ n 1)
+                       (fnv-unit (fold-left (lambda (h c) (fnv-unit h (char->integer c))) h (string->list t))
+                                 #x110001)
+                       refused)))))))
+
+;; A CHANGE HERE MEANS A CHEZ OR UNICODE UPGRADE CHANGED A STORED FORM,
+;; WHICH BREAKS THE GUIDE'S PROMISE THAT A STORED TAG IS STORED THE SAME BY
+;; EVERY LATER TECHO. IT IS THE OWNER'S DECISION, NEVER A NUMBER TO UPDATE.
+;; Pinned on Chez 10.4.1 (Unicode 17.0), 2026-12-04.
+(test-equal "digest: every scalar value folded alone gives the pinned stored forms; 955,042 refused"
+  (list 'pinned 955042)
+  (attempt (lambda ()
+             (let ((d (fold-digest "")))
+               (list (if (= (car d) #xce287097269a471d) 'pinned (car d)) (cadr d))))))
+
+;; The same, each scalar value after the letter a: a mark composes there
+;; (alone it is only refused), and a rule that looks at a letter's place in
+;; its word, as the final sigma's, shows (the review's S2). THE SAME WARNING
+;; HOLDS: A CHANGE IS THE OWNER'S DECISION, NEVER A NUMBER TO UPDATE.
+(test-equal "digest: every scalar value folded after the letter a gives the pinned stored forms; 952,692 refused"
+  (list 'pinned 952692)
+  (attempt (lambda ()
+             (let ((d (fold-digest "a")))
+               (list (if (= (car d) #x15c9f07dfcb08b5a) 'pinned (car d)) (cadr d))))))
+
 ;; Every character Chez lowercases, in the BMP and the SMP, and the
 ;; combining marks most likely to compose with one (but U+034F, which is
 ;; invisible).
@@ -848,6 +913,190 @@
        (list "tag null" '(("tag" . null))) (list "an array" (vector "a")) (list "a string" "a")
        (list "a number" 5) (list "an improper list" (cons '("tag" . "a") 5))))
 
+;;; The fold's body: parse-normalise-body (slice 12)
+
+;; normalised : Any -> Any     parse-normalise-body of X, under attempt
+(define (normalised x) (attempt (lambda () (parse-normalise-body x))))
+
+;; fold-body : (Listof Any) -> Alist     the body {"tags": [WORDS ...]}, as the reader gives it
+(define (fold-body words) (list (cons "tags" (list->vector words))))
+
+;; asked : (Listof Any) -> Any     the fold's answer to WORDS, under attempt
+(define (asked words) (normalised (fold-body words)))
+
+;; alone : Any -> (U String #f)     normalise-tag of X, #f for its refusal
+(define (alone x) (let ((t (normalise-tag x))) (if (eq? t 'invalid) #f t)))
+
+;; head-of : (Listof A) Natural -> (Listof A)     the first N of L
+(define (head-of l n) (if (= n 0) '() (cons (car l) (head-of (cdr l) (- n 1)))))
+
+;; draws : Natural (-> A) -> (Listof A)     N calls of MAKE, in order (never map: traps.md)
+(define (draws n make)
+  (let loop ((i 0) (acc '()))
+    (if (= i n) (reverse acc) (loop (+ i 1) (cons (make) acc)))))
+
+(test-equal "normalise: each word's stored form, in the order sent, never sorted: the plan's example, Work, a kanji word and a heart with U+FE0F"
+  (list (list "work" (chars #x65E5 #x672C) #f) '("b" "a" "c"))
+  (list (asked (list "Work" (chars #x65E5 #x672C) (chars #x2764 #xFE0F))) (asked '("b" "a" "C"))))
+
+(test-equal "normalise: duplicates kept; words that fold to one form each get that form"
+  (list '("work" "work" "work" "work" "a" "a") '("a-b" "a-b"))
+  (list (asked (list "Work" "work" "WORK" (chars #xFF37 #xFF2F #xFF32 #xFF2B) "a" "a"))
+        (asked '(" a b " "a  b"))))
+
+(test-equal "normalise: a refused word is #f among stored ones: empty, a tab, private use, a mark first, unassigned, over 64 folded"
+  '("a" #f "b" #f #f #f #f #f "c")
+  (asked (list "a" "" "b" "a\tb" (chars #xE000) (chars #x301) (chars #x378) (make-string 65 #\a) "c")))
+
+(test-equal "normalise: 256 characters sent are taken; 257 are #f, the request still answered"
+  '("a" #f "b")
+  (asked (list (string-append "a" (spaces 255)) (string-append "a" (spaces 256)) "b")))
+
+(test-equal "normalise: [] is ()"
+  '()
+  (asked '()))
+
+(test-equal "normalise: 50 entries taken, 51 refused; counted as sent: 51 that fold to one are refused, 50 are each answered"
+  (list 50 'invalid 'invalid (make-list* 50 "a"))
+  (attempt (lambda ()
+             (list (length (parse-normalise-body (list (cons "tags" (numbered 50)))))
+                   (parse-normalise-body (list (cons "tags" (numbered 51))))
+                   (parse-normalise-body (list (cons "tags" (make-vector 51 "A"))))
+                   (parse-normalise-body (list (cons "tags" (make-vector 50 "A"))))))))
+
+(test-equal "normalise: 100,000 entries refused before any is read"
+  '(invalid quick small)
+  (refused-at-once (lambda () (list (cons "tags" (make-vector 100000 (string-append "a" (spaces 255))))))
+                   parse-normalise-body))
+
+(test-equal "normalise: a word of 2,000,000 U+FDFA is #f, never folded"
+  '((#f) quick small)
+  (refused-at-once (lambda () (list (cons "tags" (vector (make-string 2000000 (integer->char #xFDFA))))))
+                   parse-normalise-body))
+
+(test-equal "normalise: every entry is read: what is no string last of 50 refuses the whole request"
+  'invalid
+  (normalised (list (cons "tags" (vector-map (lambda (t) (if (string=? t "t49") 5 t)) (numbered 50))))))
+
+(for-each
+ (lambda (c)
+   (test-equal (string-append "normalise: refused, " (car c))
+     'invalid
+     (normalised (cadr c))))
+ (list (list "an entry that is a number" (fold-body (list "a" 5)))
+       (list "an entry that is a number first" (fold-body (list 5 "a")))
+       (list "an entry that is null" (fold-body (list "a" 'null)))
+       (list "an entry that is true" (fold-body (list #t)))
+       (list "an entry that is false" (fold-body (list #f)))
+       (list "an entry that is a list" (fold-body (list (vector "a"))))
+       (list "an entry that is an empty list" (fold-body (list (vector))))
+       (list "an entry that is an object" (fold-body (list '(("a" . "b")))))
+       (list "an entry that is an empty object" (fold-body (list '())))
+       (list "51 entries" (list (cons "tags" (numbered 51))))
+       (list "tags a string" '(("tags" . "a")))
+       (list "tags null" '(("tags" . null)))
+       (list "tags an object" '(("tags" . (("a" . "b")))))
+       (list "tags an empty object" '(("tags")))
+       (list "tags a number" '(("tags" . 5)))
+       (list "tags true" '(("tags" . #t)))
+       (list "another member beside it" (append (fold-body '("a")) '(("x" . 1))))
+       (list "another member alone" '(("x" . #("a"))))
+       (list "the member in capitals" '(("Tags" . #("a"))))
+       (list "the member as tag" '(("tag" . #("a"))))
+       (list "the member twice" '(("tags" . #("a")) ("tags" . #("b"))))
+       (list "an empty object" '())
+       (list "an array" (vector "a"))
+       (list "an array of the object" (vector (fold-body '("a"))))
+       (list "a string" "tags") (list "null" 'null) (list "a number" 5) (list "true" #t)
+       (list "an improper list" (cons '("tags" . #("a")) 5))
+       (list "a name that is no string" '((tags . #("a"))))))
+
+;; Item 6 of the contract: each word is answered alone. Every corpus word
+;; is sent alone, and at a random place among up to 49 others, drawn from
+;; the corpus and generated strings: each answer, at every place, is the
+;; one normalise-tag gives that word alone.
+(test-equal "normalise: each word answered alone, whatever its neighbours: every corpus word, alone and among up to 49 others (seed 20261204)"
+  'ok
+  (attempt
+   (lambda ()
+     (let ((next (make-rng 20261204))
+           (words (list->vector (map car corpus))))
+       (let loop ((l corpus))
+         (if (null? l)
+             'ok
+             (let* ((w (caar l))
+                    (n (next 50))
+                    (at (next (+ n 1)))
+                    (others (draws n (lambda ()
+                                       (if (= 0 (next 2))
+                                           (vector-ref words (next (vector-length words)))
+                                           (random-string next)))))
+                    (sent (append (head-of others at) (list w) (list-tail others at)))
+                    (r (parse-normalise-body (fold-body sent))))
+               (cond ((not (equal? (parse-normalise-body (fold-body (list w))) (list (alone w))))
+                      (list 'alone-broke (lit w)))
+                     ((not (and (list? r) (= (length r) (length sent)))) (list 'length-broke (lit w)))
+                     ((not (equal? (list-ref r at) (alone w))) (list 'broke (lit w)))
+                     ((not (equal? r (map alone sent))) (list 'a-neighbour-broke (lit w)))
+                     (else (loop (cdr l)))))))))))
+
+;; stored-by-write : Any -> (U String #f)
+;; What a node's write stores for X, its one tag: request-tags of a
+;; create and of a replace, which must agree; #f for a refusal.
+(define (stored-by-write x)
+  (let ((c (request-tags (content (vector x)) #t))
+        (r (request-tags (content (vector x)) #f)))
+    (cond ((not (equal? c r)) (list 'create-and-replace-differ c r))
+          ((eq? c 'invalid) #f)
+          ((and (list? c) (= (length c) 1)) (car c))
+          (else (list 'not-one-tag c)))))
+
+;; stored-by-rename : Any -> (U String #f)
+;; What a rename to X stores: parse-rename-body's to, from a tag no word
+;; here folds to; #f for a refusal.
+(define (stored-by-rename x)
+  (let ((r (parse-rename-body (list (cons "from" "zq-from-tag") (cons "to" x)))))
+    (cond ((eq? r 'invalid) #f)
+          ((and (pair? r) (equal? (car r) "zq-from-tag")) (cdr r))
+          (else (list 'not-a-rename r)))))
+
+;; Item 7 of the contract, at the pure level: a stored form answered is
+;; exactly what a node's write, and a rename's to, would store for that
+;; word, and a word refused here is refused there.
+(test-equal "normalise: what it answers for a word is what a node's write and a rename's to store for it, refused alike: every corpus word (taken as the corpus says), and 20,000 generated words (seed 1204)"
+  (list (length (filter (lambda (c) (string? (cdr c))) corpus)) 'ok)
+  (attempt
+   (lambda ()
+     (let ((check (lambda (w)
+                    (let ((a (car (parse-normalise-body (fold-body (list w))))))
+                      (and (equal? a (stored-by-write w)) (equal? a (stored-by-rename w)))))))
+       (list (let loop ((l corpus) (taken 0))
+               (cond ((null? l) taken)
+                     ((check (caar l)) (loop (cdr l) (if (string? (cdar l)) (+ taken 1) taken)))
+                     (else (list 'broke (lit (caar l))))))
+             (let ((next (make-rng 1204)))
+               (let loop ((i 0))
+                 (if (= i 20000)
+                     'ok
+                     (let ((w (random-string next)))
+                       (if (check w) (loop (+ i 1)) (list 'broke (lit w))))))))))))
+
+;; L1 for the fold's body: every stored form it answers folds to itself.
+(test-equal "normalise: L1: every stored form answered, over 4,000 generated requests of up to 50 words, is a stored form that folds to itself; 20,000 or more answered (seed 41204)"
+  'ok
+  (attempt
+   (lambda ()
+     (let ((next (make-rng 41204)))
+       (let loop ((i 0) (stored 0))
+         (if (= i 4000)
+             (if (>= stored 20000) 'ok (list 'too-few stored))
+             (let* ((sent (draws (next 51) (lambda () (random-string next))))
+                    (r (parse-normalise-body (fold-body sent)))
+                    (forms (if (list? r) (filter string? r) r)))
+               (if (and (list? forms) (for-all stored-form? forms))
+                   (loop (+ i 1) (+ stored (length forms)))
+                   (list 'broke (map lit (filter string? sent)) r)))))))))
+
 ;;; The snapshot's text
 
 (test-equal "json: none is [], and tags are an array, as the JSON writer writes it"
@@ -920,6 +1169,19 @@
                 (list 'raised (written x) r)
                 (loop (+ i 1))))))))
 
+(test-equal "rules: parse-normalise-body never raises, over 20,000 values and 20,000 bodies holding them"
+  'ok
+  (let ((next (make-rng 1204314)))
+    (let loop ((i 0))
+      (if (= i 20000)
+          'ok
+          (let* ((x (fuzz next 3))
+                 (r (guard (e (#t (list 'raised (describe e))))
+                      (list (parse-normalise-body x) (parse-normalise-body (list (cons "tags" x)))))))
+            (if (and (pair? r) (eq? (car r) 'raised))
+                (list 'raised (written x) r)
+                (loop (+ i 1))))))))
+
 (test-equal "names: no export is a name (rnrs) or (chezscheme) exports"
   '()
   (attempt (lambda ()
@@ -927,7 +1189,7 @@
                (filter (lambda (name) (memq name taken)) (library-exports '(techo tags)))))))
 
 (test-equal "names: exactly the pinned interface"
-  '(filter-tags json->tags normalise-tag parse-remove-body parse-rename-body request-tags
+  '(filter-tags json->tags normalise-tag parse-normalise-body parse-remove-body parse-rename-body request-tags
     tag-cap tag-filter-cap tag-length-cap tag-raw-cap tag-step-bytes tag-step-cap tags->json)
   (attempt (lambda ()
              (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))

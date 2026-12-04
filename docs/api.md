@@ -878,6 +878,46 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
     back.
 - `left` can grow between calls, if someone adds the tag meanwhile.
 
+#### Ask what a tag would be stored as
+
+You cannot work out a tag's stored form yourself for words outside ASCII:
+it depends on the server's Unicode tables. So ask. **Nothing is stored.**
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"tags":["Work","日本","a\tb"]}' http://127.0.0.1:8080/v1/tags/normalise
+```
+
+```json
+{"stored":["work","日本",null]}
+```
+
+- The body is exactly `{"tags": [...]}`: at most 50 words, at most 16 KiB.
+- **`stored` has one entry for each word, in the order you sent them.** A
+  string is the stored form. `null` means Techo refuses that word as a
+  tag; it does not say why.
+- **A stored form is exactly what a write, or a rename's `to`, would store
+  for that word.**
+- **Each word is answered alone.** The others in the request change
+  nothing, two words that are one tag each get that tag, and a node's
+  limit of 50 tags plays no part. So you may split a long list over
+  several requests.
+- A word over 256 characters (code points) is a `null`. A word that is not text, or more
+  than 50 words, is a `400` for the whole request.
+- It writes nothing: no change in [the feed](#changes), and it does not
+  count as the key being used. Sending it twice is safe.
+- It ignores `If-Match`, `If-None-Match`, [`Techo-Request-Id`](#request-ids)
+  and [`Techo-Mark`](#the-restore-mark), and shows no `Techo-Mark`: the answer
+  is the same whatever the database holds.
+- **Keep a stored form for as long as you like.** A `null` holds only for
+  now: a later Techo may take the word, so ask again.
+- A Techo from before this route answers `404` `not_found`.
+
+What can go wrong: a `400` `invalid_json` or `invalid_request`; a `413`
+over 16 KiB; a `415` when `Content-Type` is not `application/json`. Half of
+a surrogate pair written as an escape (`"\ud800"`) is `invalid_json`, and
+refuses the whole request.
+
 ### Search
 
 `GET /v1/search?q=` finds your nodes by their words.
@@ -1298,7 +1338,8 @@ as the answer's data.
 
 It is not on a `401`; a `413`, `415` or `428`, or a `400` for a bad
 header, path or body shape (they are answered before anything is read); a
-`500`, `503` or `504`; nor on login, keys, account and health. A `400`
+`500`, `503` or `504`; nor on login, keys, account, health and
+[`tags/normalise`](#ask-what-a-tag-would-be-stored-as). A `400`
 that needed the node read first has it.
 
 **On writes.** Every write takes it, the bulk ones too

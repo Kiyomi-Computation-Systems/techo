@@ -619,6 +619,30 @@
 (no-mark-case "the router's 404" (lambda (g) (lambda () (send g 'GET "/v1/nope" (list (key-h 1))))))
 (no-mark-case "the router's 405" (lambda (g) (lambda () (send g 'PATCH (node-path 1) (list (key-h 1))))))
 
+;; The tags' fold (slice 12) reads nothing from the database, so its
+;; answers are true in any history: its 200 and each refusal carry no
+;; mark, with the file's mark sent, another, or none.
+(test-equal "not shown: POST /v1/tags/normalise: its 200, with no mark sent, the file's, another; its 401s, 415, 413 and 400s"
+  '((200 #f) (200 #f) (200 #f) (401 #f) (401 #f) (415 #f) (413 #f) (400 #f) (400 #f))
+  (attempt
+   (lambda ()
+     (with-rig "not-shown-normalise.db"
+       (lambda (g)
+         (let ((m (file-mark g))
+               (fold (lambda (headers text) (send g 'POST "/v1/tags/normalise" headers text)))
+               (good "{\"tags\":[\"Work\"]}"))
+           (in-order (lambda (thunk) (let ((a (thunk))) (list (answer-status a) (mark-of a))))
+                     (list (lambda () (fold (list (key-h 1) json-type) good))
+                           (lambda () (fold (list (key-h 1) json-type (mark-h m)) good))
+                           (lambda () (fold (list (key-h 1) json-type (mark-h (another-mark m))) good))
+                           (lambda () (fold (list json-type) good))
+                           (lambda () (fold (list (key-h 9) json-type) good))
+                           (lambda () (fold (list (key-h 1)) good))
+                           (lambda () (fold (list (key-h 1) json-type)
+                                            (string-append "{\"tags\":[\"" (make-string 20000 #\a) "\"]}")))
+                           (lambda () (fold (list (key-h 1) json-type) "{nope"))
+                           (lambda () (fold (list (key-h 1) json-type) "{\"tags\":[1]}"))))))))))
+
 ;; with-fault-rig : String (Rig-call (Any -> Void) -> A) -> A
 ;; with-rig's file and router, each runner raising the condition FAULT!
 ;; last set (none: it runs the job), as the database or a deadline would.

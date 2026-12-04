@@ -15,6 +15,9 @@
 ;;;   with a body     db-write-with-body-as: the key checked in a read job
 ;;;                   before the Reader, the time read after it, the key
 ;;;                   checked again in the write job; db_ms the two jobs' sum
+;;;   a read with a   db-read-with-body-as (slice 12): the key checked in one
+;;;   body            read job before the Reader, then the answer of its
+;;;                   data with no second job; no last_used; the note
 ;;;
 ;;; Stand-in handlers call db-read-as and db-write-as as the routes do.
 ;;; Clocks are fixed; accounts and keys go in through the store's own
@@ -1016,19 +1019,46 @@
                           (let ((never (moving-reader note! wall)))
                             (problem-res 'invalid_request))))))
 
-(test-equal "with-body: what prepare answers that is neither a Reader nor a response raises, with no job"
-  '(raised (prepare))
+(test-equal "with-body: what prepare answers that is neither a Reader nor a response is db-write-with-body-as's assertion violation, with no job"
+  '((db-write-with-body-as "prepare answers a Reader or a response" (neither)) (prepare))
   (attempt
    (lambda ()
      (with-login-store "body-neither.db"
        (lambda (s)
          (let-values (((app trace) (body-app s (step-clock 0 1) (lambda (req note! wall) 'neither))))
-           (let* ((r (guard (e ((assertion-violation? e) 'raised))
+           (let* ((r (guard (e ((and (assertion-violation? e) (who-condition? e) (message-condition? e))
+                                (list (condition-who e) (condition-message e)
+                                      (if (irritants-condition? e) (condition-irritants e) '())))
+                               (#t 'other))
                        (in-host (lambda ()
                                   (app (make-test-req 'PUT "/x" (list (bearer (secret-of 1)))))))
                        'no-raise))
                   (t (trace)))
              (list r t))))))))
+
+;; The review's M3: what plan-of answers that is no plan.
+(test-equal "with-body: what plan-of answers that is no plan is db-write-with-body-as's assertion violation, after the key's read job and the Reader, with no write job"
+  '((db-write-with-body-as "plan-of answers a make-plan" (no-plan)) (read reader))
+  (attempt
+   (lambda ()
+     (with-login-store "body-no-plan.db"
+       (lambda (s)
+         (let* ((trace '())
+                (note! (lambda (e) (set! trace (cons e trace))))
+                (app (lambda (req)
+                       (db-write-with-body-as
+                        (lambda (job) (note! 'read) ((store-reader s) job))
+                        (lambda (job) (note! 'write) ((store-writer s) job))
+                        (step-clock 0 1) (lambda () now0) req
+                        (lambda () (lambda () (note! 'reader) 'data))
+                        (lambda (data now) 'no-plan))))
+                (r (guard (e ((and (assertion-violation? e) (who-condition? e) (message-condition? e))
+                              (list (condition-who e) (condition-message e)
+                                    (if (irritants-condition? e) (condition-irritants e) '())))
+                             (#t 'other))
+                     (in-host (lambda () (app (make-test-req 'PUT "/x" (list (bearer (secret-of 1)))))))
+                     'no-raise)))
+           (list r (reverse trace))))))))
 
 (test-equal "with-body: the Reader's response is the answer: the key's read job, no write job, nothing written"
   '(415 "unsupported_media_type" (prepare read reader) #f)
@@ -1159,6 +1189,189 @@
                                      'PUT "/x" (list (bearer (secret-of n))) "{}")))
                     (append (status+code a) (list (answer-header a "x-refused") (list (reads) (writes)))))))))
           '(1 9)))))
+
+;;; db-read-with-body-as: the key checked before the body, in the one read job
+
+;; ReadTrace : what one request did, oldest first: prepare, read (a job
+;; handed to the read runner), reader (the Reader was called), and
+;; (answer DATA).
+
+;; read-body-app : Store Clock (Req (Any -> Void) -> (U Res Reader)) -> (values Handler (-> ReadTrace))
+;; A stand-in read with a body, through db-read-with-body-as on S: its
+;; read runner S's reader, noting each job; PREPARE-OF making what prepare
+;; answers, of the request and the noter. Its answer notes its data and
+;; answers 200 {"data": DATA}.
+(define (read-body-app s clock prepare-of)
+  (let* ((trace '())
+         (note! (lambda (e) (set! trace (cons e trace))))
+         (read (lambda (job) (note! 'read) ((store-reader s) job)))
+         (answer (lambda (data) (note! (list 'answer data)) (make-json-res 200 (list (cons "data" data))))))
+    (values (lambda (req)
+              (db-read-with-body-as read clock req
+                                    (lambda () (note! 'prepare) (prepare-of req note!))
+                                    answer))
+            (lambda () (reverse trace)))))
+
+;; data-reader : Req (Any -> Void) -> Reader     a Reader that notes itself and answers "the-data"
+(define (data-reader req note!) (lambda () (note! 'reader) "the-data"))
+
+;; read-body-try : String (Listof Header) PrepareOf -> (List Status Code ReadTrace)
+;; POST /x with HEADERS through read-body-app on a fresh seeded file NAME.
+(define (read-body-try name headers prepare-of)
+  (attempt
+   (lambda ()
+     (with-login-store name
+       (lambda (s)
+         (let-values (((app trace) (read-body-app s (step-clock 0 1) prepare-of)))
+           (let ((a (exchange app 'POST "/x" headers "{}")))
+             (append (status+code a) (list (trace))))))))))
+
+(test-equal "read-with-body: a good key: prepare, the key's one read job, the Reader, then the answer of its data; 200"
+  (list 200 '(("data" . "the-data")) (list 'prepare 'read 'reader (list 'answer "the-data")))
+  (attempt
+   (lambda ()
+     (with-login-store "read-body-ok.db"
+       (lambda (s)
+         (let-values (((app trace) (read-body-app s (step-clock 0 1) data-reader)))
+           (let ((a (exchange app 'POST "/x" (list (bearer (secret-of 1))) "{}")))
+             (list (answer-status a) (answer-json a) (trace)))))))))
+
+(test-equal "read-with-body: no last_used is set: key 1's stays null and key 4's two days old, while the Reader runs and after; one job each, on the read runner"
+  (list (list 200 #f #f 1) (list 200 (- now0 (* 2 day)) (- now0 (* 2 day)) 1))
+  (attempt
+   (lambda ()
+     (map (lambda (n)
+            (with-login-store (string-append "read-body-touch-" (number->string n) ".db")
+              (lambda (s)
+                (let-values (((read reads) (counting (store-reader s))))
+                  (let* ((seen 'unseen)
+                         (look (lambda ()
+                                 (set! seen ((store-reader s)
+                                             (lambda (tx) (key-last-used (key-by-hash tx (key-hash (secret-of n)))))))))
+                         (a (exchange (lambda (req)
+                                        (db-read-with-body-as read (step-clock 0 1) req
+                                                              (lambda () (lambda () (look) "the-data"))
+                                                              (lambda (d) (make-res 200 '() #f))))
+                                      'POST "/x" (list (bearer (secret-of n))) "{}")))
+                    (list (answer-status a) seen (lu s n) (reads)))))))
+          '(1 4)))))
+
+(for-each
+ (lambda (case)
+   (test-equal (string-append "read-with-body: " (car case)
+                              ": 401 from the one read job, the Reader never called")
+     '(401 "unauthorized" (prepare read))
+     (read-body-try "read-body-key.db" (list (bearer (cdr case))) data-reader)))
+ (list (cons "a well-shaped key in no row" (secret-of 9))
+       (cons "a revoked key" (secret-of 2))))
+
+(for-each
+ (lambda (case)
+   (test-equal (string-append "read-with-body: " (car case) ": 401, prepare never called, no job")
+     '(401 "unauthorized" ())
+     (read-body-try "read-body-shape.db" (cdr case) data-reader)))
+ (list (list "no Authorization")
+       (list "capital hex" (bearer (upcase-hex (secret-of #xAB))))
+       (list "two keys" (bearer (secret-of 1)) (bearer (secret-of 1)))))
+
+(test-equal "read-with-body: prepare's response is the answer: no job, the Reader never called"
+  '(400 "invalid_request" (prepare))
+  (read-body-try "read-body-prepare.db" (list (bearer (secret-of 1)))
+                 (lambda (req note!)
+                   (let ((never (data-reader req note!)))
+                     (problem-res 'invalid_request)))))
+
+(test-equal "read-with-body: the Reader's response is the answer, after the key's one read job; the answer never called"
+  '(415 "unsupported_media_type" (prepare read reader))
+  (read-body-try "read-body-reader-res.db" (list (bearer (secret-of 1)))
+                 (lambda (req note!) (lambda () (note! 'reader) (problem-res 'unsupported_media_type)))))
+
+(test-equal "read-with-body: what prepare answers that is neither a Reader nor a response is db-read-with-body-as's assertion violation, with no job"
+  '((db-read-with-body-as "prepare answers a Reader or a response" (neither)) (prepare))
+  (attempt
+   (lambda ()
+     (with-login-store "read-body-neither.db"
+       (lambda (s)
+         (let-values (((app trace) (read-body-app s (step-clock 0 1) (lambda (req note!) 'neither))))
+           (let* ((r (guard (e ((and (assertion-violation? e) (who-condition? e) (message-condition? e))
+                                (list (condition-who e) (condition-message e)
+                                      (if (irritants-condition? e) (condition-irritants e) '())))
+                               (#t (list 'other (describe e))))
+                       (in-host (lambda () (app (make-test-req 'POST "/x" (list (bearer (secret-of 1)))))))
+                       'no-raise))
+                  (t (trace)))
+             (list r t))))))))
+
+;; read-body-line : Store PrepareOf (Listof Header) String -> (U String Any)
+;; The one request line of POST /x with HEADERS and BODY through
+;; read-body-app on S, inside wrap-app with a 50 ms deadline and
+;; wrap-request-log, the two sharing a clock of 0, 10, 20 ...
+(define (read-body-line s prepare-of headers body)
+  (attempt
+   (lambda ()
+     (let* ((lines '())
+            (clock (step-clock 0 10))
+            (app (let-values (((app trace) (read-body-app s clock prepare-of))) app))
+            (h (wrap (wrap-app app (lambda (l) #f) 50)
+                     (wrap-request-log (lambda (l) (set! lines (cons l lines))) clock))))
+       (exchange-bytes h (request-bytes 'POST "/x" headers body) 1000)
+       (if (= (length lines) 1) (car lines) (list 'lines lines))))))
+
+(define (post-line status ms db-ms account)
+  (string-append "request method=POST path=/x status=" status " ending=written ms=" ms
+                 " db_ms=" db-ms " account=" account " address=-"))
+
+(test-equal "read-with-body: the line has the key's account and the one job's db_ms"
+  (post-line "200" "30" "10" acct-a-text)
+  (with-login-store "read-body-ms.db"
+    (lambda (s) (read-body-line s data-reader (list (bearer (secret-of 1))) "{}"))))
+
+(test-equal "read-with-body: the Reader's response logs the account the read job found, and its db_ms"
+  (post-line "415" "30" "10" acct-a-text)
+  (with-login-store "read-body-ms-415.db"
+    (lambda (s) (read-body-line s (lambda (req note!) (lambda () (problem-res 'unsupported_media_type)))
+                                (list (bearer (secret-of 1))) "{}"))))
+
+(test-equal "read-with-body: a key the read job refused logs - and its db_ms; the Reader is never called"
+  (post-line "401" "30" "10" "-")
+  (with-login-store "read-body-ms-401.db"
+    (lambda (s) (read-body-line s (lambda (req note!) (lambda () (error 'reader "never called")))
+                                (list (bearer (secret-of 9))) "{}"))))
+
+(test-equal "read-with-body: a deadline while the Reader waits goes on to wrap-timeout, a 504; the line has the account and the read job's db_ms"
+  (post-line "504" "30" "10" acct-a-text)
+  (with-login-store "read-body-504.db"
+    (lambda (s) (read-body-line s (lambda (req note!) (lambda () (sleep-ms 500) "the-data"))
+                                (list (bearer (secret-of 1))) "{}"))))
+
+(test-equal "read-with-body: a body past the cap raises the body's 413 from the Reader, which goes on as it was raised; the line has the account"
+  (post-line "413" "30" "10" acct-a-text)
+  (with-login-store "read-body-413.db"
+    (lambda (s) (read-body-line s (lambda (req note!)
+                                    (lambda () (((wrap-json-body 16) (lambda (r) "the-data")) req)))
+                                (list (bearer (secret-of 1)) (cons "Content-Type" "application/json"))
+                                "{\"a\": \"a long value past the cap\"}"))))
+
+(test-equal "read-with-body: the read job reaches neither the request nor the secret, and holds the hash; it is the only job"
+  '((read #f #f #t))
+  (attempt
+   (lambda ()
+     (with-login-store "read-body-jobs.db"
+       (lambda (s)
+         (let* ((jobs '())
+                (hash (key-hash (secret-of 1)))
+                (app (lambda (req)
+                       (db-read-with-body-as
+                        (lambda (job) (set! jobs (cons (cons 'read job) jobs)) ((store-reader s) job))
+                        (step-clock 0 1) req
+                        (lambda () (lambda () "the-data"))
+                        (lambda (d) (make-res 200 '() #f))))))
+           (exchange app 'POST "/x" (list (bearer (secret-of 1))) "{}")
+           (map (lambda (j)
+                  (list (car j) (reaches? (cdr j) req?)
+                        (reaches? (cdr j) (secret-string? (secret-of 1)))
+                        (reaches? (cdr j) (lambda (x) (and (bytevector? x) (bytevector=? x hash))))))
+                (reverse jobs))))))))
 
 (when (and store (not (pair? store))) (close-test-store! store))
 

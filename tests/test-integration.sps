@@ -2049,6 +2049,15 @@
 (define (tg-many n)
   (join (map (lambda (i) (string-append "tag=t" (number->string i))) (pw-iota n)) "&"))
 
+;; The fold's request over the wire (slice 12), and its answer exactly:
+;; Work, a kanji word, a heart with U+FE0F (refused), Straße, ΣΑΣ (final
+;; sigma), full-width WORK, and a word of 257 characters (refused).
+(define tg-fold-request
+  (string-append "{\"tags\":[\"Work\",\"\x65E5;\x672C;\",\"\x2764;\xFE0F;\",\"Stra\xDF;e\",\"\x3A3;\x391;\x3A3;\","
+                 "\"\xFF37;\xFF2F;\xFF32;\xFF2B;\",\"a" (make-string 256 #\space) "\"]}"))
+(define tg-fold-answer
+  "{\"stored\":[\"work\",\"\x65E5;\x672C;\",null,\"stra\xDF;e\",\"\x3C3;\x3B1;\x3C2;\",\"work\",null]}")
+
 ;; observe-tags! : String -> Void
 (define (observe-tags! dir)
   (define db (string-append dir "/tags.db"))
@@ -2104,6 +2113,10 @@
         (call! ka "tg:remove" 'post "/v1/tags/remove" '() "{\"tag\":\"job\"}")
         (g! "tg:get-removed" (path (tg-id 2)))
         (call! ka "tg:restore" 'post (string-append (path (tg-id 2)) "/revisions/1/restore") (nd-match 3) #f)
+        ;; --- the fold (slice 12): what would be stored, nothing stored
+        (g! "tg:tags-before-fold" "/v1/tags")
+        (call! ka "tg:normalise" 'post "/v1/tags/normalise" '() tg-fold-request)
+        (g! "tg:tags-after-fold" "/v1/tags")
         ;; --- the second account sees none of it
         (call! kb "tg:b-tags" 'get "/v1/tags" '() #f)
         (call! kb "tg:b-by-work" 'get "/v1/nodes?tag=work" '() #f)
@@ -4338,6 +4351,14 @@
 (test-equal "tags: a restore of revision 1 brings the original tags back, as revision 4"
   (list 200 4 (vector "a" "home-life" "work"))
   (list (lg-st "tg:restore") (jget (nd-j "tg:restore") "revision") (tg-tags "tg:restore")))
+
+(test-equal "tags: POST /v1/tags/normalise with words past ASCII is 200 with exactly each word's stored form or null, in the order sent, as UTF-8; no Techo-Mark, ETag or Cache-Control; nothing stored: the tags list is as it was"
+  (list 200 tg-fold-answer "application/json" #f #f #f #t)
+  (list (lg-st "tg:normalise") (and (lg-ok? "tg:normalise") (lg-text (obs "tg:normalise")))
+        (nd-h "tg:normalise" "content-type") (nd-h "tg:normalise" "techo-mark") (nd-h "tg:normalise" "etag")
+        (nd-h "tg:normalise" "cache-control")
+        (and (list? (tg-pairs "tg:tags-before-fold")) (pair? (tg-pairs "tg:tags-before-fold"))
+             (equal? (tg-pairs "tg:tags-after-fold") (tg-pairs "tg:tags-before-fold")))))
 
 (test-equal "tags: the second account sees none of these tags in GET /v1/tags and nothing under ?tag="
   '(200 () 200 () 200 ())

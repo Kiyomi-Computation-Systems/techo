@@ -237,3 +237,19 @@ For the API:
   a bad one or two is a `400` `invalid_request` before any job.
 - **One more code: `restored`, `412`.** A bare `412` is still
   `precondition_failed`.
+
+## Amendment, 2026-12-04: a POST that asks and changes nothing
+
+- **`POST /v1/tags/normalise` is no command.** It answers each sent tag's
+  stored form, or `null`, and writes nothing (slice 12, issue 33). It is a
+  `POST` only because it needs a body: a query string would turn a `+`
+  into a space and bad UTF-8 into U+FFFD, for exactly the words it exists
+  for, and would put them in a proxy's log.
+- **Its answer is `{"stored": [...]}`,** in the order sent: not `tags`,
+  which everywhere else is a sorted set, and not `items`, for it is no
+  page: the request's 50 bound it.
+- **It gives no reason for a refusal,** so the order of the fold's checks
+  stays out of the API.
+- **It ignores the headers a write judges** (`If-Match`,
+  `Techo-Request-Id`, `Techo-Mark`) and shows no `Techo-Mark`: its answer
+  reads nothing from the database.

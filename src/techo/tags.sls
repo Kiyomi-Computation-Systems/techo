@@ -8,6 +8,8 @@
 ;;;   filter-tags         the list's ?tag= values
 ;;;   parse-rename-body   a rename's {"from","to"}
 ;;;   parse-remove-body   a removal's {"tag"}
+;;;   parse-normalise-body
+;;;                       the fold's {"tags"}: each word's stored form or #f, in order
 ;;;   tags->json          a snapshot's tags as text
 ;;;   json->tags          a snapshot's text read back, as stored
 ;;;
@@ -41,7 +43,7 @@
   (export tag-cap tag-length-cap tag-raw-cap tag-step-cap tag-step-bytes
           tag-filter-cap
           normalise-tag request-tags filter-tags tags->json json->tags
-          parse-rename-body parse-remove-body)
+          parse-rename-body parse-remove-body parse-normalise-body)
   (import (rnrs)
           (only (jsonparse easy) string->json json->string)
           (only (techo chars) allowed-char? space-char? invisible-char? private-use-char?
@@ -241,6 +243,27 @@
     (if (object-of? x 1)
         (let ((tag (member-value x "tag")))
           (if (given? tag) (normalise-tag tag) 'invalid))
+        'invalid))
+
+  ;; parse-normalise-body : Any -> (U (Listof (U String #f)) 'invalid)
+  ;; The fold's JSON (POST /v1/tags/normalise), as the reader gives it:
+  ;; exactly the member tags, a JSON array of at most tag-cap entries,
+  ;; counted as sent before any is read, each a string. Each entry's
+  ;; stored form, normalise-tag's of it alone, or #f where normalise-tag
+  ;; refuses it: one for each entry, in the order sent, duplicates kept;
+  ;; [] is '(). A string over tag-raw-cap characters is #f, unread.
+  ;; 'invalid for anything else: another member, the member missing or
+  ;; twice, a value that is no array, more than tag-cap entries, an entry
+  ;; that is no string, what is no object. Never raises.
+  (define (parse-normalise-body x)
+    (if (object-of? x 1)
+        (let ((v (member-value x "tags")))
+          (if (and (vector? v) (<= (vector-length v) tag-cap))
+              (let ((sent (vector->list v)))
+                (if (for-all string? sent)
+                    (map (lambda (t) (let ((s (normalise-tag t))) (if (eq? s 'invalid) #f s))) sent)
+                    'invalid))
+              'invalid))
         'invalid))
 
   ;;; A snapshot's tags

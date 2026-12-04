@@ -875,6 +875,22 @@ it.
 - **Rule:** a test that needs a mark of some shape sets it
   (`set-restore-mark!`), and never derives it from a fresh file's.
 
+## `run-read` inside a handler under test answers a 500
+
+- **What:** `tests/http-support.sls`'s `run-read` and `run-write` open a
+  test host of their own. Called inside a handler or a Reader that
+  `exchange` is serving, the handler raises and the answer is a `500`.
+- **Rule:** inside a handler under test, call the store's reader
+  directly: `(store-reader s)`.
+
+## The JSON reader refuses half a surrogate pair
+
+- **What:** `"\ud800"` alone, or `"\udc00"`, in any string of a body:
+  jsonparse raises "invalid-surrogate", and the route answers `400`
+  `invalid_json` for the whole request. A whole pair is one character.
+- **Rule:** no string a route is handed holds a lone surrogate; a test of
+  one expects `invalid_json`, not a refused word.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

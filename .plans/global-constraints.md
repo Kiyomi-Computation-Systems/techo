@@ -246,8 +246,9 @@ disagree, the record wins and this file gets fixed.
 - **Login is rate-limited before any hashing** (ADR-0006).
 - **A key is hashed on the loop's thread, and only its hash enters a job** (ADR-0006,
   amended 2026-11-24).
-- **A route reaches the database only through `db-read-as`, `db-write-as` and
-  `db-write-with-body-as`,** which check the key in the request's own job. Only `techo.sps` names `db-read` and
+- **A route reaches the database only through `db-read-as`, `db-write-as`,
+  `db-write-with-body-as` and `db-read-with-body-as`** (ADR-0006, amended
+  2026-12-04), which check the key in the request's own job. Only `techo.sps` names `db-read` and
   `db-write` (ADR-0006, amended).
 - **A refusal leaves a job as `&refusal`,** which holds a code and an account id and
   nothing of the request (ADR-0006, amended).
@@ -413,3 +414,21 @@ disagree, the record wins and this file gets fixed.
 - **A cursor's last 16 digits are `mark->string` of its mark.**
 - **The guide's rules for a client are the reference client's,** as for
   request IDs: a rule changes there first, and the model must hold it.
+
+## The tags' normalise route (slice 12; ADR-0002 and 0006, amended 2026-12-04)
+
+- **It writes nothing and takes no write job:** one read job, the key's
+  check, and no `last_used`.
+- **Its answer is `normalise-tag`'s, word by word:** the one function a
+  write and a rename use. No second fold, no reason.
+- **The entries are counted before any is read,** and folded on the loop's
+  thread. **It folds every word,** where a write stops at the first it
+  refuses: about 9 ms for the worst 16 KiB (ADR-0006, amended).
+- **`db-read-with-body-as` is only for an answer made from the body
+  alone,** the same for every account: it hands its answer no account and
+  no transaction.
+- **It is not `marked`:** no `Techo-Mark`.
+- **The fold of every code point is pinned by two digests** in
+  `tests/test-tags.sps`: each alone, and each after a letter, where a mark
+  composes and a rule of place (the final sigma) shows. A change there is a broken promise of the guide's,
+  the owner's to rule on, never a number to update.

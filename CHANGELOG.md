@@ -170,6 +170,8 @@ Each release's changes. Dates are UTC.
   that is not the database's is refused, `restored` (412), and nothing is
   written: after a restore from a backup a held revision can no longer
   land on another device's edit. See "The restore mark" in `docs/api.md`.
+- `POST /v1/tags/normalise` answers what each sent tag would be stored
+  as, or `null` for one Techo refuses, and stores nothing.
 
 ### Changed
 
