@@ -168,6 +168,11 @@ takes no `If-Match` and keeps no copy.
 
 Neither the title nor the body may hold the character U+0000.
 
+**"Kept as sent" is a promise about the server.** Another client may store a
+value in a form that cannot hold all of it, such as a title without spaces
+at its ends or a body that ends in a newline, and send that form with its
+next change. Do not rely on another client to keep your exact bytes.
+
 ### The revision is the ETag
 
 - Every answer that holds a node has `ETag: "7"`, the revision in quotes.
