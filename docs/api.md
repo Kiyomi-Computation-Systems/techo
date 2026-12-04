@@ -156,7 +156,7 @@ takes no `If-Match` and keeps no copy.
 | `props` | What is particular to the kind: a Task's status, a Contact's details. See [props](#props-by-kind). 4,096 bytes at most. |
 | `tags` | Short labels, at most 50: a list, sorted, `[]` for none. Techo stores each in one form. See [tags](#tags). |
 | `revision` | 1 when made, one more after every write, every change of state, every move, every Task command, and every rename or removal of a tag it carries. |
-| `created`, `updated` | [Times](#times). |
+| `created`, `updated` | [Times](#times). `updated` changes only when `revision` does. |
 
 Neither the title nor the body may hold the character U+0000.
 
@@ -738,6 +738,8 @@ becomes `-`. Then spaces are trimmed from both ends, and each run of spaces
 inside is made one `-`. A `-` you send stays, and so does a run of dashes:
 `a––b` is `a--b`.
 
+**A stored tag, sent again, is stored as it is.**
+
 A space is an ordinary space, a no-break space, an ideographic space, or one
 of the typographic spaces (en, em, thin, hair and their kind). A tab is no
 space: it is refused.
@@ -761,6 +763,9 @@ These are a `400`:
 
 Only the first character counts: `e` and U+0301 is `é`, and `कः` keeps its
 mark.
+
+A later Techo may take more of these characters. It never refuses a tag
+this one takes, and stores it the same.
 
 **The invisible characters are a fixed list, and some emoji pay for it.**
 `❤️` is U+2764 and U+FE0F, and U+FE0F is on the list. **Strip U+FE0F before
@@ -845,8 +850,11 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
 - It changes nodes in every state, trashed ones too.
 - No `If-Match`: it names no one node. `If-Match` or `If-None-Match` is a
   `400`.
-- The body is exactly `{"from", "to"}` or `{"tag"}`, at most 16 KiB. A `from`
-  and `to` that are one tag once stored are a `400`.
+- The body is exactly `{"from", "to"}` or `{"tag"}`, at most 16 KiB. Each is
+  folded as a node's tags are. A `from` and `to` that are one tag once
+  stored are a `400`.
+- Each node it changes gets one more revision and a `tags` item in
+  [the feed](#changes).
 - **Sending it twice is safe.** A tag no node carries answers
   `{"renamed":0,"left":0}` or `{"removed":0,"left":0}`, never a `404`.
 - It answers `200`, with no `ETag`.
@@ -987,7 +995,7 @@ curl -H "Authorization: Bearer $KEY" \
 - `items`: the changes after the cursor, in `seq` order. Every change is
   there, whatever state its node is in now.
 - `cursor`: pass it as the next `after`. **It is never `null`.** An empty
-  page gives your `after` back.
+  page gives your `after` back. It is at most 255 characters.
 - `latest.seq`: the newest change's `seq`, read at the same moment as the
   items. It is a number, not a cursor.
 
