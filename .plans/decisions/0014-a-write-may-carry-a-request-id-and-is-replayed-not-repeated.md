@@ -117,3 +117,14 @@ Plan: [the slice 10 plan](../2026-11-30-slice-10-request-id.md)
   third of a millisecond a write (the plan's review, measured).
 - **Not covered:** a key's regenerate and revoke, and login. They make no
   change row.
+
+## Amendment, 2026-12-03: the request ID and the restore mark
+
+- **The ID is judged before the mark** (ADR-0015): a replay, and
+  `request_id_reused`, stand whatever mark a copy sends.
+- **A write refused as `restored` keeps no ID,** as every refusal; its
+  answer carries the echo.
+- **The mark is no part of what makes two sends one request.**
+- **A client's rule 3 narrows:** a refusal, and every other answer,
+  settles a request only when it shows the mark the request is now sent
+  with.

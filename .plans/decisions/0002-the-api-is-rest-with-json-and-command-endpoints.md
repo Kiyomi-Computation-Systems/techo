@@ -229,3 +229,11 @@ For the API:
    ignores one it does not know.
 6. **A write's order of checks is promised:** `404`, `412`, `wrong_state`,
    `kind_fixed`, the props' refusals.
+
+## Amendment, 2026-12-03: the restore mark
+
+- **One more header, both ways: `Techo-Mark`,** 16 lower-case hex digits
+  (ADR-0015). On answers it is the file's; on a write it is optional, and
+  a bad one or two is a `400` `invalid_request` before any job.
+- **One more code: `restored`, `412`.** A bare `412` is still
+  `precondition_failed`.

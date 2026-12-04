@@ -15,7 +15,14 @@
 ;;; limits, upgrade (a server before this slice, then the new build on the
 ;;; same data: the client before the covered rule, and with it) and
 ;;; reused (a wrong client that sends a used ID on another request), the
-;;; named traces.
+;;; named traces. Then slice 11's restore runs, with one restore and the
+;;; client's marks: depth-restore-replace, depth-restore-create and
+;;; depth-restore-link (every trace to a depth, the client keeping every
+;;; request), and restore-hole (the plan's hole on the right server),
+;;; restore-clients (each wrong client's shortest trace: any-mark,
+;;; landed-any-mark, kept-any-mark and its unlink's mirror, one-mark,
+;;; no-reread) and restore-limits (a client that sends no mark), the named
+;;; traces. Only these six files show a mark; the others are as they were.
 ;;;
 ;;; The format, "techo-request-traces/1". Names are plain; null is JSON
 ;;; null; a node or a request ID is a string ("A", "x1").
@@ -31,8 +38,17 @@
 ;;;             as v2 until the upgrade step). client: the client's
 ;;;             variants (no-covered-rule: the client before the covered
 ;;;             rule; reuse-id: a wrong client; pipeline: a client that
-;;;             sends a replace before its node's create is answered), and
-;;;             give-up where the user may give a request up. contract: the client's flag at the
+;;;             sends a replace before its node's create is answered; and
+;;;             slice 11's, in the restore runs alone: no-mark, a client
+;;;             that sends no mark and reads none; one-mark, one mark for
+;;;             its whole copy, from any answer; any-mark, any answer
+;;;             settles a request whatever its mark; landed-any-mark and
+;;;             kept-any-mark, an applied answer, a replay or a found, or a
+;;;             link's kept answer, settles one whatever its mark; no-reread,
+;;;             a client that takes a new mark for the file's and sends its
+;;;             old revisions with it unread), and give-up where the user
+;;;             may give a request up. properties: S2m, S4m, S6, S6k and R2
+;;;             too, in a restore run (tests/request-model.sls names them). contract: the client's flag at the
 ;;;             start, set, clear or fresh (clear, and nothing sent yet)
 ;;;   node      {"node", "kind", "revision", "state", "parent", "content":
 ;;;              [mark]}: revision null for a node never made; content the
@@ -110,6 +126,54 @@
 ;;;     {"step": "merge", "id", "head", "request"}  rule 4's merge, of the
 ;;;                                         412'd request ID, at the head
 ;;;     {"step": "next", "request"}         the script's next intent frozen
+;;;
+;;; The marks (slice 11), in the restore runs' files alone. A mark is
+;;; named: m0 the file's as the run starts, m1 the one a restore gives it,
+;;; a mark it never had; none for a copy sent with no Techo-Mark. A client
+;;; that replays a trace names the real Techo-Mark texts so, by their order
+;;; of first appearance in the run (the first it reads is m0, the next m1).
+;;;   answer, lookup    + "mark": the file's mark when the server made the
+;;;                     answer, as Techo-Mark shows it; a refusal of a copy
+;;;                     whose mark is not the file's is status 412, code
+;;;                     restored: nothing written, no ID kept, and its mark
+;;;                     the file's, not the copy's
+;;;   belief            + "mark": the mark the request's copies are now sent
+;;;                     with, or lost: its base was lost to a restore (it is
+;;;                     never, and merged as after a 412), or it was given up
+;;;                     while sent with another mark
+;;;                     ("lost"); or "check m1": held back after a sync
+;;;                     that read m1, neither sent nor merged until an
+;;;                     answer showing m1, or the lookup, settles it
+;;;   end               + "mark": the file's mark at the end
+;;;   step, in these files:
+;;;     {"step": "send", "id", "mark"}     the copy carries MARK, or none
+;;;     {"step": "arrive", "id", "mark", "answer"}    the copy's mark, and
+;;;                                         the answer's within it
+;;;     {"step": "arrive_reused", "id", "how", "mark", "answer"}
+;;;     {"step": "drop", "id", "mark"}  {"step": "drop_reused", "id", "how", "mark"}
+;;;     {"step": "reuse", "id", "how", "mark", "request"}
+;;;     {"step": "read", "node", "head", "mark"}  the read's mark
+;;;     {"step": "merge", "id", "head", "mark", "request"}  the head's read's
+;;;     {"step": "restore", "mark"}         the server is put back to the
+;;;                                         start, a backup's, and the file
+;;;                                         takes MARK, one it never had
+;;;                                         (to replay it: take a `techo
+;;;                                         backup` before step 1, and read
+;;;                                         the file's mark, m0, before
+;;;                                         step 1 too: a trace may begin
+;;;                                         with the restore and then send
+;;;                                         a copy with m0)
+;;;     {"step": "sync", "mark", "reads": [{"node", "head"}]}  an answer
+;;;                                         showed a mark not the one the
+;;;                                         client synced to: it reads each
+;;;                                         node it has a request on, all
+;;;                                         from one file, whose mark is
+;;;                                         MARK, and sends each held write
+;;;                                         again with it when its read is
+;;;                                         its base (else it is lost, and
+;;;                                         merged); deliver and lose show
+;;;                                         the answer's mark, ask and probe
+;;;                                         the lookup's
 (import (rnrs)
         (only (jsonparse easy) json->string)
         (request-traces))

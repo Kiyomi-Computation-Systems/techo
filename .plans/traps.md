@@ -846,6 +846,35 @@ it.
 - **Rule:** run nothing else in the directory while one is in place, or put
   the mutated copy in a directory placed first on `--libdirs`.
 
+## A program dies at expansion on a name no import provides
+
+- **What:** `(import (rnrs))` and a call of `no-such-procedure` under a
+  `guard`: Chez prints "attempt to reference unbound identifier" and exits
+  255 before the program's first line runs. No test is named.
+- **Rule:** to watch a test fail for an export that does not exist yet,
+  export a wrong stub first.
+
+## A helper defined lower in a program is undefined when a test above calls it
+
+- **What:** a top-level form that calls `f`, where `f` calls `g` defined
+  further down, raises "attempt to reference undefined variable". Under a
+  suite's `attempt` it is a plain FAIL with nothing to say why.
+- **Rule:** define a suite's helpers above the first test that uses them.
+
+## `grep -c` exits 1 when it counts none
+
+- **What:** `grep -c zzz file && next` prints `0` and never runs `next`.
+- **Rule:** in a chain that must go on, end the count with `;`, not `&&`.
+
+## A file's first restore mark is random, and may have no letter
+
+- **What:** migration 10 seeds a random mark. About one in 1,150 has only
+  the digits 0 to 9 in its 16 hex digits (the first is always 0 to 7), and is its own upper case. A
+  test that upper-cased the file's mark to make a bad one passed and
+  failed by the file.
+- **Rule:** a test that needs a mark of some shape sets it
+  (`set-restore-mark!`), and never derives it from a fresh file's.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`

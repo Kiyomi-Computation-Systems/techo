@@ -3,7 +3,8 @@
 ;;; (the plan's "The protocol, modelled and verified", layer 1). A world is
 ;;; a server, the wire, the reference client of (request-client), a peer,
 ;;; and the budgets that bound them. tests/test-request-model.sps runs it,
-;;; and (request-traces) exports its traces. Test-only: it lives in tests/.
+;;; tests/test-request-mark.sps runs it with a restore (slice 11), and
+;;; (request-traces) exports its traces. Test-only: it lives in tests/.
 ;;; Pure: no clock, no file, no SQLite.
 ;;;
 ;;; The server decides with the real functions from src/, called, not
@@ -14,8 +15,14 @@
 ;;; storage is modelled: each node's revision, state, parent and content,
 ;;; the links, and the change rows, each with the ID on it.
 ;;;
-;;; The world: (server wire client judged budgets ghost mode)
-;;;   server   (nodes links changes memo)
+;;; Slice 11 adds the file's restore mark: the server holds one, a restore
+;;; gives it one it never had (m0 at the start, then m1, m2), every answer
+;;; made in a job carries it, and a copy may carry one (see server-receive
+;;; for the order it is judged in). The client keeps its marks
+;;; ((request-client)'s M1 to M4) and syncs.
+;;;
+;;; The world: (server wire client judged budgets ghost mode outside sent backup)
+;;;   server   (nodes links changes memo mark)
 ;;;     nodes    each (sym rev state parent content kind); rev #f for a
 ;;;              node never made; content the marks of the writes in its
 ;;;              lineage, a0 for the start's, p1 p2 p3 for the peer's, a
@@ -26,13 +33,17 @@
 ;;;              request that made it, peer or start; BLIND, a ghost, why a
 ;;;              client's write that made it was blind (S3), or #f
 ;;;     memo     V4's remembered refusals, (id . code)
-;;;   wire     sorted: (copy id), a copy of request ID on its way to the
-;;;            server; (answer id answer epoch), its answer on the way
-;;;            back, judged at EPOCH
+;;;     mark     the file's restore mark
+;;;   wire     sorted: (copy id [mark]), a copy of request ID on its way to
+;;;            the server; (answer id answer epoch [mark]), its answer on
+;;;            the way back, judged at EPOCH; MARK the copy's, left out when
+;;;            it is m0 (so a trace from before slice 11 reads as it did),
+;;;            none from a client that sends none
 ;;;   client   (request-client)'s Client: every part of it is durable
 ;;;   judged   sorted (id . epoch): the latest epoch an answer the client
-;;;            received for ID was judged at. A ghost for the scheduler's
-;;;            fairness, never read by the client
+;;;            received for ID was judged at; ((id mark) . epoch) for its
+;;;            copies with a mark not m0, another message. A ghost for the
+;;;            scheduler's fairness, never read by the client
 ;;;   budgets  (peer losses restarts restores give-ups upgrades) left
 ;;;   ghost    sorted (id . ids): for a request a merge froze, the client's
 ;;;            own requests that had landed on its node then, and that the
@@ -46,10 +57,13 @@
 ;;;            build), which S1's "changes the server twice" does not owe.
 ;;;            They are exactly the client's rows with no ID on them, so it
 ;;;            parts no worlds; it is kept so as not to lean on that
+;;;   sent     a ghost, sorted (id . mark): every copy sent with a mark not
+;;;            m0 (S6's); empty in a run with no restore
 ;;; The epoch is the count of change rows: every change to the server makes
 ;;; one (V4's memo aside). The clock, which an answer is judged at, is the
 ;;; epoch, plus one once the run's old build was upgraded: an upgrade
-;;; changes every answer, so it is a change for the send bound below.
+;;; changes every answer, so it is a change for the send bound below; and a
+;;; thousand for each restore, which changes every answer too.
 ;;;
 ;;; The steps:
 ;;;   (arrive id)          a copy reaches the server, now or after any other
@@ -60,8 +74,11 @@
 ;;;   (restart)            the client restarts: every answer in flight is
 ;;;                        lost; it keeps its record (a budget)
 ;;;   (restore)            the server is put back to the start's state, a
-;;;                        backup's (rule 7's limit: a budget, 0 unless a
-;;;                        run asks for it)
+;;;                        backup's, with a mark it never had (rule 7's
+;;;                        limit: a budget, 0 unless a run asks for it)
+;;;   (sync)               slice 11's: an answer carried a mark not the one
+;;;                        the client synced to, and it reads each node it
+;;;                        has a request on (client-sync)
 ;;;   (upgrade)            the old build is replaced by the new, on the
 ;;;                        same data: nodes, links and change rows kept,
 ;;;                        the rows made while old with no ID on them (a
@@ -151,10 +168,29 @@
 ;;;        request_id_reused, a link's 200 that found it, an unlink's 404)
 ;;;        rests on one that carried the echo. A landed belief needs
 ;;;        neither: an answer that applied, or a replay, is true on any
-;;;        server (N5)
+;;;        server (N5). Nor does a never by a base lost to a restore
+;;;        (slice 11): it rests on the marks the server showed
 ;;;   R1   rule 1: a copy of the client's request is never refused as
 ;;;        reused
 ;;;   S2k  rule 3's limit: a link's request resolved kept made no change
+;;;   S2m  S2 across a restore (slice 11): a landed answer the client holds
+;;;        whose mark is the file's now is true of it; one from a file no
+;;;        longer serving is not judged (the model keeps no gone file, and
+;;;        every answer from now on carries the new mark). A never belief
+;;;        as S2. S2 itself is kept as it was: a restore breaks it at once,
+;;;        before any answer can tell the client (the limit's named trace)
+;;;   S4m  S4 across a restore: "mine" judged only when a landed answer to
+;;;        a create of the node carries the file's mark now
+;;;   R2   slice 11's order: a copy of a write that landed in the file now
+;;;        serving is never answered restored
+;;;   S6   a landed belief is kept across a restore (the owner's N9): a
+;;;        request the client believes landed, nothing of it in flight,
+;;;        made a change in the file now serving, unless no copy of it went
+;;;        out with that file's mark (or none): the restore removed it, and
+;;;        it was not sent again since
+;;;   S6k  S6's sibling for a kept belief: a request the client believes
+;;;        kept, nothing of it in flight, of which a copy went out with the
+;;;        file's mark (or none), holds a kept answer from that file
 ;;;   final  at a world with no step left, every request the client holds
 ;;;        is resolved; or is in review (uncovered, holding an answer that
 ;;;        would be final were it covered: client-review?); or did not land
@@ -165,10 +201,10 @@
   (export model-config config-ref config-scenario
           scenario-replace scenario-replace-twice scenario-create scenario-link
           scenario-move scenario-create-purged scenario-two-nodes scenario-trash-purge
-          scenario-create-replace scenario-name scenario-of-name
+          scenario-create-replace scenario-move3 scenario-states scenario-name scenario-of-name
           model-start model-next model-invariant model-final model-explore model-replay
           model-hash world-server world-wire world-client world-budgets world-ghost world-mode
-          server-nodes server-links server-changes head-view start-contract other-node reused-request
+          server-nodes server-links server-changes server-mark head-view start-contract other-node reused-request
           node-ids scenario-script scenario-peer blindness)
   (import (rnrs)
           (explore)
@@ -186,8 +222,9 @@
   ;; model-config : Scenario (Listof (Pair Symbol Any)) -> Config
   ;; A run: the scenario, then settings over the scenario's own and the
   ;; defaults: server (right, v1, v2, v3, v4, v6-none, v6-wrong, v6-purge,
-  ;; v7: the new build's), flags (the client's, '()), properties (S1 S2
-  ;; S3 S4 S5 R1), final (#t), ids (3), copies (2), peer (2), losses (1),
+  ;; v7, mark-ignored, mark-after, mark-first, mark-late: the new build's),
+  ;; flags (the client's, '()), properties (S1 S2 S3 S4 S5 R1; S2m S4m S6
+  ;; S6k R2 for a run with a restore), final (#t), ids (3), copies (2), peer (2), losses (1),
   ;; restarts (1), restores (0), give-ups (1); mode (new: the build at the start,
   ;; or old), upgrades (0), contract (the client's flag at the start: set,
   ;; clear or fresh; by-mode, set on a new build and fresh on an old one),
@@ -198,7 +235,8 @@
   (define defaults
     '((server . right) (flags . ()) (properties . (S1 S2 S3 S4 S5 R1)) (final . #t)
       (ids . 3) (copies . 2) (peer . 2) (losses . 1) (restarts . 1) (restores . 0) (give-ups . 1)
-      (mode . new) (upgrades . 0) (contract . by-mode) (upgrade-seen . #t)))
+      (mode . new) (upgrades . 0) (contract . by-mode) (upgrade-seen . #t)
+      (backup . start) (restore-mark . fresh)))
 
   ;; config-ref : Config Symbol -> Any
   (define (config-ref cfg key)
@@ -348,18 +386,43 @@
           '((put-create A P) (put-update A))
           '((trash P) (untrash P)) '()))
 
+  ;; scenario-move3 : Scenario
+  ;; A, P1, P2 and P, Projects at the top level, seen. The client moves A
+  ;; under P1, or P2 for a successor. The peer moves A itself, under P2 or
+  ;; P: so after a restore A can be at the same revision with the same
+  ;; content under another parent (the closing review's B2: a sync that
+  ;; compares revision and content alone takes it for the move's base).
+  (define scenario-move3
+    (list "move3"
+          (list (list (list 'A 1 'active #f '(a0) "project") (list 'P1 1 'active #f '() "project")
+                      (list 'P2 1 'active #f '() "project") (list 'P 1 'active #f '() "project"))
+                '() (list (start-row 4 'P) (start-row 3 'P2) (start-row 2 'P1) (start-row 1 'A)) '())
+          (list (view 'A 1 '(a0) 'active) (view 'P1 1 '() 'active) (view 'P2 1 '() 'active) (view 'P 1 '() 'active))
+          '((move A P1 P2))
+          '((move A P2) (move A P)) '()))
+
+  ;; scenario-states : Scenario
+  ;; As scenario-replace, but the peer trashes or archives A: either takes
+  ;; A to revision 2 with its content and parent, in another state. A write
+  ;; is refused on a trashed node and allowed on an archived one, so a
+  ;; replace merged onto A trashed in one file can land on A archived in
+  ;; the next (a sync that compares the base without its state).
+  (define scenario-states
+    (list "states" a-p-server a-p-views '((put-update A))
+          '((trash A) (archive A)) '()))
+
   ;; scenario-of-name : String -> Scenario
   (define (scenario-of-name name)
     (or (find (lambda (sc) (string=? (scenario-name sc) name))
               (list scenario-replace scenario-replace-twice scenario-create scenario-link
                     scenario-move scenario-create-purged scenario-two-nodes scenario-trash-purge
-                    scenario-create-replace))
+                    scenario-create-replace scenario-move3 scenario-states))
         (assertion-violation 'scenario-of-name "no such scenario" name)))
 
   ;;; The world
 
-  (define (make-world server wire client judged budgets ghost mode outside)
-    (list server wire client judged budgets ghost mode outside))
+  (define (make-world server wire client judged budgets ghost mode outside sent backup)
+    (list server wire client judged budgets ghost mode outside sent backup))
   ;; world-server : World -> Server
   ;; world-wire : World -> (Listof Item)
   ;; world-client : World -> Client
@@ -376,6 +439,22 @@
   (define (world-ghost w) (list-ref w 5))
   (define (world-mode w) (list-ref w 6))
   (define (world-outside w) (list-ref w 7))
+  ;; world-sent : World -> (Listof (Pair Symbol (U Mark 'none)))
+  (define (world-sent w) (list-ref w 8))
+  ;; world-backup : World -> (U Server #f)
+  ;; Under (backup . any), the server as the run's one (backup) step found
+  ;; it, or #f before; always #f under (backup . start).
+  (define (world-backup w) (list-ref w 9))
+
+  ;; sent-add : (Listof (Pair Symbol (U Mark 'none))) Symbol (U Mark 'none) -> (Listof ...)
+  ;; S6's ghost: the (id . mark) of every copy sent with a mark not the
+  ;; start's, a set. A copy with the start's mark is not kept: in the
+  ;; start's file S2m asks what S6 would, and so a run with no restore has
+  ;; this ghost empty, and its worlds as they were.
+  (define (sent-add sent id mark)
+    (if (or (eq? mark start-mark) (member (cons id mark) sent))
+        sent
+        (list-sort datum<? (cons (cons id mark) sent))))
 
   ;; variant : Config (U 'old 'new) -> Symbol
   ;; The server's variant that answers in MODE: the old build is v2's, a
@@ -388,14 +467,30 @@
   (define (other-node cfg node)
     (car (find (lambda (n) (not (eq? (car n) node))) (server-nodes (scenario-server (config-scenario cfg))))))
 
-  (define (make-server nodes links changes memo) (list nodes links changes memo))
+  ;; remake : Server Nodes Links Changes Memo -> Server     the same file's (S's mark)
+  (define (remake s nodes links changes memo) (list nodes links changes memo (server-mark s)))
   ;; server-nodes : Server -> (Listof (List Symbol (U Natural #f) Symbol (U Symbol #f) (Listof Symbol) String))
   ;; server-links : Server -> (Listof (List Symbol String Symbol))
   ;; server-changes : Server -> (Listof Row), newest first, Row as the header says
+  ;; server-mark : Server -> Mark
   (define (server-nodes s) (list-ref s 0))
   (define (server-links s) (list-ref s 1))
   (define (server-changes s) (list-ref s 2))
   (define (server-memo s) (list-ref s 3))
+  (define (server-mark s) (list-ref s 4))
+
+  ;; marks : (Listof Mark)     in the order the file takes them: the start's, then one a restore
+  (define marks '(m0 m1 m2 m3 m4))
+
+  ;; mark-index : Mark -> Natural
+  (define (mark-index m)
+    (let loop ((ms marks) (i 0))
+      (cond ((null? ms) (assertion-violation 'mark-index "no such mark" m))
+            ((eq? (car ms) m) i)
+            (else (loop (cdr ms) (+ i 1))))))
+
+  ;; file-of : Scenario Mark -> Server     the scenario's start, a file with MARK
+  (define (file-of sc mark) (append (scenario-server sc) (list mark)))
 
   (define (node-of s sym) (assq sym (server-nodes s)))
   (define (node-rev n) (list-ref n 1))
@@ -405,7 +500,7 @@
   (define (node-kind n) (list-ref n 5))
 
   (define (set-node s n)
-    (make-server (map (lambda (old) (if (eq? (car old) (car n)) n old)) (server-nodes s))
+    (remake s (map (lambda (old) (if (eq? (car old) (car n)) n old)) (server-nodes s))
                  (server-links s) (server-changes s) (server-memo s)))
 
   (define (row-seq r) (list-ref r 0))
@@ -423,7 +518,7 @@
 
   ;; add-row : Server Symbol String Natural (U String #f) (U Symbol #f) Symbol (U String #f) -> Server
   (define (add-row s node op rev type target maker blind)
-    (make-server (server-nodes s) (server-links s)
+    (remake s (server-nodes s) (server-links s)
                  (cons (list (+ (epoch s) 1) node op rev type target #f maker blind) (server-changes s))
                  (server-memo s)))
 
@@ -566,7 +661,7 @@
          ;; its links gone; the answer a 204, no revision
          (let* ((blind (blindness s req)) (rev (+ (node-rev n) 1))
                 (s2 (set-node s (list node rev 'purged #f '() (node-kind n)))))
-           (values (add-row (make-server (server-nodes s2)
+           (values (add-row (remake s2 (server-nodes s2)
                                          (filter (lambda (l) (not (or (eq? (car l) node) (eq? (caddr l) node))))
                                                  (server-links s2))
                                          (server-changes s2) (server-memo s2))
@@ -578,7 +673,7 @@
                 (links (if (eq? command 'link)
                            (list-sort datum<? (cons l (server-links s)))
                            (remove l (server-links s))))
-                (s2 (make-server (server-nodes s) links (server-changes s) (server-memo s))))
+                (s2 (remake s (server-nodes s) links (server-changes s) (server-memo s))))
            (values (add-row s2 node op-string (node-rev n) type target id #f) 'applied #f 1)))
         ((keep) (values s 'kept #f 0))
         (else
@@ -597,7 +692,7 @@
                      ((v6-wrong) (- (epoch s) 1))
                      ((v6-purge) (if (string=? (row-op (car (server-changes s))) "purge") #f (epoch s)))
                      (else (epoch s)))))
-      (make-server (server-nodes s) (server-links s)
+      (remake s (server-nodes s) (server-links s)
                    (map (lambda (r)
                           (if (and target (= (row-seq r) target) (not (row-id r)))
                               (list (row-seq r) (row-node r) (row-op r) (row-rev r) (row-type r)
@@ -640,14 +735,31 @@
   ;;   v6-none, v6-wrong  the stamp on no row, or on the row before
   ;;   v6-purge  no stamp on a purge's row (the review of task 10-6)
   ;;   v7  a link's revision compared (v7-command)
-  (define (server-receive v s req)
-    (let ((id (request-id req)))
+  ;; MARK is the copy's (none for a client that sends none). Slice 11: every
+  ;; answer carries the file's mark, read in the same job as its data (the
+  ;; work's: a restore never comes between); a copy whose mark is not the
+  ;; file's is refused restored, with the echo, after the request ID (a
+  ;; replay wins) and before the node: nothing written, no ID kept. A copy
+  ;; with no mark is judged as before. The wrong servers:
+  ;;   mark-ignored  the mark shown and never judged (today's build, on a write)
+  ;;   mark-after    the mark judged once the work is done and stamped
+  ;;   mark-first    the mark judged before the request ID (a replay refused)
+  ;;   mark-late     as the right one; its answers take the file's mark as
+  ;;                 they are delivered (model-next), not as they are made
+  ;; v2, a server before slice 10, judges and shows no mark.
+  (define (server-receive v s req mark)
+    (let* ((id (request-id req)) (m (server-mark s))
+           (other-mark? (and (not (memq v '(v2 mark-ignored))) (not (eq? mark 'none)) (not (eq? mark m)))))
       (define (answer kind arg stamped?)
-        (list kind arg (case v ((v2) #f) ((v3) stamped?) (else #t))))
+        (marked (list kind arg (case v ((v2) #f) ((v3) stamped?) (else #t)))
+                (if (eq? v 'v2) start-mark m)))
+      (define (restored) (answer 'refused 'restored #t))
       (cond
        ((eq? v 'v2)
         (let-values (((s2 kind arg made) (work s req)))
           (values s2 (answer kind arg #f))))
+       ((and (eq? v 'mark-first) other-mark?)
+        (values s (restored)))
        ((and (eq? v 'v1) (eq? (decide s req) 'refuse-412))
         (values s (answer 'refused 'precondition_failed #f)))
        ((and (eq? v 'v4) (assq id (server-memo s)))
@@ -661,24 +773,26 @@
             ((replay) (values s (answer 'replay (row-rev row) #t)))
             ((refuse-reused) (values s (answer 'refused 'request_id_reused #f)))
             ((apply)
-             (let-values (((s2 kind arg made) (work s req)))
-               (let-values (((next command) (request-step 'unused (request-made made))))
-                 (let* ((s3 (if (eq? command 'stamp) (stamp v s2 id) s2))
-                        (s4 (if (and (eq? v 'v4) (eq? kind 'refused))
-                                (make-server (server-nodes s3) (server-links s3) (server-changes s3)
-                                             (list-sort datum<? (cons (cons id arg) (server-memo s3))))
-                                s3)))
-                   (values s4 (answer kind arg (eq? command 'stamp)))))))
+             (if (and other-mark? (not (eq? v 'mark-after)))
+                 (values s (restored))
+                 (let-values (((s2 kind arg made) (work s req)))
+                   (let-values (((next command) (request-step 'unused (request-made made))))
+                     (let* ((s3 (if (eq? command 'stamp) (stamp v s2 id) s2))
+                            (s4 (if (and (eq? v 'v4) (eq? kind 'refused))
+                                    (remake s3 (server-nodes s3) (server-links s3) (server-changes s3)
+                                            (list-sort datum<? (cons (cons id arg) (server-memo s3))))
+                                    s3)))
+                       (values s4 (if other-mark? (restored) (answer kind arg (eq? command 'stamp)))))))))
             (else (assertion-violation 'server-receive "no action for this command" cmd))))))))
 
-  ;; server-lookup : Symbol Server Symbol -> (U (List 'found Natural) (List 'unknown Symbol))
+  ;; server-lookup : Symbol Server Symbol -> (U (List 'found Natural [Mark]) (List 'unknown Symbol [Mark]))
   ;; GET /v1/requests/{id} on server variant V: the item's revision, or the
-  ;; lookup's own 404; a server before this slice has no such route
-  ;; (not_found).
+  ;; lookup's own 404, each with the file's mark (left out when the
+  ;; start's); a server before this slice has no such route (not_found).
   (define (server-lookup v s id)
     (cond ((eq? v 'v2) (list 'unknown 'not_found))
-          ((id-row s id) => (lambda (r) (list 'found (row-rev r))))
-          (else (list 'unknown 'unknown_request))))
+          ((id-row s id) => (lambda (r) (marked (list 'found (row-rev r)) (server-mark s))))
+          (else (marked (list 'unknown 'unknown_request) (server-mark s)))))
 
   ;;; The peer: another device, writing at the head, through the real tables
 
@@ -727,7 +841,7 @@
                             sym (request-op what (node-rev n)) (+ (node-rev n) 1) #f #f 'peer #f))
                   ((purge)
                    (let ((s2 (set-node s (list sym (+ (node-rev n) 1) 'purged #f '() (node-kind n)))))
-                     (add-row (make-server (server-nodes s2)
+                     (add-row (remake s2 (server-nodes s2)
                                            (filter (lambda (l) (not (or (eq? (car l) sym) (eq? (caddr l) sym))))
                                                    (server-links s2))
                                            (server-changes s2) (server-memo s2))
@@ -739,7 +853,7 @@
                                        what (link-there? s sym type target)))
                 (l (list sym type target)))
            (and (eq? command what)
-                (add-row (make-server (server-nodes s)
+                (add-row (remake s (server-nodes s)
                                       (if (eq? what 'link)
                                           (list-sort datum<? (cons l (server-links s)))
                                           (remove l (server-links s)))
@@ -767,11 +881,37 @@
   (define (outstanding wire id)
     (length (filter (lambda (item) (eq? (cadr item) id)) wire)))
 
-  (define (judged-of judged id) (cond ((assq id judged) => cdr) (else -1)))
+  ;; The items, each with the copy's mark as its last element, left out
+  ;; when it is the start's, so a label from before slice 11 reads as it
+  ;; did: (copy id [how] [mark]), (answer id answer clock [mark]).
+  (define (how? x) (and (memq x '(if-match node)) #t))
 
-  (define (judged-set judged id e)
-    (list-sort datum<? (cons (cons id (max e (judged-of judged id)))
-                             (filter (lambda (p) (not (eq? (car p) id))) judged))))
+  ;; copy-item : Symbol (U Symbol #f) (U Mark 'none) -> Item
+  (define (copy-item id how mark)
+    (append (list 'copy id) (if how (list how) '()) (if (eq? mark start-mark) '() (list mark))))
+
+  ;; item-how : Item -> (U Symbol #f)     a copy's: reuse-id's HOW
+  (define (item-how item) (find how? (cddr item)))
+
+  ;; item-mark : Item -> (U Mark 'none)     a copy's
+  (define (item-mark item) (or (find (lambda (x) (not (how? x))) (cddr item)) start-mark))
+
+  ;; answer-item : Symbol Answer Natural (U Mark 'none) -> Item
+  (define (answer-item id a clock mark)
+    (append (list 'answer id a clock) (if (eq? mark start-mark) '() (list mark))))
+
+  ;; answer-item-mark : Item -> (U Mark 'none)     the mark of the copy it answers
+  (define (answer-item-mark item) (if (pair? (cddddr item)) (car (cddddr item)) start-mark))
+
+  ;; The send bound's key: a copy with another mark is another message, not
+  ;; answered alike (a restored refusal to one says nothing of the other).
+  (define (judge-key id mark) (if (eq? mark start-mark) id (list id mark)))
+
+  (define (judged-of judged key) (cond ((assoc key judged) => cdr) (else -1)))
+
+  (define (judged-set judged key e)
+    (list-sort datum<? (cons (cons key (max e (judged-of judged key)))
+                             (filter (lambda (p) (not (equal? (car p) key))) judged))))
 
   (define (budget-index which)
     (case which ((peer) 0) ((losses) 1) ((restarts) 2) ((restores) 3) ((give-ups) 4) ((upgrades) 5)))
@@ -784,25 +924,36 @@
   ;;; The start and the steps
 
   ;; model-start : Config -> World
+  ;; The file at the start has the start's mark. A server that shows no mark
+  ;; (v2, the old build) is never restored: its answers are taken for the
+  ;; start's mark's, true only while the mark is not changed.
   (define (model-start cfg)
     (let ((sc (config-scenario cfg)))
-      (make-world (scenario-server sc) '()
+      (when (and (> (config-ref cfg 'restores) 0)
+                 (or (eq? (config-ref cfg 'mode) 'old) (eq? (config-ref cfg 'server) 'v2)))
+        (assertion-violation 'model-start "a server that shows no mark is never restored" cfg))
+      (make-world (file-of sc start-mark) '()
                   (client-start (scenario-views sc) (scenario-script sc) (car all-ids) (start-contract cfg))
                   '()
                   (list (config-ref cfg 'peer) (config-ref cfg 'losses) (config-ref cfg 'restarts)
                         (config-ref cfg 'restores) (config-ref cfg 'give-ups) (config-ref cfg 'upgrades))
                   '()
                   (config-ref cfg 'mode)
-                  '())))
+                  '()
+                  '()
+                  #f)))
 
   ;; clock : Config Server (U 'old 'new) -> Natural
   ;; What an answer is judged at: the epoch, plus one once the run's old
   ;; build was upgraded. It grows by one at each change, the upgrade one.
   ;; Under upgrade-seen #f the upgrade is not counted: a client that sends
   ;; again only on a change it can see (the final check's own variant).
+  ;; A restore changes every answer too, and puts the epoch back: each of
+  ;; the file's marks adds a thousand, more than any run's change rows.
   (define (clock cfg s mode)
     (+ (epoch s) (if (and (eq? mode 'new) (eq? (config-ref cfg 'mode) 'old) (config-ref cfg 'upgrade-seen))
-                     1 0)))
+                     1 0)
+       (* 1000 (mark-index (server-mark s)))))
 
   (define (ids-left cfg c) (< (length (client-entries c)) (config-ref cfg 'ids)))
   (define (new-id c) (list-ref all-ids (length (client-entries c))))
@@ -822,8 +973,8 @@
 
   ;; copy-request : Config Client Item -> Request     the request a copy on the wire carries
   (define (copy-request cfg c item)
-    (let ((req (request-of c (cadr item))))
-      (if (null? (cddr item)) req (reused-request cfg req (caddr item)))))
+    (let ((req (request-of c (cadr item))) (how (item-how item)))
+      (if how (reused-request cfg req how) req)))
 
   (define (client-ids c) (map (lambda (e) (request-id (entry-request e))) (client-entries c)))
 
@@ -844,31 +995,37 @@
   (define (model-next cfg w)
     (let* ((s (world-server w)) (wire (world-wire w)) (c (world-client w))
            (judged (world-judged w)) (b (world-budgets w)) (ghost (world-ghost w)) (mode (world-mode w))
-           (outside (world-outside w)) (v (variant cfg mode))
+           (outside (world-outside w)) (v (variant cfg mode)) (sent (world-sent w)) (backup (world-backup w))
            (flags (config-ref cfg 'flags)) (sc (config-scenario cfg))
            (items (distinct wire))
            (copies (filter (lambda (i) (eq? (car i) 'copy)) items))
            (answers (filter (lambda (i) (eq? (car i) 'answer)) items)))
-      (define (world s wire c judged b) (make-world s wire c judged b ghost mode outside))
+      (define (world s wire c judged b) (make-world s wire c judged b ghost mode outside sent backup))
       (append
        ;; a copy reaches the server
        (map (lambda (item)
-              (let ((id (cadr item)))
-                (let-values (((s2 a) (server-receive v s (copy-request cfg c item))))
+              (let ((id (cadr item)) (m (item-mark item)))
+                (let-values (((s2 a) (server-receive v s (copy-request cfg c item) m)))
                   (cons (cons 'arrive (cdr item))
-                        (make-world s2 (wire-add (list 'answer id a (clock cfg s2 mode)) (wire-remove item wire))
+                        (make-world s2 (wire-add (answer-item id a (clock cfg s2 mode) m) (wire-remove item wire))
                                     c judged b ghost mode
-                                    (if (and (eq? v 'v2) (> (epoch s2) (epoch s))) (cons (epoch s2) outside) outside))))))
+                                    (if (and (eq? v 'v2) (> (epoch s2) (epoch s))) (cons (epoch s2) outside) outside)
+                                    sent backup)))))
             copies)
-       ;; an answer reaches the client, or is lost
+       ;; an answer reaches the client, or is lost; mark-late's takes the
+       ;; file's mark as it is delivered
        (apply append
               (map (lambda (item)
-                     (let ((id (cadr item)) (a (caddr item)) (e (cadddr item)))
+                     (let* ((id (cadr item)) (e (cadddr item))
+                            (a (if (eq? v 'mark-late)
+                                   (marked (list (car (caddr item)) (cadr (caddr item)) (caddr (caddr item)))
+                                           (server-mark s))
+                                   (caddr item))))
                        (cons (cons (list 'deliver id a)
                                    (world s (wire-remove item wire) (client-receive flags c id a)
-                                          (judged-set judged id e) b))
+                                          (judged-set judged (judge-key id (answer-item-mark item)) e) b))
                              (if (> (budget b 'losses) 0)
-                                 (list (cons (list 'lose id a)
+                                 (list (cons (list 'lose id (caddr item))
                                              (world s (wire-remove item wire) c judged (budget-less b 'losses))))
                                  '()))))
                    answers))
@@ -885,13 +1042,36 @@
                        (world s (filter (lambda (i) (eq? (car i) 'copy)) wire) c judged
                               (budget-less b 'restarts))))
            '())
-       ;; the server is restored from the start's backup (rule 7's limit)
-       (if (> (budget b 'restores) 0)
-           (list (cons '(restore) (world (scenario-server sc) wire c judged (budget-less b 'restores))))
+       ;; a backup is taken, once a run, under (backup . any): the server
+       ;; as it is now, to be put back by a restore
+       (if (and (eq? (config-ref cfg 'backup) 'any) (not backup) (> (budget b 'restores) 0))
+           (list (cons '(backup) (make-world s wire c judged b ghost mode outside sent s)))
+           '())
+       ;; the server is restored from a backup (rule 7's limit): the start's
+       ;; under (backup . start), else the one the (backup) step took; it
+       ;; takes a mark it never had, as techo restore marks the file afresh
+       ;; each time (under (restore-mark . kept), a wrong restore, the
+       ;; backup's own mark: never the real one's)
+       (if (and (> (budget b 'restores) 0) (or (eq? (config-ref cfg 'backup) 'start) backup))
+           (let* ((m (list-ref marks (+ 1 (- (config-ref cfg 'restores) (budget b 'restores)))))
+                  (file (if (eq? (config-ref cfg 'backup) 'start)
+                            (file-of sc m)
+                            (list (server-nodes backup) (server-links backup) (server-changes backup)
+                                  (server-memo backup)
+                                  (if (eq? (config-ref cfg 'restore-mark) 'kept) (server-mark backup) m)))))
+             (list (cons '(restore) (world file wire c judged (budget-less b 'restores)))))
+           '())
+       ;; slice 11's sync: the client reads each node it has a request on
+       (if (client-may-sync? flags c)
+           (list (cons '(sync)
+                       (world s wire
+                              (client-sync flags c (map (lambda (n) (cons n (head-view s n))) (client-sync-nodes c))
+                                           (server-mark s))
+                              judged b)))
            '())
        ;; the old build is upgraded to the new, on the same data
        (if (and (eq? mode 'old) (> (budget b 'upgrades) 0))
-           (list (cons '(upgrade) (make-world s wire c judged (budget-less b 'upgrades) ghost 'new outside)))
+           (list (cons '(upgrade) (make-world s wire c judged (budget-less b 'upgrades) ghost 'new outside sent backup)))
            '())
        ;; the peer
        (if (> (budget b 'peer) 0)
@@ -906,12 +1086,14 @@
            '())
        ;; the client sends, or sends again
        (fold-right (lambda (id acc)
-                     (if (and (< (outstanding wire id) (config-ref cfg 'copies))
-                              (< (judged-of judged id) (clock cfg s mode)))
-                         (cons (cons (list 'send id)
-                                     (world s (wire-add (list 'copy id) wire) (client-sent flags c id) judged b))
-                               acc)
-                         acc))
+                     (let ((m (client-copy-mark flags c id)))
+                       (if (and (< (outstanding wire id) (config-ref cfg 'copies))
+                                (< (judged-of judged (judge-key id m)) (clock cfg s mode)))
+                           (cons (cons (list 'send id)
+                                       (make-world s (wire-add (copy-item id #f m) wire) (client-sent flags c id) judged b
+                                                   ghost mode outside (sent-add sent id m) backup))
+                                 acc)
+                           acc)))
                    '() (client-would-send flags c))
        ;; reuse-id's wrong client: a used ID sent on another put
        (if (memq 'reuse-id flags)
@@ -920,7 +1102,8 @@
                          (if (and (eq? (request-operation (request-of c id)) 'put)
                                   (< (outstanding wire id) (config-ref cfg 'copies)))
                              (map (lambda (how)
-                                    (cons (list 'reuse id how) (world s (wire-add (list 'copy id how) wire) c judged b)))
+                                    (cons (list 'reuse id how)
+                                          (world s (wire-add (copy-item id how (client-copy-mark flags c id)) wire) c judged b)))
                                   '(if-match node))
                              '()))
                        (client-ids c)))
@@ -937,7 +1120,7 @@
                    (if (> (budget b 'give-ups) 0) (client-may-give-up flags c) '())))
        ;; rule 9: the head read before the lookups
        (fold-right (lambda (node acc)
-                     (let ((c2 (client-read c node (head-view s node))))
+                     (let ((c2 (client-read-at flags c node (head-view s node) (server-mark s))))
                        (if (equal? c2 c) acc (cons (cons (list 'read node) (world s wire c2 judged b)) acc))))
                    '() (client-settling flags c))
        ;; rule 2: the lookup for a given-up request
@@ -961,11 +1144,11 @@
                                (let* ((new (new-id c))
                                       (unknown (unknown-own cfg s c node)))
                                  (cons (cons (list 'merge id new)
-                                             (make-world s wire (client-merge flags c id head new) judged b
+                                             (make-world s wire (client-merge flags c id head new (server-mark s)) judged b
                                                          (if (null? unknown)
                                                              ghost
                                                              (list-sort datum<? (cons (cons new unknown) ghost)))
-                                                         mode outside))
+                                                         mode outside sent backup))
                                        acc))
                                acc)))
                        '() (client-mergeable flags c))
@@ -1053,11 +1236,45 @@
        (append
         (map (lambda (r) (and (memq (row-maker r) ids) (row-blind r) (s+ "S3: " (row-blind r))))
              (server-changes s))
+        ;; a base is stale in the file that holds the changes it missed: a
+        ;; restore that removed them leaves none (with no restore, every
+        ;; ID the ghost names is on a change, as it was at the merge)
         (map (lambda (g)
-               (and (pair? (rows-made-by s (car g)))
-                    (s+ "S3: " (sym->s (car g)) " was merged from a stale base: it did not know "
-                        (join (map sym->s (cdr g)) " and ") " had landed")))
+               (let ((there (filter (lambda (id) (pair? (rows-made-by s id))) (cdr g))))
+                 (and (pair? (rows-made-by s (car g))) (pair? there)
+                      (s+ "S3: " (sym->s (car g)) " was merged from a stale base: it did not know "
+                          (join (map sym->s there) " and ") " had landed"))))
              (world-ghost w))))))
+
+  ;; s2m : Config World -> (U String #f)
+  ;; S2 across a restore: every landed answer the client holds (applied,
+  ;; replay, found) whose mark is the file's now is true of it, its
+  ;; request's change at the revision it names, whether or not it settles
+  ;; the request (M5): it is the server's word, read with its mark. One from
+  ;; a file no longer serving is about that file, which the model no longer
+  ;; holds, and any answer from now on tells the client of the new one. A
+  ;; never belief is judged as S2 judges it, whatever file it came from.
+  (define (s2m cfg w)
+    (let* ((s (world-server w)) (c (world-client w)) (flags (config-ref cfg 'flags)) (m (server-mark s)))
+      (first-of
+       (map (lambda (e)
+              (let* ((id (request-id (entry-request e))) (made (rows-made-by s id))
+                     (here (filter (lambda (a) (and (memq (car a) '(applied replay found)) (eq? (answer-mark a) m)))
+                                   (entry-answers e)))
+                     (wrong (find (lambda (a) (or (null? made) (and (cadr a) (not (= (cadr a) (row-rev (car made)))))))
+                                  here)))
+                (cond (wrong
+                       (if (null? made)
+                           (s+ "S2m: " (sym->s id) " holds an answer that it landed in the file now serving,"
+                               " and made no change")
+                           (s+ "S2m: " (sym->s id) " holds an answer that it landed at " (number->string (cadr wrong))
+                               " in the file now serving, and made revision " (number->string (row-rev (car made))))))
+                      ((eq? (client-belief flags c e) 'never)
+                       (and (pair? made)
+                            (s+ "S2m: " (sym->s id) " is believed never to land, and landed at "
+                                (number->string (row-rev (car made))))))
+                      (else #f))))
+            (client-entries c)))))
 
   (define (s4 cfg w)
     (let* ((s (world-server w)) (c (world-client w)) (flags (config-ref cfg 'flags)) (ids (client-ids c)))
@@ -1074,6 +1291,98 @@
                       (else #f))))
             (server-nodes s)))))
 
+  ;; s4m : Config World -> (U String #f)
+  ;; S4 across a restore: "mine" is judged only when a landed answer to one
+  ;; of the client's creates of the node carries the file's mark now (else
+  ;; it is of a file no longer serving); "not mine" as S4 judges it.
+  (define (s4m cfg w)
+    (let* ((s (world-server w)) (c (world-client w)) (flags (config-ref cfg 'flags)) (ids (client-ids c))
+           (m (server-mark s)))
+      (first-of
+       (map (lambda (n)
+              (let* ((sym (car n)) (mine (client-mine flags c sym))
+                     (made-by-me? (exists (lambda (r) (and (eq? (row-node r) sym) (string=? (row-op r) "create")
+                                                           (memq (row-maker r) ids)))
+                                          (server-changes s)))
+                     (mine-here? (exists (lambda (e)
+                                           (let ((r (entry-request e)))
+                                             (and (eq? (request-node r) sym) (eq? (request-pre r) 'create)
+                                                  (exists (lambda (a) (and (memq (car a) '(applied replay found))
+                                                                           (eq? (answer-mark a) m)))
+                                                          (entry-answers e)))))
+                                         (client-entries c))))
+                (cond ((and (eq? mine 'mine) mine-here? (not made-by-me?))
+                       (s+ "S4m: the client takes " (sym->s sym) " for its own in the file now serving, and none of its IDs made it"))
+                      ((and (eq? mine 'not-mine) made-by-me?)
+                       (s+ "S4m: the client takes " (sym->s sym) " for another's, and one of its IDs made it"))
+                      (else #f))))
+            (server-nodes s)))))
+
+  ;; s6 : Config World -> (U String #f)
+  ;; A landed belief is kept (slice 11, the owner's N9): a request the
+  ;; client believes landed, with nothing of it on the wire, made a change
+  ;; in the file now serving, unless no copy of it was ever sent with that
+  ;; file's mark, or with none: then the restore removed it, and it was not
+  ;; sent again since. In the start's file S2m asks it (world-sent keeps no
+  ;; copy with the start's mark).
+  (define (s6 cfg w)
+    (let* ((s (world-server w)) (c (world-client w)) (flags (config-ref cfg 'flags)) (m (server-mark s))
+           (sent (world-sent w)))
+      (first-of
+       (map (lambda (e)
+              (let ((id (request-id (entry-request e))))
+                (and (pair? (client-belief flags c e))
+                     (= 0 (outstanding (world-wire w) id))
+                     (or (member (cons id m) sent) (member (cons id 'none) sent))
+                     (null? (rows-made-by s id))
+                     (s+ "S6: " (sym->s id) " is believed landed, a copy of it went to the file now serving,"
+                         " and it made no change there"))))
+            (client-entries c)))))
+
+  ;; s6k : Config World -> (U String #f)
+  ;; S6's sibling for a kept belief: a request the client believes kept,
+  ;; with nothing of it on the wire, of which a copy went out with the
+  ;; file's mark (or with none), holds a kept answer from that file: a
+  ;; link's PUT that found the link, or an unlink's 404, echoed and carrying
+  ;; the file's mark. A kept answer is a fact of the file it came from (the
+  ;; link there, or not, as it answered): one from a file a restore replaced
+  ;; says nothing of the request sent again to the file now serving. (The
+  ;; link itself is no test: the peer may change it after a true answer.)
+  (define (s6k cfg w)
+    (let* ((s (world-server w)) (c (world-client w)) (flags (config-ref cfg 'flags)) (m (server-mark s))
+           (sent (world-sent w)))
+      (first-of
+       (map (lambda (e)
+              (let* ((r (entry-request e)) (id (request-id r)) (op (request-operation r)))
+                (and (eq? (client-belief flags c e) 'kept)
+                     (= 0 (outstanding (world-wire w) id))
+                     (or (member (cons id m) sent) (member (cons id 'none) sent))
+                     (not (exists (lambda (a) (and (eq? (answer-mark a) m) (caddr a)
+                                                   (or (eq? (car a) 'kept)
+                                                       (and (eq? op 'unlink) (eq? (car a) 'refused)
+                                                            (eq? (cadr a) 'not_found)))))
+                                  (entry-answers e)))
+                     (s+ "S6k: " (sym->s id) " is believed kept, a copy of it went to the file now serving,"
+                         " and that file never answered it kept"))))
+            (client-entries c)))))
+
+  ;; r2 : Config World -> (U String #f)
+  ;; Slice 11's order: a copy of a write that landed in the file now
+  ;; serving is never answered restored (a replay wins over the mark). An
+  ;; answer on the wire judged at the clock now (nothing changed since it
+  ;; was made) that refused its copy as restored, its ID on a change now.
+  (define (r2 cfg w)
+    (let* ((s (world-server w)) (now (clock cfg s (world-mode w))))
+      (first-of
+       (map (lambda (item)
+              (and (eq? (car item) 'answer)
+                   (eq? (car (caddr item)) 'refused) (eq? (cadr (caddr item)) 'restored)
+                   (= (cadddr item) now)
+                   (id-row s (cadr item))
+                   (s+ "R2: a copy of " (sym->s (cadr item))
+                       " was answered restored, and its request is on a change in the file now serving")))
+            (world-wire w)))))
+
   ;; echo-basis? : Flags Client Entry -> Boolean
   ;; Whether a never or a kept belief rests on an answer that carried the
   ;; echo, of the kind it rests on: the lookup's own answer needs none (its
@@ -1086,6 +1395,7 @@
       (if (eq? b 'kept)
           (or (exists (lambda (a) (and (eq? (car a) 'kept) (caddr a))) answers) (echoed 'not_found))
           (case (client-never-basis flags c e)
+            ((lost) #t)
             ((412) (echoed 'precondition_failed))
             ((404) (echoed 'not_found))
             ((reused) (echoed 'request_id_reused))
@@ -1122,11 +1432,16 @@
                          (list (and (memq 'S1 props) (s1 cfg w))
                                (and (memq 'S1o props) (s1o cfg w))
                                (and (memq 'S2 props) (s2 cfg w #f))
+                               (and (memq 'S2m props) (s2m cfg w))
                                (and (memq 'S2k props) (s2 cfg w #t))
                                (and (memq 'S3 props) (s3 cfg w))
                                (and (memq 'S4 props) (s4 cfg w))
+                               (and (memq 'S4m props) (s4m cfg w))
                                (and (memq 'S5 props) (s5 cfg w))
-                               (and (memq 'R1 props) (r1 cfg w))))))
+                               (and (memq 'R1 props) (r1 cfg w))
+                               (and (memq 'S6 props) (s6 cfg w))
+                               (and (memq 'S6k props) (s6k cfg w))
+                               (and (memq 'R2 props) (r2 cfg w))))))
       (and (pair? msgs) (join msgs " | "))))
 
   ;; model-final : Config World -> (U #f String)
@@ -1153,6 +1468,10 @@
                            ((client-review? flags c e) #f)
                            ((exists (lambda (r) (not (memv (row-seq r) (world-outside w)))) (rows-made-by s id))
                             (s+ "final: " (sym->s id) " landed, and the client never learned it"))
+                           ((let ((m (client-copy-mark flags c id)))
+                              (and (not (memq (variant cfg (world-mode w)) '(v2 mark-ignored)))
+                                   (not (eq? m 'none)) (not (eq? m (server-mark s)))))
+                            (s+ "final: " (sym->s id) " is unresolved, and every copy it sends now is refused restored"))
                            (else
                             (let ((command (decide s req)))
                               (cond ((not (refusal? command))

@@ -4,8 +4,9 @@
 ;;; two states, and its pure step (ADR-0007); what the lookup's verdict is
 ;;; before the work, and the event a work's change rows name after it; the
 ;;; op a route's change row holds; and same-request?, whether a change row
-;;; holding the ID is the change this request would have made. Pure: no
-;;; database, no circuit, no clock.
+;;; holding the ID is the change this request would have made; and slice
+;;; 11's Techo-Mark on a write, judged by the same table after the ID.
+;;; Pure: no database, no circuit, no clock.
 ;;;
 ;;; An ID's life, in one account: unused until a request that carries it
 ;;; makes a change, then used for ever. The table has no end, on purpose:
@@ -16,6 +17,14 @@
 ;;; change rows it made; found, the ID is used, and same-request? names the
 ;;; event: same or other. request-command does the looking-up half: apply,
 ;;; replay or refuse-reused.
+;;;
+;;; Slice 11: a write may carry the mark of the file it read its revision
+;;; in. mark-verdict names it against the file's: absent, same or other.
+;;; It is asked only of an ID no row holds, and of a write with no ID
+;;; (mark-command), so after the ID and before the node: a copy of a write
+;;; that landed is replayed, and an ID on another change refused, whatever
+;;; mark it sends; another mark with an unused ID, or none, is
+;;; refuse-restored, the 412 restored, and the work never runs.
 ;;;
 ;;; A change row and a request are plain lists, so they reach a job as
 ;;; plain data (ADR-0013):
@@ -36,7 +45,7 @@
   (export parse-request-id request-id->string
           request-states request-events request-rows request-cant-happen request-step
           request-made request-command request-document
-          request-operations request-op same-request?)
+          request-operations request-op same-request? mark-verdict mark-command)
   (import (rnrs)
           (techo machine)
           (only (techo nodes) event-op lifecycle-events link-events)
@@ -127,42 +136,52 @@
   (define request-states '(unused used))
 
   ;; request-events : (Listof Symbol)
-  ;; changed and unchanged, what a work with an unused ID did (request-made
-  ;; names them); same and other, what the lookup found for a used one
-  ;; (same-request? names them).
-  (define request-events '(changed unchanged same other))
+  ;; mark-absent, mark-same and mark-other, the mark's verdict on a write
+  ;; whose ID no row holds, or that carries none (slice 11: mark-command
+  ;; names them, before the work); changed and unchanged, what a work with
+  ;; an unused ID did (request-made names them); same and other, what the
+  ;; lookup found for a used one (same-request? names them).
+  (define request-events '(mark-absent mark-same mark-other changed unchanged same other))
 
   ;; request-rows : (Listof Row)
-  ;; The four rows, by state and then by event, as the plan's table reads.
+  ;; The seven rows, by state and then by event, as the plans' tables read.
   ;; Row is (state event next command update), as (techo machine) takes it.
-  ;; stamp puts the ID on the one change row the work made, in the same
-  ;; transaction; nothing keeps no trace (rule 3: a refusal and a change of
-  ;; nothing are not remembered); replay changes nothing and answers the
-  ;; feed's item for the ID's change; refuse-reused is the 409
-  ;; request_id_reused. Only stamp moves the state.
+  ;; apply runs the work; refuse-restored is the 412 restored (slice 11),
+  ;; nothing written and no ID kept; stamp puts the ID on the one change
+  ;; row the work made, in the same transaction; nothing keeps no trace
+  ;; (rule 3: a refusal and a change of nothing are not remembered); replay
+  ;; changes nothing and answers the feed's item for the ID's change;
+  ;; refuse-reused is the 409 request_id_reused. Only stamp moves the
+  ;; state.
   (define request-rows
     (list
+     (list 'unused 'mark-absent 'unused 'apply same)
+     (list 'unused 'mark-same 'unused 'apply same)
+     (list 'unused 'mark-other 'unused 'refuse-restored same)
      (list 'unused 'changed 'used 'stamp same)
      (list 'unused 'unchanged 'unused 'nothing same)
      (list 'used 'same 'used 'replay same)
      (list 'used 'other 'used 'refuse-reused same)))
 
   ;; request-cant-happen : (Listof (List Symbol Symbol String))
-  ;; The four cells with no row, each with its reason.
+  ;; The seven cells with no row, each with its reason.
   (define request-cant-happen
     '((unused same "an unused ID is on no change row, so the lookup finds none to judge")
       (unused other "an unused ID is on no change row, so the lookup finds none to judge")
+      (used mark-absent "a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends")
+      (used mark-same "a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends")
+      (used mark-other "a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends")
       (used changed "a used ID is found before the node is read, so the work never runs")
       (used unchanged "a used ID is found before the node is read, so the work never runs")))
 
   (define request-machine (make-machine request-rows))
 
   ;; request-step : Symbol Symbol -> (values Symbol Symbol)
-  ;; The state and the event to the next state and the command: stamp,
-  ;; nothing, replay or refuse-reused. An assertion violation, who
-  ;; 'machine-step, its irritants the state and the event, for a pair with
-  ;; no row: the four cells that cannot happen, and what is no state or
-  ;; event of the table.
+  ;; The state and the event to the next state and the command: apply,
+  ;; refuse-restored, stamp, nothing, replay or refuse-reused. An assertion
+  ;; violation, who 'machine-step, its irritants the state and the event,
+  ;; for a pair with no row: the seven cells that cannot happen, and what
+  ;; is no state or event of the table.
   (define (request-step state event)
     (let-values (((next command)
                   (machine-step request-machine (cons state #f) (cons event #f))))
@@ -276,20 +295,66 @@
                     (bytevector=? (list-ref row 4) (list-ref req 4)))
                (= (caddr row) (if (eq? pre 'create) 1 (+ pre 1)))))))
 
-  ;; request-command : (U ChangeRow #f) Request -> Symbol
+  ;;; The mark (slice 11)
+
+  (define (mark? x) (and (integer? x) (exact? x) (>= x 1)))
+
+  ;; mark-verdict : (U Natural #f) Natural -> Symbol
+  ;; The Techo-Mark a write sent, parse-mark's mark or #f for none, against
+  ;; FILE, the file's restore mark read in the write's job: absent for
+  ;; none, same for FILE, other for any other. An assertion violation, who
+  ;; 'mark-verdict, with no irritant, for a SENT that is neither #f nor a
+  ;; mark, or a FILE that is no mark.
+  (define (mark-verdict sent file)
+    (unless (and (or (not sent) (mark? sent)) (mark? file))
+      (assertion-violation 'mark-verdict "a sent mark is #f or a mark, and the file's is a mark"))
+    (cond ((not sent) 'absent)
+          ((= sent file) 'same)
+          (else 'other)))
+
+  ;; mark-events : (Listof (Pair Symbol Symbol))     a verdict and its event
+  (define mark-events '((absent . mark-absent) (same . mark-same) (other . mark-other)))
+
+  ;; mark-event : Symbol -> Symbol
+  ;; VERDICT's event of the table; an assertion violation, who
+  ;; 'mark-command, with no irritant, for what is no verdict.
+  (define (mark-event verdict)
+    (let ((e (and (symbol? verdict) (assq verdict mark-events))))
+      (unless e (assertion-violation 'mark-command "not a mark's verdict"))
+      (cdr e)))
+
+  ;; mark-command : Symbol -> Symbol
+  ;; The verdict of a write whose ID no row holds, or that carries none (a
+  ;; write with no ID is judged as one with an unused ID): request-step's
+  ;; command for unused and VERDICT's event, before the work. absent and
+  ;; same are apply; other is refuse-restored. An assertion violation, who
+  ;; 'mark-command, with no irritant, for what is no verdict.
+  (define (mark-command verdict)
+    (let-values (((next command) (request-step 'unused (mark-event verdict))))
+      command))
+
+  ;; request-command : (U ChangeRow #f) Request [Symbol] -> Symbol
   ;; The lookup's verdict, before the node is read: ROW is the account's
-  ;; change row that holds the request's ID, or #f for none. None is apply:
-  ;; the ID is unused, and the work runs. A row is request-step's command
-  ;; for used and same-request?'s event: replay or refuse-reused. The
-  ;; request is judged even with no row: an assertion violation, who
-  ;; 'same-request?, for what is no Request or no ChangeRow.
-  (define (request-command row req)
-    (unless (request-ok? req) (assertion-violation 'same-request? "not a request"))
-    (if (not row)
-        'apply
-        (let-values (((next command)
-                      (request-step 'used (if (same-request? row req) 'same 'other))))
-          command)))
+  ;; change row that holds the request's ID, or #f for none; VERDICT is
+  ;; mark-verdict's, absent when not given (slice 10's two arguments). None
+  ;; is mark-command's: the ID is unused, and the work runs unless the mark
+  ;; is another's (refuse-restored). A row is request-step's command for
+  ;; used and same-request?'s event, the mark not asked: replay or
+  ;; refuse-reused. The request is judged first, even with no row: an
+  ;; assertion violation, who 'same-request?, for what is no Request or no
+  ;; ChangeRow; then the verdict, even with a row: who 'mark-command for
+  ;; what is no verdict.
+  (define request-command
+    (case-lambda
+      ((row req) (request-command row req 'absent))
+      ((row req verdict)
+       (unless (request-ok? req) (assertion-violation 'same-request? "not a request"))
+       (mark-event verdict)
+       (if (not row)
+           (mark-command verdict)
+           (let-values (((next command)
+                         (request-step 'used (if (same-request? row req) 'same 'other))))
+             command)))))
 
   ;;; The document
 
@@ -343,16 +408,24 @@
      "A write that carries an ID asks this table first, in its own job, after the\n"
      "key and before the node is read: so before the 412, the 404 and every 409.\n"
      "`request-command` looks the ID up among the account's change rows. None found,\n"
-     "the ID is `unused`: the write's work runs, and `request-made` names the event\n"
-     "by the change rows the work made, `changed` for one and `unchanged` for none.\n"
+     "the ID is `unused`, and the mark the write sent is judged (slice 11):\n"
+     "`mark-absent` for none, `mark-same` for the file's own, `mark-other` for any\n"
+     "other. A write with no ID is judged the same way, by `mark-command`, as one\n"
+     "whose ID is unused. `apply` runs the write's work, and `request-made` names\n"
+     "the event by the change rows the work made, `changed` for one and `unchanged`\n"
+     "for none.\n"
      "More is an assertion violation: a route that takes the header makes at most\n"
      "one change row, on the node its path names. Found, the ID is `used`, and\n"
      "`same-request?` names the event: `same` when the row is the change this\n"
      "request would have made, else `other`.\n\n"
      "`stamp` puts the ID on the work's one change row, in the same transaction.\n"
      "`nothing` keeps no trace: a refusal, and a link's `PUT` that found the link\n"
-     "there, are not remembered. `replay` changes nothing and answers the feed's\n"
-     "item for the ID's change. `refuse-reused` is the 409 `request_id_reused`.\n"
+     "there, are not remembered. `refuse-restored` is the 412 `restored`: the write\n"
+     "believes in another history of the file, so nothing is written and no ID is\n"
+     "kept. `replay` changes nothing and answers the feed's item for the ID's\n"
+     "change. `refuse-reused` is the 409 `request_id_reused`. A used ID is never\n"
+     "judged by its mark: a copy of a write that landed is replayed whatever mark\n"
+     "it sends.\n"
      "The node's, the Task's and the link's tables are asked only after `apply`.\n\n"
      "```mermaid\n"
      (machine->mermaid request-machine)

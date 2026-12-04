@@ -370,6 +370,65 @@
              (contains? out (substring good 6 70))
              (contains? out (hex (key-hash good))))))))
 
+;;; A plan's own answer to a refusal (slice 11: a route's refusal carries
+;;; what its job read, the file's restore mark)
+
+;; own-refused : &refusal -> Res
+;; A plan's third part: the refusal in the format, and x-refused naming
+;; its code, so a test sees the plan's answer was the one given.
+(define (own-refused e)
+  (res-set-header (problem-res (refusal-code e)) "x-refused" (symbol->string (refusal-code e))))
+
+;; own-app : Runner Symbol -> Handler
+;; refusing-app's write, its plan given own-refused.
+(define (own-app run code)
+  (wrap-app
+   (lambda (req)
+     (db-write-as run (step-clock 0 1) now0 req
+                  (lambda ()
+                    (make-plan (lambda (tx account key)
+                                 (insert-account! tx acct-c "carol" "carol@example.com" "h" 1)
+                                 (raise (make-refusal code (account-id account))))
+                               (lambda (v) (make-res 200 '() "never"))
+                               own-refused))))
+   (lambda (line) #f)))
+
+(test-equal "refusal: a plan's own answer answers its work's refusal: the 403 with its header, one job, rolled back"
+  '(403 "forbidden" "forbidden" 1 #f)
+  (attempt
+   (lambda ()
+     (let-values (((run jobs) (counting (store-writer store))))
+       (let ((a (exchange (own-app run 'forbidden) 'POST "/x" (list (bearer good)))))
+         (append (status+code a)
+                 (list (answer-header a "x-refused")
+                       (jobs)
+                       (run-read store (lambda (tx) (and (account-by-id tx acct-c) #t))))))))))
+
+(test-equal "refusal: a plan's own answer answers the key's 401 in its job too; a 401 before any job is not its"
+  '((401 "unauthorized" "unauthorized" 1) (401 "unauthorized" #f 0))
+  (attempt
+   (lambda ()
+     (map (lambda (headers)
+            (let-values (((run jobs) (counting (store-writer store))))
+              (let ((a (exchange (own-app run 'forbidden) 'POST "/x" headers)))
+                (append (status+code a) (list (answer-header a "x-refused") (jobs))))))
+          (list (list (bearer (secret-of 9))) '())))))
+
+(test-equal "refusal: a plan without its own answer answers a refusal as before: the format, no other header"
+  '(403 "forbidden" #f)
+  (attempt
+   (lambda ()
+     (let ((a (exchange (refusing-app (store-writer store) 'forbidden) 'POST "/x" (list (bearer good)))))
+       (append (status+code a) (list (answer-header a "x-refused")))))))
+
+(test-equal "plan: a third part that is no procedure is an assertion violation, who make-plan, saying so (not the count of arguments: traps.md)"
+  '(make-plan "a plan's answer to a refusal is a procedure")
+  (guard (e ((and (assertion-violation? e) (who-condition? e) (message-condition? e))
+             (list (condition-who e) (condition-message e)))
+            (#t 'other))
+    (make-plan (lambda (tx account key) #t) (lambda (v) #f) 'not-a-procedure)
+    'no-raise))
+
 ;;; A deadline that passes while the job waits goes on to wrap-timeout
 
 (test-equal "deadline: a runner that outlives the request's deadline is a 504, not a 500 or a refusal"
@@ -1078,6 +1137,28 @@
                         (reaches? (cdr j) (secret-string? (secret-of 1)))
                         (reaches? (cdr j) (lambda (x) (and (bytevector? x) (bytevector=? x hash))))))
                 (reverse jobs))))))))
+
+(test-equal "refusal: with a body, the write job's refusal is the plan's own answer's; the read job's 401, before the plan, is not"
+  '((404 "not_found" "not_found" (1 1)) (401 "unauthorized" #f (1 0)))
+  (attempt
+   (lambda ()
+     (map (lambda (n)
+            (with-login-store (string-append "own-refused-" (number->string n) ".db")
+              (lambda (s)
+                (let-values (((read reads) (counting (store-reader s)))
+                             ((write writes) (counting (store-writer s))))
+                  (let ((a (exchange (lambda (req)
+                                       (db-write-with-body-as
+                                        read write (step-clock 0 1) (lambda () now0) req
+                                        (lambda () (lambda () 'the-data))
+                                        (lambda (data now)
+                                          (make-plan (lambda (tx account key)
+                                                       (raise (make-refusal 'not_found (account-id account))))
+                                                     (lambda (v) (make-res 200 '() #f))
+                                                     own-refused))))
+                                     'PUT "/x" (list (bearer (secret-of n))) "{}")))
+                    (append (status+code a) (list (answer-header a "x-refused") (list (reads) (writes)))))))))
+          '(1 9)))))
 
 (when (and store (not (pair? store))) (close-test-store! store))
 

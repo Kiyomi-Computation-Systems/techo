@@ -1,6 +1,8 @@
 ;;; (techo feed): the change feed and its cursor, what needs no database.
 ;;; Pure: no I/O, no clock.
 ;;;
+;;;   mark->string    a restore mark as the 16 hex digits Techo-Mark shows
+;;;   parse-mark      a client's Techo-Mark text to the mark, or 'invalid
 ;;;   zero-cursor     the cursor before any change, for a file's mark
 ;;;   make-cursor     resume, newest, digest and mark to 64 hex digits
 ;;;   parse-cursor    a client's text to those four numbers, 'old for a
@@ -15,7 +17,8 @@
 ;;; Nothing here raises on a client's text, and the text is never read by
 ;;; string->number (in radix 16 it takes "-..f", "#e...", "a/b" and "a@b").
 (library (techo feed)
-  (export zero-cursor make-cursor parse-cursor row-digest cursor-verdict change-item)
+  (export mark->string parse-mark zero-cursor make-cursor parse-cursor row-digest cursor-verdict
+          change-item)
   (import (rnrs))
 
   ;; two63, two64 : Natural
@@ -28,9 +31,11 @@
     (let ((s (string-downcase (number->string n 16))))
       (string-append (make-string (- 16 (string-length s)) #\0) s)))
 
-;; make-cursor : Natural Natural Natural Natural -> String
-  ;; Resume seq, newest seq, digest and mark, 16 digits each, in that order.
-  ;; Each must be below 2^64, else an assertion violation.
+  ;; make-cursor : Natural Natural Natural Natural -> String
+  ;; Resume seq, newest seq, digest and mark, 16 digits each, in that order,
+  ;; each written by hex16, as mark->string writes a mark: a cursor's last
+  ;; 16 digits are mark->string of its mark (slice 11). Each must be below
+  ;; 2^64, else an assertion violation.
   (define (make-cursor resume newest digest mark)
     (for-each (lambda (n)
                 (unless (and (integer? n) (exact? n) (<= 0 n) (< n two64))
@@ -57,6 +62,37 @@
           acc
           (let ((v (hex-value (string-ref s i))))
             (and v (loop (+ i 1) (+ (* acc 16) v)))))))
+
+  ;;; The restore mark's text (slice 11)
+
+  ;; mark? : Any -> Boolean     an exact integer, 1 to 2^63 - 1: a file's
+  ;; restore mark, as node-store's set-restore-mark! takes it
+  (define (mark? n) (and (integer? n) (exact? n) (<= 1 n) (< n two63)))
+
+  ;; mark->string : Natural -> String
+  ;; MARK, a file's restore mark (1 to 2^63 - 1), as Techo-Mark shows it:
+  ;; 16 lower-case hex digits, zero-padded, by hex16, which writes a
+  ;; cursor's parts, so a cursor's last 16 digits are this text of its
+  ;; mark. parse-mark reads it back. What is no mark is an assertion
+  ;; violation, who mark->string.
+  (define (mark->string mark)
+    (unless (mark? mark)
+      (assertion-violation 'mark->string "a restore mark is an exact integer, 1 to 2^63 - 1" mark))
+    (hex16 mark))
+
+  ;; parse-mark : Any -> (U Natural 'invalid)
+  ;; A Techo-Mark field's value: exactly 16 characters of 0-9a-f (lower
+  ;; case only, as part reads a cursor's), worth 1 to 2^63 - 1, is the mark.
+  ;; Anything else is 'invalid: another length, a capital, any other
+  ;; character, white space anywhere (the server trims a field before any
+  ;; handler, so none is trimmed here), 16 zeros, 2^63 and above, what is
+  ;; no string. Never raises.
+  (define (parse-mark x)
+    (or (and (string? x)
+             (= (string-length x) 16)
+             (let ((n (part x 0)))
+               (and n (mark? n) n)))
+        'invalid))
 
   ;; parse-cursor : Any -> (U (List Natural Natural Natural Natural) 'old #f)
   ;; 64 characters of 0-9a-f; resume, newest and mark below 2^63; resume <=

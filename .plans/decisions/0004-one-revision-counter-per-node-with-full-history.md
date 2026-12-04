@@ -278,3 +278,12 @@ Plan: [slice 10](../2026-11-30-slice-10-request-id.md)
    made before the migration stays good.
 4. **A route that takes the header writes at most one change row,** on the
    node its path names (a link's: its source).
+
+## Amendment, 2026-12-03: a revision is true within one history
+
+- **A restore starts another history of the file, and revision numbers
+  are used again.** A revision is to be read together with the restore
+  mark of the answer it came in (ADR-0015).
+- **A write may carry that mark, and one that is not the file's is
+  refused** before the node's revision is compared.
+- **A cursor's last 16 digits are the mark's text,** `mark->string`'s.

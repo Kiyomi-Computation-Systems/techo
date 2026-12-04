@@ -70,6 +70,47 @@
 ;;; (client-review?). The probe: before its first send, the client may ask
 ;;; the lookup for a fresh ID no request uses; unknown_request sets the
 ;;; flag, a plain not_found does not.
+;;; And slice 11's restore mark (its plan's points 1 to 7, as the client's
+;;; review has them): the server shows the file's mark on every answer made
+;;; in a job, and refuses a write whose mark is not the file's (restored).
+;;;   M1  the client keeps a mark with every revision it holds, the one from
+;;;       the same answer (a view's mark);
+;;;   M2  a write sends the mark its base revision came with; a write that
+;;;       names no revision (a create, a link) sends the mark of the file
+;;;       the client last synced to, the newest it holds a copy under;
+;;;   M3  an answer whose mark is not that one (a restored refusal, or any
+;;;       other) tells the client the file was restored: it syncs. It reads
+;;;       again each node it has a request on (the sync, one step: each read
+;;;       its own answer, all from one file);
+;;;   M4  a lookup's answer whose mark is not the mark of the node's read is
+;;;       no proof either way: it is not written down, and the client syncs;
+;;;   M5  the owner's N9 (2026-12-02), a rule this model found missing: an
+;;;       answer settles a request only when it carries the mark the request
+;;;       is now judged under: its entry's. For a write with a base, the
+;;;       mark that base came with (the view's when frozen, the head's for a
+;;;       merge, its predecessor's for a successor); for a create or a link,
+;;;       the mark the client was synced to when it froze it; after a sync,
+;;;       the sync's (N10). So an applied answer, a replay, any refusal, a
+;;;       link's kept answer, the lookup's found or its 404, from another
+;;;       file, settles nothing (its mark is still noted, M3);
+;;;   N10 proposed to the owner (2026-12-03, the closing review's B1), and
+;;;       followed here: after a sync, each request not settled and sent
+;;;       with another mark, held or given up, is judged under the sync's
+;;;       mark (so an answer the file now serving gave it, a replay say,
+;;;       settles it), and is held back: sent no more and merged into
+;;;       nothing until the file now serving settles it, by such an answer
+;;;       or by the lookup, GET /v1/requests/{id}. Found: it landed, at that
+;;;       revision. unknown_request: it did not and never will, as each copy
+;;;       of it carried another mark, which this file refuses (and no file
+;;;       takes a mark it had before). Then a held one whose base the sync
+;;;       read (the node as a GET shows it: revision, content, state,
+;;;       parent; for a create, no node; a link names none) is sent again
+;;;       unchanged, same ID, with the new mark; any other is lost: never,
+;;;       and a held one is merged into the head as after a 412 (rule 4),
+;;;       with a new ID. A revision is never sent with a mark it was not
+;;;       read with.
+;;; The marks are m0 (the start's), m1, m2 in the order the server takes
+;;; them; the client never compares them but for equality.
 ;;;
 ;;; The data, plain lists (so a world is compared with equal?):
 ;;;   Request = (id op node pre link carries assumed parent alts guessed)
@@ -106,20 +147,32 @@
 ;;;     (unknown code p)  its 404: unknown_request, or not_found from a
 ;;;                     server that has no such route; P whether rule 9
 ;;;                     made it final when it arrived
-;;;   Entry = (request answers given-up? uncovered)
+;;;     each with a fourth element, its mark, left out when it is m0 (so a
+;;;     trace from before slice 11 reads as it did): (applied 2 #t m1). A
+;;;     server before slice 11 shows none; the model never restores one
+;;;   Mark = m0 | m1 | m2 ...; a copy of a client that sends none carries
+;;;     none
+;;;   Entry = (request answers given-up? uncovered mark)
 ;;;     answers    the distinct answers received, sorted: the durable record
 ;;;     uncovered  #t once a copy was sent while the flag was not set: for
 ;;;                life; else #f, sent or not (and 'covered under the
 ;;;                covered-first-send variant, once its first copy went
 ;;;                while the flag was set)
+;;;     mark       the mark its copies are sent with (M2), changed only by
+;;;                a sync (M3); lost once a sync found its base gone, or it
+;;;                was given up under another mark: it is then never
 ;;;   View = (node rev content state seen? parent)
 ;;;     the client's latest knowledge of a node: REV #f for none known, gone
 ;;;     when a read found none; SEEN? whether it has ever held a revision of
 ;;;     it (G6)
-;;;   Client = (entries views next contract)
+;;;   Client = (entries views next contract marks)
 ;;;     entries in freeze order; NEXT the index of the next intent in the
 ;;;     run's script; CONTRACT the flag: set, clear, or fresh (clear, and
 ;;;     nothing sent yet, so the probe is still worth making)
+;;;     marks = (synced doubt view-marks): SYNCED the mark of the file the
+;;;     client last synced to (m0 at the start); DOUBT #f, or the latest
+;;;     mark an answer carried that was not SYNCED (M3: a sync is due);
+;;;     VIEW-MARKS each view's mark, (node . mark), in the views' order
 ;;;   Why so: the flag is the client's knowledge of the server, so one value
 ;;;   for the client, not one a request; and a request's coverage is fixed
 ;;;   by its sends, which leave no answer of their own (and the answers are
@@ -169,11 +222,46 @@
 ;;;     seen-at-belief   a node's 404 is final once the node is seen,
 ;;;                      whether or not the If-Match was guessed (the 404
 ;;;                      as judged before the review of task 10-6)
+;;;     no-mark          slice 11's limit: the client sends no mark, and
+;;;                      reads none (a client from before slice 11)
+;;;     one-mark         a wrong client: one mark for its whole copy, taken
+;;;                      from every answer as it arrives, sent with every
+;;;                      write; no sync
+;;;     any-mark         a wrong client, the plan's first rules: any answer
+;;;                      settles a request, whatever its mark (M5 dropped)
+;;;     no-sync-lookup   a wrong client, the sync as N9 had it (before N10):
+;;;                      each request sent with another mark is decided at
+;;;                      once on the sync's read, sent again if the read is
+;;;                      its base, else lost; a given-up one lost; no lookup.
+;;;                      any-mark, landed-any-mark and kept-any-mark are
+;;;                      built on it
+;;;     revision-content a wrong client: the base compared by revision and
+;;;                      content alone (the guide's first words), not the
+;;;                      node's state and parent (the closing review's B2)
+;;;     no-state         a wrong client: the base compared by revision,
+;;;                      content and parent, not its state
+;;;     unmarked-before-sync  its copies carry no mark until its first sync
+;;;                      (an attack on N10's finality, not a client of the
+;;;                      guide's)
+;;;     kept-any-mark    a wrong client: M5 but for a link's kept answer (a
+;;;                      PUT that found the link, an unlink's echoed 404),
+;;;                      which settles a request from any file
+;;;     landed-any-mark  a wrong client: M5 for refusals and kept answers
+;;;                      only; an applied answer, a replay or a found from
+;;;                      any file settles a request as landed, one the sync
+;;;                      sent again with the new mark too
+;;;     no-reread        a wrong client: on a mark not its own it takes that
+;;;                      mark for the file's and sends its held writes again
+;;;                      with it, their old revisions unread (its sync reads
+;;;                      nothing)
 (library (request-client)
   (export make-request request-id request-operation request-node request-pre request-link
           request-carries request-assumed request-parent request-alts request-guessed?
-          entry-request entry-answers entry-given-up? entry-uncovered
+          entry-request entry-answers entry-given-up? entry-uncovered entry-mark
           client-entries client-views client-next client-contract client-entry client-view
+          start-mark marked answer-mark lookup-mark
+          client-synced client-doubt client-view-mark client-copy-mark
+          client-may-sync? client-sync client-sync-nodes client-read-at client-judge-mark client-checking?
           client-start client-belief client-never-basis client-resolved? client-mine
           client-passed? client-successor? client-covered? client-review?
           client-sent client-may-probe? client-probe
@@ -209,24 +297,111 @@
   (define (request-guessed? r) (list-ref r 9))
 
   ;; entry-request, entry-answers, entry-given-up?, entry-uncovered : Entry -> the field
+  ;; entry-mark : Entry -> (U Mark 'lost)
   (define (entry-request e) (car e))
   (define (entry-answers e) (cadr e))
   (define (entry-given-up? e) (caddr e))
   (define (entry-uncovered e) (cadddr e))
-  (define (make-entry r answers given-up? uncovered) (list r answers given-up? uncovered))
+  (define (entry-mark e) (list-ref e 4))
+  (define (make-entry r answers given-up? uncovered mark) (list r answers given-up? uncovered mark))
+  (define (with-mark e mark)
+    (make-entry (entry-request e) (entry-answers e) (entry-given-up? e) (entry-uncovered e) mark))
 
   ;; client-entries, client-views, client-next, client-contract : Client -> the field
   (define (client-entries c) (car c))
   (define (client-views c) (cadr c))
   (define (client-next c) (caddr c))
   (define (client-contract c) (cadddr c))
-  (define (make-client entries views next contract) (list entries views next contract))
+  (define (client-marks c) (list-ref c 4))
+  (define (make-client entries views next contract marks) (list entries views next contract marks))
 
   ;; with-entries, with-views : Client X -> Client     the client with that field
-  (define (with-entries c entries) (make-client entries (client-views c) (client-next c) (client-contract c)))
-  (define (with-views c views) (make-client (client-entries c) views (client-next c) (client-contract c)))
+  (define (with-entries c entries)
+    (make-client entries (client-views c) (client-next c) (client-contract c) (client-marks c)))
+  (define (with-views c views)
+    (make-client (client-entries c) views (client-next c) (client-contract c) (client-marks c)))
   (define (with-contract c contract)
-    (make-client (client-entries c) (client-views c) (client-next c) contract))
+    (make-client (client-entries c) (client-views c) (client-next c) contract (client-marks c)))
+  (define (with-marks c synced doubt view-marks)
+    (make-client (client-entries c) (client-views c) (client-next c) (client-contract c)
+                 (list synced doubt view-marks)))
+
+  ;;; The restore mark (slice 11)
+
+  ;; start-mark : Mark     the start's file's mark
+  (define start-mark 'm0)
+
+  ;; marked : Answer Mark -> Answer
+  ;; The answer with MARK as its last element, left out when it is the
+  ;; start's (so a trace from before slice 11 reads as it did).
+  (define (marked a mark) (if (eq? mark start-mark) a (append a (list mark))))
+
+  ;; answer-mark : Answer -> Mark     a write's, or a recorded lookup's (its fourth)
+  (define (answer-mark a) (if (pair? (cdddr a)) (cadddr a) start-mark))
+
+  ;; lookup-mark : (U (List 'found Natural) (List 'unknown Symbol)) -> Mark
+  ;; The server's lookup answer's (its third).
+  (define (lookup-mark a) (if (pair? (cddr a)) (caddr a) start-mark))
+
+  ;; client-synced : Client -> Mark     the mark of the file it last synced to
+  ;; client-doubt : Client -> (U Mark #f)     a mark not SYNCED an answer carried since
+  (define (client-synced c) (car (client-marks c)))
+  (define (client-doubt c) (cadr (client-marks c)))
+  (define (view-marks c) (caddr (client-marks c)))
+
+  ;; client-view-mark : Client Symbol -> Mark     the mark NODE's view came with (M1)
+  (define (client-view-mark c node) (cdr (assq node (view-marks c))))
+
+  (define (set-view-mark c node mark)
+    (with-marks c (client-synced c) (client-doubt c)
+                (map (lambda (p) (if (eq? (car p) node) (cons node mark) p)) (view-marks c))))
+
+  ;; tracks-marks? : Flags -> Boolean
+  ;; Whether the client keeps a mark a revision (M1): all but no-mark and
+  ;; one-mark.
+  (define (tracks-marks? flags) (not (or (flag? flags 'no-mark) (flag? flags 'one-mark))))
+
+  ;; note-mark : Flags Client Mark -> Client
+  ;; An answer carried MARK: under one-mark it is the client's one mark from
+  ;; now; a client that tracks marks doubts when it is not the synced one
+  ;; (M3); under no-mark nothing.
+  (define (note-mark flags c mark)
+    (cond ((flag? flags 'no-mark) c)
+          ((flag? flags 'one-mark)
+           (if (eq? mark (client-synced c)) c (with-marks c mark (client-doubt c) (view-marks c))))
+          ((eq? mark (client-synced c)) c)
+          (else (with-marks c (client-synced c) mark (view-marks c)))))
+
+  ;; client-copy-mark : Flags Client Symbol -> (U Mark 'none)
+  ;; The mark a copy of request ID sent now carries: its entry's (M2);
+  ;; under one-mark the client's one mark; under no-mark none.
+  (define (client-copy-mark flags c id)
+    (cond ((flag? flags 'no-mark) 'none)
+          ((and (flag? flags 'unmarked-before-sync) (eq? (client-synced c) start-mark)) 'none)
+          (else (client-judge-mark flags c id))))
+
+  ;; client-judge-mark : Flags Client Symbol -> (U Mark 'lost)
+  ;; The mark request ID is now judged under (M5, N10): its entry's, the
+  ;; one a sync judges it under while it is held back to be checked
+  ;; (client-checking?); under one-mark the client's one mark.
+  (define (client-judge-mark flags c id)
+    (if (flag? flags 'one-mark)
+        (client-synced c)
+        (let ((m (entry-mark (client-entry c id)))) (if (pair? m) (cadr m) m))))
+
+  ;; client-checking? : Entry -> Boolean
+  ;; N10: a sync found the request sent with another mark and not settled:
+  ;; it is held back, sent no more and merged into nothing, until an answer
+  ;; from the file now serving settles it, the lookup's if no other.
+  (define (client-checking? e) (pair? (entry-mark e)))
+
+  ;; sync-lookup? : Flags -> Boolean
+  ;; Whether the client's sync holds a request back to be checked (N10): not
+  ;; under no-sync-lookup (the sync as N9 had it), nor under the wrong
+  ;; clients built on that (any-mark, landed-any-mark, kept-any-mark).
+  (define (sync-lookup? flags)
+    (not (or (flag? flags 'no-sync-lookup) (flag? flags 'any-mark) (flag? flags 'landed-any-mark)
+             (flag? flags 'kept-any-mark))))
 
   ;; client-entry : Client Symbol -> (U Entry #f)
   (define (client-entry c id)
@@ -243,12 +418,15 @@
   ;; client's review, answer 5). CONTRACT is the flag it starts with: set
   ;; when not given, a client that has seen this server keep the contract
   ;; already (an earlier write's echo, or a probe before the run); fresh
-  ;; for one that has heard nothing from it.
+  ;; for one that has heard nothing from it. Every view came with the
+  ;; start's mark, the file the client is synced to.
   (define client-start
     (case-lambda
       ((views script first) (client-start views script first 'set))
       ((views script first contract)
-       (client-next-intent (make-client '() views 0 contract) script first))))
+       (client-next-intent (make-client '() views 0 contract
+                                        (list start-mark #f (map (lambda (v) (cons (car v) start-mark)) views)))
+                           script first))))
 
   ;;; A total order on data, so a set is one list
 
@@ -346,8 +524,10 @@
                               (creates-of c (request-node req))))))
             (else (or (eq? rev 'gone) (and (number? rev) (> rev pre)))))))
 
-  ;; client-never-basis : Flags Client Entry -> (U '412 '404 'reused 'lookup 'refusal #f)
-  ;; The answer a final "did not land" rests on: an echoed 412 (rule 4);
+  ;; client-never-basis : Flags Client Entry -> (U 'lost '412 '404 'reused 'lookup 'refusal #f)
+  ;; The answer a final "did not land" rests on: the marks, when a sync
+  ;; found its base lost to a restore (M3: no copy carries the file's
+  ;; mark); an echoed 412 (rule 4);
   ;; an echoed 404 on a node's own route for a node the client has seen
   ;; (rule 2, L2); an echoed request_id_reused (G1); the lookup's own 404
   ;; that rule 9 made final; or, for the variants, what they take as final.
@@ -358,8 +538,9 @@
   ;; the 404 as it was judged before: the node seen when the belief is
   ;; formed, whatever the If-Match. #f when none is there.
   (define (client-never-basis flags c e)
-    (let ((answers (entry-answers e)) (r (entry-request e)) (covered (client-covered? flags e)))
-      (cond ((exists (lambda (a) (and (refused? a 'precondition_failed) (trusted-412? flags c e a))) answers)
+    (let ((answers (settling flags c e)) (r (entry-request e)) (covered (client-covered? flags e)))
+      (cond ((eq? (entry-mark e) 'lost) 'lost)
+            ((exists (lambda (a) (and (refused? a 'precondition_failed) (trusted-412? flags c e a))) answers)
              '412)
             ((and (node-op? (request-operation r))
                   (exists (lambda (a) (and (refused? a 'not_found)
@@ -384,11 +565,34 @@
              'refusal)
             (else #f))))
 
+  ;; settling : Flags Client Entry -> (Listof Answer)
+  ;; M5 (the owner's N9): an answer settles a request only when it carries
+  ;; the mark the request is now sent with (client-copy-mark: its entry's,
+  ;; M2 and M3). These are the answers a never or a kept belief may rest
+  ;; on. An answer is a fact of one file: a 412 from the file a restore
+  ;; replaced says nothing of a copy sent again with the new mark (the
+  ;; review's E). Under any-mark (the plan's first rules) and no-mark (which
+  ;; reads no mark), every answer.
+  (define (settling flags c e)
+    (if (or (flag? flags 'any-mark) (flag? flags 'no-mark))
+        (entry-answers e)
+        (let ((m (client-judge-mark flags c (request-id (entry-request e)))))
+          (filter (lambda (a) (eq? (answer-mark a) m)) (entry-answers e)))))
+
+  ;; landing : Flags Client Entry -> (Listof Answer)
+  ;; The answers a landed belief may rest on: settling's (M5); under
+  ;; landed-any-mark, a wrong client, every one.
+  (define (landing flags c e)
+    (if (flag? flags 'landed-any-mark) (entry-answers e) (settling flags c e)))
+
   ;; kept? : Flags Client Entry -> Boolean
   ;; G2 and G3: a link's PUT that found the link, or an unlink's 404, each
-  ;; with the echo; the unlink's, a 404, only for a covered request.
+  ;; with the echo; the unlink's, a 404, only for a covered request. Only
+  ;; one that carries the mark the request is now sent with (M5, settling);
+  ;; under kept-any-mark, a wrong client, any.
   (define (kept? flags c e)
-    (let ((answers (entry-answers e)) (op (request-operation (entry-request e))))
+    (let ((answers (if (flag? flags 'kept-any-mark) (entry-answers e) (settling flags c e)))
+          (op (request-operation (entry-request e))))
       (or (exists (lambda (a) (and (eq? (car a) 'kept) (echoed? a))) answers)
           (and (eq? op 'unlink) (client-covered? flags e)
                (exists (lambda (a) (and (refused? a 'not_found) (echoed? a))) answers)))))
@@ -396,12 +600,13 @@
   ;; client-belief : Flags Client Entry -> (U (List 'landed (U Natural #f)) 'kept 'never 'unknown)
   ;; What the client believes of a request, from its answers alone. An
   ;; applied answer, a replay or the lookup's 200 is the truth whenever it
-  ;; arrives: landed, at the revision it names (#f for a link's 201). Else
-  ;; kept (G2, G3). Else a final refusal: never. Else unknown. Under
-  ;; final-link-404 a link's 404 is never, before kept.
+  ;; arrives: landed, at the revision it names (#f for a link's 201); but
+  ;; only one that carries the mark the request is now sent with settles it
+  ;; (M5, landing). Else kept (G2, G3). Else a final refusal: never. Else
+  ;; unknown. Under final-link-404 a link's 404 is never, before kept.
   (define (client-belief flags c e)
-    (let ((answers (entry-answers e)) (op (request-operation (entry-request e))))
-      (cond ((or (answer-of 'applied answers) (answer-of 'replay answers) (answer-of 'found answers))
+    (let ((answers (entry-answers e)) (landed (landing flags c e)) (op (request-operation (entry-request e))))
+      (cond ((or (answer-of 'applied landed) (answer-of 'replay landed) (answer-of 'found landed))
              => (lambda (a) (list 'landed (cadr a))))
             ((and (flag? flags 'final-link-404) (link-op? op)
                   (exists (lambda (a) (refused? a 'not_found)) answers))
@@ -458,9 +663,22 @@
   ;; the state it took it in (active for a create, trashed for a trash).
   ;; Kept when the view is already at R or past it. Once a purge is
   ;; believed landed, by any answer (its own 204 names no revision), the
-  ;; node is gone, as a read would show it.
+  ;; node is gone, as a read would show it. A client that keeps a mark a
+  ;; revision (M1) takes only the answers from the file its view is of: an
+  ;; answer from another file leaves the view, and the sync reads it. And
+  ;; only those that settle the request (M5): one that settles nothing
+  ;; moves no view (else a read and a lookup that does not settle could
+  ;; move it back and forth for ever).
   (define (written-view flags c e)
-    (let ((r (entry-request e)) (b (client-belief flags c e)))
+    (let* ((r (entry-request e))
+           (answers (if (tracks-marks? flags)
+                        (let ((m (client-view-mark c (request-node r)))
+                              (j (client-judge-mark flags c (request-id r))))
+                          (filter (lambda (a) (and (eq? (answer-mark a) m) (eq? (answer-mark a) j))) (entry-answers e)))
+                        (entry-answers e)))
+           (b (cond ((or (answer-of 'applied answers) (answer-of 'replay answers) (answer-of 'found answers))
+                     => (lambda (a) (list 'landed (cadr a))))
+                    (else #f))))
       (cond
        ((and (eq? (request-operation r) 'purge) (pair? b))
         (if (eq? (cadr (client-view c (request-node r))) 'gone)
@@ -498,12 +716,13 @@
   ;; An answer to a copy of request ID arrives, or the lookup's for it: it
   ;; is written to the record, the flag follows it, and the view follows
   ;; the belief.
+  ;; Its mark is noted (note-mark): one not the synced one makes a sync due.
   (define (client-receive flags c id a)
     (let* ((e (client-entry c id))
            (e2 (make-entry (entry-request e) (set-add a (entry-answers e)) (entry-given-up? e)
-                           (entry-uncovered e)))
+                           (entry-uncovered e) (entry-mark e)))
            (c2 (with-contract (replace-entry c e2) (contract-after flags (client-contract c) a))))
-      (written-view flags c2 e2)))
+      (note-mark flags (written-view flags c2 e2) (answer-mark a))))
 
   ;; client-sent : Flags Client Symbol -> Client
   ;; A copy of request ID is sent. Sent while the flag is not set, the
@@ -518,7 +737,8 @@
                          (u u)
                          (set? 'covered)
                          (else #t))))
-          (with-contract (replace-entry c (make-entry (entry-request e) (entry-answers e) (entry-given-up? e) u2))
+          (with-contract (replace-entry c (make-entry (entry-request e) (entry-answers e) (entry-given-up? e) u2
+                                                      (entry-mark e)))
                          (if (eq? (client-contract c) 'fresh) 'clear (client-contract c))))))
 
   ;; client-may-probe? : Flags Client -> Boolean
@@ -531,33 +751,75 @@
   ;; The lookup's answer for a fresh ID that no request uses: its own
   ;; unknown_request sets the flag (a 200 would too, though none can come);
   ;; a plain not_found, from a server with no such route, leaves it fresh.
+  ;; Its mark is noted, as any answer's.
   (define (client-probe flags c a)
-    (if (or (eq? (car a) 'found) (eq? (cadr a) 'unknown_request))
-        (with-contract c 'set)
-        c))
+    (note-mark flags
+               (if (or (eq? (car a) 'found) (eq? (cadr a) 'unknown_request))
+                   (with-contract c 'set)
+                   c)
+               (lookup-mark a)))
 
   ;; client-lookup-answer : Flags Client Symbol (U (List 'found Natural) (List 'unknown Symbol)) -> Client
   ;; GET /v1/requests/{id}'s answer for a given-up request. Rule 9: the
   ;; lookup's own 404 is written down final when what the client knows as
   ;; it arrives shows the precondition passed. Under lookup-first the
   ;; judging waits for the belief; under no-rule-9 there is none.
+  ;; M4: an answer whose mark is not the mark of the node's view (rule 9's
+  ;; read) is no proof either way: it is not written down, its mark noted.
   (define (client-lookup-answer flags c id a)
-    (let ((req (entry-request (client-entry c id))))
-      (client-receive flags c id
-                      (if (eq? (car a) 'found)
-                          (list 'found (cadr a) #f)
-                          (list 'unknown (cadr a)
-                                (and (eq? (cadr a) 'unknown_request)
-                                     (not (flag? flags 'no-rule-9)) (not (flag? flags 'lookup-first))
-                                     (client-passed? flags c req)))))))
+    (let* ((e (client-entry c id)) (req (entry-request e)) (m (lookup-mark a)))
+      (cond
+       ((and (tracks-marks? flags) (not (eq? m (client-view-mark c (request-node req)))))
+        (note-mark flags c m))
+       ((client-checking? e)
+        ;; N10: held back by a sync to (cadr mark), settled by the file now
+        ;; serving: found, it landed; unknown_request, it did not and never
+        ;; will (each copy carried another mark): then, held and its base
+        ;; read, it is sent again unchanged with the new mark; else lost,
+        ;; never, merged as after a 412 if held. An answer with another mark
+        ;; settles nothing (M5)
+        (let ((r (cadr (entry-mark e))))
+          (cond ((not (eq? m r)) (note-mark flags c m))
+                ((eq? (car a) 'found)
+                 (let ((c2 (client-receive flags c id (marked (list 'found (cadr a) #f) m))))
+                   (replace-entry c2 (with-mark (client-entry c2 id) r))))
+                ((eq? (cadr a) 'unknown_request)
+                 (let ((c2 (client-receive flags c id (marked (list 'unknown (cadr a) #f) m))))
+                   (replace-entry c2 (with-mark (client-entry c2 id)
+                                                (if (and (not (entry-given-up? e)) (base-read? flags c2 req))
+                                                    r
+                                                    'lost)))))
+                (else (client-receive flags c id (marked (list 'unknown (cadr a) #f) m))))))
+       (else
+          (client-receive flags c id
+                          (marked (if (eq? (car a) 'found)
+                                      (list 'found (cadr a) #f)
+                                      (list 'unknown (cadr a)
+                                            (and (eq? (cadr a) 'unknown_request)
+                                                 (not (flag? flags 'no-rule-9)) (not (flag? flags 'lookup-first))
+                                                 (client-passed? flags c req))))
+                                  m))))))
 
   ;; client-read : Client Symbol Head -> Client
   ;; A GET of NODE: the view takes the head, seen; or gone, for a 404.
+  ;; Its mark is the synced one: client-read-at's, for a read that tells
+  ;; nothing of the file.
   (define (client-read c node head)
+    (client-read-at '() c node head (client-synced c)))
+
+  ;; client-read-at : Flags Client Symbol Head Mark -> Client
+  ;; A GET of NODE whose answer carried MARK: the view and its mark (M1),
+  ;; the mark noted.
+  (define (client-read-at flags c node head mark)
+    (note-mark flags (read-view c node head mark) mark))
+
+  ;; read-view : Client Symbol Head Mark -> Client     the view and its mark, nothing noted
+  (define (read-view c node head mark)
     (let ((v (client-view c node)))
-      (set-view c (if head
-                      (list node (car head) (cadr head) (caddr head) #t (cadddr head))
-                      (list node 'gone '() #f (list-ref v 4) #f)))))
+      (set-view-mark (set-view c (if head
+                                     (list node (car head) (cadr head) (caddr head) #t (cadddr head))
+                                     (list node 'gone '() #f (list-ref v 4) #f)))
+                     node mark)))
 
   ;;; What the client may do
 
@@ -585,6 +847,7 @@
     (map (lambda (e) (request-id (entry-request e)))
          (filter (lambda (e) (and (or (not (entry-given-up? e)) (flag? flags 'resend-given-up))
                                   (not (client-resolved? flags c e))
+                                  (not (client-checking? e))
                                   (not (waiting? flags c e))))
                  (client-entries c))))
 
@@ -607,12 +870,13 @@
 
   ;; client-give-up : Client Symbol (U Symbol #f) -> Client
   ;; ID given up, and, with NEW, a successor frozen (rule 8), on the node
-  ;; as ID took it, at its precondition (guessed when ID's was): a put
+  ;; as ID took it, at its precondition (guessed when ID's was), with ID's
+  ;; mark, the one that base came with (M2): a put
   ;; whose body is edited, so it carries what ID carried and NEW's own
   ;; intent; a move to the next of its other parents.
   (define (client-give-up c id new)
     (let* ((e (client-entry c id)) (r (entry-request e))
-           (c2 (replace-entry c (make-entry r (entry-answers e) #t (entry-uncovered e)))))
+           (c2 (replace-entry c (make-entry r (entry-answers e) #t (entry-uncovered e) (entry-mark e)))))
       (if new
           (with-entries
            c2
@@ -625,7 +889,7 @@
                               (make-request new (request-operation r) (request-node r) (request-pre r)
                                             (request-link r) (append (request-carries r) (list new))
                                             (request-assumed r) (request-parent r) '() (request-guessed? r)))
-                          '() #f #f))))
+                          '() #f #f (entry-mark e)))))
           c2)))
 
   ;; newest-on : Client Symbol -> (U Entry #f)     the last entry on NODE
@@ -640,11 +904,13 @@
                '() (client-entries c)))
 
   ;; merge-wanted? : Flags Client Entry -> Boolean
-  ;; Rule 4: a put or a move, held, never by a 412.
+  ;; Rule 4: a put or a move, held, never by a 412, or by its base lost to
+  ;; a restore (M3: merged as after a 412).
   (define (merge-wanted? flags c e)
     (let ((r (entry-request e)))
       (and (node-op? (request-operation r)) (not (entry-given-up? e))
-           (eq? (client-never-basis flags c e) '412))))
+           (memq (client-never-basis flags c e) '(412 lost))
+           #t)))
 
   ;; unsettled : Flags Client Symbol -> (Listof Entry)     the given-up ones on NODE not resolved
   (define (unsettled flags c node)
@@ -687,7 +953,7 @@
                              #t))
             (client-entries c)))
 
-  ;; client-merge : Flags Client Symbol Head Symbol -> Client
+  ;; client-merge : Flags Client Symbol Head Symbol [Mark] -> Client
   ;; Rule 4: the head read, and a new request NEW frozen at the head's
   ;; revision: for a put, its body the merge of what ID carried with the
   ;; head's, from the revision ID expected (rule 9: a landed given-up ID's
@@ -695,7 +961,14 @@
   ;; believes landed, or that a request of its own believed landed on the node
   ;; carried (finding F); for a move, the same new parent; for a trash or a
   ;; purge, the same event, carrying nothing. The view takes the head.
-  (define (client-merge flags c id head new)
+  ;; MARK is the head's read's (the synced one when not given): the view's
+  ;; and NEW's (M1, M2), and noted.
+  (define client-merge
+    (case-lambda
+      ((flags c id head new) (client-merge flags c id head new (client-synced c)))
+      ((flags c id head new mark) (merge-at flags c id head new mark))))
+
+  (define (merge-at flags c id head new mark)
     (let* ((r (entry-request (client-entry c id)))
            (move? (eq? (request-operation r) 'move))
            (bare? (memq (request-operation r) '(move trash purge)))
@@ -703,20 +976,20 @@
                                           (not (or (and g (landed? flags c g))
                                                    (carried-landed? flags c (request-node r) m)))))
                             (request-carries r)))
-           (c2 (client-read c (request-node r) head)))
+           (c2 (client-read-at flags c (request-node r) head mark)))
       (with-entries c2
                     (append (client-entries c2)
                             (list (make-entry (make-request new (request-operation r) (request-node r)
                                                             (car head) #f (if bare? '() carries) head
                                                             (if move? (request-parent r) #f) '())
-                                              '() #f #f))))))
+                                              '() #f #f mark))))))
 
   ;; client-may-ask : Flags Client -> (Listof Symbol)
   ;; Rule 2: the given-up requests not resolved, whose fate the client may
   ;; ask of GET /v1/requests/{id}.
   (define (client-may-ask flags c)
     (map (lambda (e) (request-id (entry-request e)))
-         (filter (lambda (e) (and (entry-given-up? e) (not (client-resolved? flags c e))))
+         (filter (lambda (e) (and (or (entry-given-up? e) (client-checking? e)) (not (client-resolved? flags c e))))
                  (client-entries c))))
 
   ;; client-may-next : Flags Client (Listof Intent) (Listof Symbol) -> Boolean
@@ -786,7 +1059,80 @@
                 ((trash purge) (make-request new (car intent) node (cadr v) #f '() as-seen #f '()))
                 ((link unlink) (make-request new (car intent) node #f (list (caddr intent) (cadddr intent))
                                              '() #f #f '()))
-                (else (assertion-violation 'client-next-intent "not an intent" intent)))))
-      (make-client (append (client-entries c) (list (make-entry r '() #f #f)))
-                   (client-views c) (+ (client-next c) 1) (client-contract c))))
+                (else (assertion-violation 'client-next-intent "not an intent" intent))))
+           ;; M2: a revision from the view goes with the view's mark; a
+           ;; create, a link, a guessed If-Match with the synced one
+           (mark (if (and (number? (request-pre r)) (not (request-guessed? r)))
+                     (client-view-mark c node)
+                     (client-synced c))))
+      (make-client (append (client-entries c) (list (make-entry r '() #f #f mark)))
+                   (client-views c) (+ (client-next c) 1) (client-contract c) (client-marks c))))
+
+  ;;; The sync (slice 11, M3)
+
+  ;; client-may-sync? : Flags Client -> Boolean
+  ;; A sync is due: an answer carried a mark not the synced one. Never
+  ;; under no-mark or one-mark, which keep no mark a revision.
+  (define (client-may-sync? flags c)
+    (and (tracks-marks? flags) (client-doubt c) #t))
+
+  ;; client-sync-nodes : Client -> (Listof Symbol)
+  ;; The nodes a sync reads: those the client has a request on. Another
+  ;; view names no revision a write of its sends: a revision-less write
+  ;; sends the synced mark, and a write frozen on a view not read since
+  ;; goes with that view's mark, and is refused restored.
+  (define (client-sync-nodes c) (nodes-of c))
+
+  ;; client-sync : Flags Client (Listof (Pair Symbol Head)) Mark -> Client
+  ;; M3: READS, each node's head (#f for its 404), all read from the file
+  ;; whose mark is MARK: each view and its mark take its read; MARK is the
+  ;; synced one, and no sync is due. Then each request sent with another
+  ;; mark and not resolved: given up, it is lost (never); held, it is sent
+  ;; again with MARK when it names no revision, or when it is a create and
+  ;; the read shows no node, or when the read is its base, the node as it
+  ;; took it (revision, content, state and parent); else lost, and merged
+  ;; as after a 412. Under no-reread nothing is read: the mark the doubt
+  ;; holds is taken for the file's, every view's too, and every held
+  ;; request is sent again with it, its base unread.
+  (define (client-sync flags c reads mark)
+    (if (flag? flags 'no-reread)
+        (let ((m (client-doubt c)))
+          (remark flags (with-marks c m #f (map (lambda (p) (cons (car p) m)) (view-marks c))) c m #f))
+        (let ((c2 (fold-left (lambda (acc r) (read-view acc (car r) (cdr r) mark)) c reads)))
+          (remark flags (with-marks c2 mark #f (view-marks c2)) c mark #t))))
+
+  ;; remark : Flags Client Client Mark Boolean -> Client
+  ;; C2's entries judged after a sync to MARK (client-sync), each resolved
+  ;; or not as BEFORE, the client before the sync, has it; COMPARE? whether
+  ;; a held request's base is compared with C2's view.
+  (define (remark flags c2 before mark compare?)
+    (with-entries
+     c2
+     (map (lambda (e)
+            (let ((em (entry-mark e)) (r (entry-request e)))
+              (cond ((or (eq? em 'lost) (eq? em mark) (equal? em (list 'check mark))) e)
+                    ((client-resolved? flags before e) e)
+                    ((and compare? (sync-lookup? flags)) (with-mark e (list 'check mark)))
+                    ((entry-given-up? e) (with-mark e 'lost))
+                    ((or (not compare?) (base-read? flags c2 r)) (with-mark e mark))
+                    (else (with-mark e 'lost)))))
+          (client-entries c2))))
+
+  ;; base-read? : Flags Client Request -> Boolean
+  ;; Whether the client's view of REQ's node is REQ's base: any for a link
+  ;; or an unlink, which names none; no node for a create; else the node
+  ;; as REQ took it, (rev content state parent).
+  (define (base-read? flags c r)
+    (let ((v (client-view c (request-node r))))
+      (cond ((link-op? (request-operation r)) #t)
+            ((eq? (request-pre r) 'create) (not (number? (cadr v))))
+            ((flag? flags 'revision-content)
+             (and (number? (cadr v)) (equal? (list (cadr v) (caddr v)) (list-head2 (request-assumed r)))))
+            ((flag? flags 'no-state)
+             (let ((a (request-assumed r)))
+               (and (number? (cadr v)) (equal? (list (cadr v) (caddr v) (list-ref v 5)) (list (car a) (cadr a) (cadddr a))))))
+            (else (and (number? (cadr v))
+                       (equal? (list (cadr v) (caddr v) (cadddr v) (list-ref v 5)) (request-assumed r)))))))
+
+  (define (list-head2 xs) (list (car xs) (cadr xs)))
 )

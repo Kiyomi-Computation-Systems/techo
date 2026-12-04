@@ -7,7 +7,9 @@
 ;;;
 ;;;   the rig       one file a suite; a run (a model trace, or a seed) gets
 ;;;                 an account of its own, with two keys: the client's and
-;;;                 the peer's, another device of the same account
+;;;                 the peer's, another device of the same account. A suite
+;;;                 may renew the file (rig-renew!): a backup and a restore
+;;;                 copy all of it
 ;;;   the names     a model node (A, P, P1, P2, C, B) is a v7 id of the
 ;;;                 run's own, so no two runs share a node; a model request
 ;;;                 ID (x0, x1, ...) is a v4 UUID, the same in every
@@ -24,19 +26,51 @@
 ;;;                 layer 2 compares (answer-view, lookup-view)
 ;;;   the file      the run's change rows, nodes and links, read with SQL,
 ;;;                 in the model's names
+;;;   the mark      (slice 11) a copy is sent with the Techo-Mark of the
+;;;                 model's mark it carries (m0, m1, ...), none for none;
+;;;                 each answer's Techo-Mark is named by the run's order of
+;;;                 first appearance: the first text the run sees is m0, the
+;;;                 next m1 (mark-name!). The run's first answer is a read
+;;;                 of the file as the run starts (start-mark!), the mark the
+;;;                 model's client starts synced to
+;;;   a restore     (slice 11) the real thing, as far as one process can
+;;;                 make it: rig-backup! is `techo backup`'s own library
+;;;                 procedure, backup!, beside the running server, as
+;;;                 techo.sps calls it; rig-restore! stops the server (the
+;;;                 doorway's readers, then its writer: no connection left
+;;;                 on the file), runs `techo restore`'s, restore!, as
+;;;                 techo.sps's restore-command! calls it (the wall clock,
+;;;                 chez-sodium's random bytes, this process's id, the
+;;;                 directory synced), and starts the server again: a new
+;;;                 doorway and the stack over it. The new mark is the one
+;;;                 restore! writes; nothing here writes a mark.
+;;;                 NOT exercised, by this: techo.sps itself (the command
+;;;                 line, TECHO_DB_PATH, the exit status, the lines
+;;;                 printed); the run lock that `techo serve` and `techo
+;;;                 backup` take shared (locked-config!): the in-process
+;;;                 server takes none, so restore's lock is free because
+;;;                 nothing here takes it, while its probe and hold do meet
+;;;                 a doorway left open; `techo serve`'s own stop and start
+;;;                 (machine 3, its check of the file): the server here is
+;;;                 the test doorway (one write thread, one read thread) and
+;;;                 make-app; and two processes: the commands run in this
+;;;                 one, so a restore's locks are this process's.
+;;;                 tests/test-restore.sps runs the true commands once
 ;;;
 ;;; Test-only: it lives in tests/. Everything here raises as it is: a suite
 ;;; computes what it calls under a guard of its own.
 (library (request-rig)
-  (export open-rig close-rig! rig-read rig-write
+  (export open-rig close-rig! rig-read rig-write rig-backup! rig-restore! rig-restores rig-renew! rig-accounts
           new-account! acct-number acct-owner acct-client acct-peer
           node-syms node-text node-bytes node-sym rid-text rid-bytes rid-sym
           content-text text-content
+          mark-name! mark-text start-mark! answer-mark-name
           rig-send send-request send-peer send-lookup send-head
-          real->answer real->lookup real->head
+          real->answer real->lookup real->head real->marked-answer real->marked-lookup
           answer-view model-answer-view lookup-view model-lookup-view
           real-changes real-state real-live real-newest)
   (import (rnrs)
+          (only (chezscheme) current-directory current-time time-second time-nanosecond directory-list)
           (only (http-support) exchange answer-status answer-json answer-header fresh-dir in-host
                 step-clock byte-sequence bearer)
           (only (jsonparse easy) json->string)
@@ -48,33 +82,134 @@
           (only (techo store) insert-account! insert-key!)
           (only (techo keys) key-secret)
           (only (techo auth) key-hash)
+          (only (techo files) process-id sync-directory! remove-if-present!)
+          (only (techo backup) backup!)
+          (only (techo restore) restore!)
+          (only (chez-sodium) random-bytes)
           (request-client))
 
   ;;; The rig
 
-  ;; Rig: the file, its doorway, the stack over it (HANDLER), the wall
-  ;; clock (a vector of one: it only goes forward) and the next account's
-  ;; number.
-  (define-record-type rig (fields path doorway handler now (mutable next)))
+  ;; Rig: the file (an absolute path, as TECHO_DB_PATH is) and its
+  ;; directory; its doorway and the stack over it (HANDLER), each made
+  ;; again when the server starts again after a restore; the wall clock (a
+  ;; vector of one: it only goes forward), the duration clock and the ids
+  ;; the stack is made with, kept across a restart; the next account's
+  ;; number; the latest backup's path (#f for none), how many backups and
+  ;; restores the rig has made, and how many accounts the file now holds
+  ;; (rig-accounts: since it was made, or renewed).
+  (define-record-type rig
+    (fields path dir (mutable doorway) (mutable handler) now clock ids (mutable next)
+            (mutable backup) (mutable backups) (mutable restores) (mutable accounts)))
+
+  ;; serve-on : Doorway (Vector Natural) (-> Natural) (Natural -> Bytevector) -> Handler
+  ;; The whole stack over D: make-app's routes inside wrap-server, as the
+  ;; program serves them.
+  (define (serve-on d now clock ids)
+    (wrap-server (make-app (lambda (job) (db-read d job)) (lambda (job) (db-write d job))
+                           (lambda () (vector-ref now 0)) ids clock)
+                 (lambda (line) #f) 10000 clock))
 
   ;; open-rig : String String -> Rig
-  ;; build/DIR/<unique>/NAME migrated afresh, the test doorway on it, and
-  ;; the whole stack: make-app's routes inside wrap-server, as the program
-  ;; serves them.
+  ;; build/DIR/<unique>/NAME, by its absolute path, migrated afresh, the
+  ;; test doorway on it, and the whole stack over it.
   (define (open-rig dir name)
-    (let* ((p (string-append (fresh-dir dir) "/" name))
+    (let* ((dir (string-append (current-directory) "/" (fresh-dir dir)))
+           (p (string-append dir "/" name))
            (d (begin (migrate! p migrations) (make-test-doorway p migrations 100)))
            (now (vector 1795515226123))
            (clock (step-clock 0 1))
-           (h (wrap-server (make-app (lambda (job) (db-read d job)) (lambda (job) (db-write d job))
-                                     (lambda () (vector-ref now 0)) (byte-sequence) clock)
-                           (lambda (line) #f) 10000 clock)))
-      (make-rig p d h now 1)))
+           (ids (byte-sequence)))
+      (make-rig p dir d (serve-on d now clock ids) now clock ids 1 #f 0 0 0)))
 
   ;; close-rig! : Rig -> Void     readers stop before the writer (traps.md)
   (define (close-rig! g)
     (guard (e (#t #f)) (doorway-stop-readers! (rig-doorway g)))
     (guard (e (#t #f)) (doorway-stop-writer! (rig-doorway g))))
+
+  ;;; A backup and a restore, by the commands' own procedures
+
+  (define (s+ . xs) (apply string-append xs))
+
+  ;; wall-ms : -> Natural     the time of day in milliseconds, as techo.sps's wall-clock
+  (define (wall-ms)
+    (let ((t (current-time 'time-utc)))
+      (+ (* (time-second t) 1000) (div (time-nanosecond t) 1000000))))
+
+  ;; remove-database! : String -> Void     P and its side files, each when there
+  (define (remove-database! p)
+    (for-each (lambda (suf) (remove-if-present! (s+ p suf))) '("" "-wal" "-shm" "-journal")))
+
+  ;; rig-backup! : Rig -> String
+  ;; `techo backup PATH` beside the running server: backup!, as techo.sps's
+  ;; backup-command! calls it (no scrub, the migrations, chez-sodium's
+  ;; random bytes, this process's id, the directory synced), to
+  ;; backup-<k>.db in the rig's directory. The rig's earlier backup is
+  ;; removed first: a run restores only the backup taken at its start. A
+  ;; status but 0 raises, with the lines. Answers the backup's path.
+  (define (rig-backup! g)
+    (let* ((k (+ 1 (rig-backups g)))
+           (path (s+ (rig-dir g) "/backup-" (number->string k) ".db")))
+      (when (rig-backup g) (remove-database! (rig-backup g)))
+      (rig-backups-set! g k)
+      (rig-backup-set! g #f)
+      (let-values (((status out err) (backup! (rig-path g) path #f migrations random-bytes (process-id)
+                                              sync-directory!)))
+        (unless (= status 0) (assertion-violation 'rig-backup! "techo backup failed" status out err))
+        (rig-backup-set! g path)
+        path)))
+
+  ;; rig-restore! : Rig String -> Void
+  ;; `techo restore BACKUP` with the server stopped, as the command
+  ;; requires, then the server started again: the doorway's readers, then
+  ;; its writer, stopped; restore! as techo.sps's restore-command! calls it
+  ;; (the backup, the live file, the migrations, the wall clock,
+  ;; chez-sodium's random bytes, this process's id, the directory synced);
+  ;; then a new test doorway on the file and the stack over it, the clocks
+  ;; and the ids where they were. The file restore! set aside
+  ;; (<live>.before-restore-<stamp>) is removed, as an operator may once
+  ;; content. A status but 0 raises, with the lines, and the server is
+  ;; started again all the same.
+  (define (rig-restore! g backup)
+    (close-rig! g)
+    (let-values (((status out err)
+                  (guard (e (#t (values 'raised '() (list e))))
+                    (restore! backup (rig-path g) migrations wall-ms random-bytes sync-directory!))))
+      (let ((d (make-test-doorway (rig-path g) migrations 100)))
+        (rig-doorway-set! g d)
+        (rig-handler-set! g (serve-on d (rig-now g) (rig-clock g) (rig-ids g))))
+      (unless (eqv? status 0) (assertion-violation 'rig-restore! "techo restore failed" status out err))
+      (rig-restores-set! g (+ 1 (rig-restores g)))
+      (let ((aside (s+ (base-name (rig-path g)) ".before-restore-")))
+        (for-each (lambda (n)
+                    (when (and (>= (string-length n) (string-length aside))
+                               (string=? (substring n 0 (string-length aside)) aside))
+                      (remove-if-present! (s+ (rig-dir g) "/" n))))
+                  (directory-list (rig-dir g))))))
+
+  ;; rig-renew! : Rig -> Void
+  ;; A fresh file in place of the rig's: the server stopped, the file, its
+  ;; side files and the rig's backup removed, the file migrated afresh at
+  ;; the same path, and the server started on it, the clocks and the ids
+  ;; where they were, the next account's number going on. For the runs
+  ;; with a restore: a backup and a restore copy the whole file, so on a
+  ;; file that thousands of runs filled each costs ten times as much.
+  (define (rig-renew! g)
+    (close-rig! g)
+    (remove-database! (rig-path g))
+    (when (rig-backup g) (remove-database! (rig-backup g)) (rig-backup-set! g #f))
+    (migrate! (rig-path g) migrations)
+    (let ((d (make-test-doorway (rig-path g) migrations 100)))
+      (rig-doorway-set! g d)
+      (rig-handler-set! g (serve-on d (rig-now g) (rig-clock g) (rig-ids g))))
+    (rig-accounts-set! g 0))
+
+  ;; base-name : String -> String     what follows P's last slash
+  (define (base-name p)
+    (let loop ((i (- (string-length p) 1)))
+      (cond ((< i 0) p)
+            ((char=? (string-ref p i) #\/) (substring p (+ i 1) (string-length p)))
+            (else (loop (- i 1))))))
 
   ;; rig-read, rig-write : Rig (Tx -> A) -> A     one job straight to the file
   (define (rig-read g job) (in-host (lambda () (db-read (rig-doorway g) job))))
@@ -82,12 +217,13 @@
 
   ;;; Accounts
 
-  ;; Acct: the run's number, its account's 16 bytes, and the
-  ;; Authorization headers of its two keys.
+  ;; Acct: the run's number, its account's 16 bytes, the Authorization
+  ;; headers of its two keys, and the marks the run has seen, each
+  ;; Techo-Mark text with its name, in order of first appearance.
   ;; acct-number : Acct -> Natural
   ;; acct-owner : Acct -> Bytevector
   ;; acct-client, acct-peer : Acct -> Header     the client's key's, the peer's
-  (define-record-type acct (fields number owner client peer))
+  (define-record-type acct (fields number owner client peer (mutable marks)))
 
   ;; bytes-of : Natural Natural Natural -> Bytevector
   ;; LEN bytes: TAG, then K big-endian in the last four.
@@ -108,12 +244,49 @@
            (client-secret (key-secret (bytes-of 32 #xC1 k)))
            (peer-secret (key-secret (bytes-of 32 #xC2 k))))
       (rig-next-set! g (+ k 1))
+      (rig-accounts-set! g (+ 1 (rig-accounts g)))
       (rig-write g (lambda (tx)
                      (let ((name (string-append "run" (number->string k))))
                        (insert-account! tx owner name (string-append name "@example.com") "argon2id-hash" 1000)
                        (insert-key! tx (bytes-of 16 #xC1 k) owner "client" (key-hash client-secret) 1100)
                        (insert-key! tx (bytes-of 16 #xC2 k) owner "peer" (key-hash peer-secret) 1200))))
-      (make-acct k owner (bearer client-secret) (bearer peer-secret))))
+      (make-acct k owner (bearer client-secret) (bearer peer-secret) '())))
+
+  ;;; The marks a run sees (slice 11)
+
+  ;; mark-names : (Listof Symbol)     the model's names, in the order a file takes them
+  (define mark-names '(m0 m1 m2 m3 m4 m5 m6 m7))
+
+  ;; mark-name! : Acct (U String #f) -> (U Symbol #f)
+  ;; The run's name of the Techo-Mark text HEX: the name it was given when
+  ;; the run first saw it, else the next of m0, m1, ...: names by order of
+  ;; first appearance, as the model's file takes a mark it never had at
+  ;; each restore. #f for no Techo-Mark.
+  (define (mark-name! a hex)
+    (and hex
+         (cond ((assoc hex (acct-marks a)) => cdr)
+               (else (let ((name (list-ref mark-names (length (acct-marks a)))))
+                       (acct-marks-set! a (append (acct-marks a) (list (cons hex name))))
+                       name)))))
+
+  ;; mark-text : Acct Symbol -> String
+  ;; The Techo-Mark text the run has seen under NAME; an assertion
+  ;; violation for a name it has not seen: the client sends only a mark an
+  ;; answer showed it.
+  (define (mark-text a name)
+    (let ((p (find (lambda (p) (eq? (cdr p) name)) (acct-marks a))))
+      (unless p (assertion-violation 'mark-text "a mark the run has not seen" name (acct-marks a)))
+      (car p)))
+
+  ;; answer-mark-name : Acct Answer -> (U Symbol #f)     the name of ANS's Techo-Mark, #f for none
+  (define (answer-mark-name a ans) (mark-name! a (answer-header ans "techo-mark")))
+
+  ;; start-mark! : Rig Acct -> (U Symbol #f)
+  ;; The run's first read of the file, as it starts: GET /v1/changes/latest
+  ;; by the client's key. Its Techo-Mark is the file's as the model's
+  ;; client starts, synced to it: m0 when no answer has named one before.
+  (define (start-mark! g a)
+    (answer-mark-name a (rig-send g (acct-client a) 'GET "/v1/changes/latest" '() #f)))
 
   ;;; Names
 
@@ -231,15 +404,26 @@
   (define (move-doc parent a)
     (json->string (list (cons "parent" (if parent (node-text a parent) 'null)))))
 
-  ;; send-request : Rig Acct Request (Symbol -> String) (U Header #f) -> Answer
+  ;; send-request : Rig Acct Request (Symbol -> String) (U Header #f) [(U Symbol #f)] -> Answer
   ;; The client's request REQ, sent by the client's key as the route it
-  ;; names, with ID-HEADER (its Techo-Request-Id, or #f for none). KIND-OF
-  ;; names a node's kind, for a create. A put's body carries what it took
-  ;; the node to hold and the intents it carries (a create's: the intents);
-  ;; a move's names its parent; a trash and a purge send none.
-  (define (send-request g a req kind-of id-header)
-    (let ((node (request-node req)) (pre (request-pre req))
-          (extra (if id-header (list id-header) '())))
+  ;; names, with ID-HEADER (its Techo-Request-Id, or #f for none) and
+  ;; MARK, the model's mark its copy carries, as Techo-Mark (mark-text);
+  ;; none for 'none or #f, or when not given. KIND-OF names a node's kind,
+  ;; for a create. A put's body carries what it took the node to hold and
+  ;; the intents it carries (a create's: the intents); a move's names its
+  ;; parent; a trash and a purge send none.
+  (define send-request
+    (case-lambda
+      ((g a req kind-of id-header) (send-request g a req kind-of id-header #f))
+      ((g a req kind-of id-header mark)
+       (send-request* g a req kind-of
+                      (append (if id-header (list id-header) '())
+                              (if (and mark (not (eq? mark 'none)))
+                                  (list (cons "Techo-Mark" (mark-text a mark)))
+                                  '()))))))
+
+  (define (send-request* g a req kind-of extra)
+    (let ((node (request-node req)) (pre (request-pre req)))
       (case (request-operation req)
         ((put)
          (if (eq? pre 'create)
@@ -319,6 +503,27 @@
       ((404) (list 'unknown (code-of a)))
       (else (list 'fault (answer-status a) (code-of a)))))
 
+  ;; real->marked-answer : Acct Answer Request Symbol -> (U ClientAnswer (List 'fault Natural Any))
+  ;; real->answer, with the answer's mark as the model writes it: its
+  ;; name, left out when it is m0 ((request-client)'s marked). An answer
+  ;; that shows no Techo-Mark is a fault, (fault status no-mark).
+  (define (real->marked-answer a ans req x)
+    (let ((m (real->answer ans req x)) (name (answer-mark-name a ans)))
+      (cond ((eq? (car m) 'fault) m)
+            ((not name) (list 'fault (answer-status ans) 'no-mark))
+            (else (marked m name)))))
+
+  ;; real->marked-lookup : Acct Answer -> (U (List 'found Natural [Mark]) (List 'unknown Symbol [Mark])
+  ;;                                        (List 'fault Natural Any))
+  ;; real->lookup with the answer's mark as the model's server writes it,
+  ;; third, left out when m0; no Techo-Mark is a fault.
+  (define (real->marked-lookup a ans)
+    (let ((l (real->lookup ans)) (name (answer-mark-name a ans)))
+      (cond ((eq? (car l) 'fault) l)
+            ((not name) (list 'fault (answer-status ans) 'no-mark))
+            ((eq? name start-mark) l)
+            (else (append l (list name))))))
+
   ;; real->head : Acct Answer -> (U Head #f (List 'fault Natural Any))
   ;; GET /v1/nodes/{id}'s answer as a Head, (rev content state parent);
   ;; #f for its 404.
@@ -364,7 +569,7 @@
       (else (assertion-violation 'applied-status "no such operation" req))))
 
   (define (code-status code)
-    (case code ((not_found unknown_request) 404) ((precondition_failed) 412) (else 409)))
+    (case code ((not_found unknown_request) 404) ((precondition_failed restored) 412) (else 409)))
 
   ;; model-answer-view : ClientAnswer Request Symbol (U Natural 'null) (U Natural 'null) -> View
   ;; The model's answer to a copy of REQ, whose ID is X, as the real one's

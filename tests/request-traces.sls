@@ -8,10 +8,17 @@
 ;;; held to lead, and their export reads back as the same labels. Test-only:
 ;;; it lives in tests/. Pure: it builds values; it writes nothing.
 ;;;
+;;; Slice 11 adds the restore runs (restore-traces, restore-depth-runs):
+;;; one restore, and the client's marks. Their files are new, and only they
+;;; show a mark (mark-files): every file of slice 10 is as it was, byte for
+;;; byte. tests/test-request-mark.sps holds their named traces, and
+;;; tests/test-request-replay.sps replays them on the real routes.
+;;;
 ;;; The format is the script's header's.
 (library (request-traces)
   (export named-traces named-name named-file named-kind named-scenario named-settings
           named-expect named-trace named-config
+          restore-props restore-traces restore-depth-runs mark-files
           depth-runs export-names export-file trace-steps steps->labels)
   (import (rnrs)
           (explore)
@@ -213,13 +220,92 @@
       ("depth-trash-purge" "trash-purge" ((flags . (give-up))) 6 1000)
       ("depth-create-replace" "create-replace" ((flags . (pipeline))) 6 1000)))
 
-  ;; export-names : (Listof String)
-  ;; Every file's name, the depth runs' first, then the named traces',
-  ;; each once, in order.
-  (define export-names
+  ;;; The restore runs (slice 11): one restore, the client's marks
+
+  ;; restore-props : (Listof Symbol)     what a run with a restore asks (tests/test-request-mark.sps's)
+  (define restore-props '(S1 S2m S3 S4m S5 S6 S6k R1 R2))
+
+  ;; restore-run : Settings -> Settings     one restore and restore-props, under MORE: a setting there wins
+  (define (restore-run more) (append more (list '(restores . 1) (cons 'properties restore-props))))
+
+  ;; before-s6 : Settings     the restore properties as they were before S6 and S6k
+  (define before-s6 '((restores . 1) (properties . (S1 S2m S3 S4m S5 R1 R2))))
+
+  ;; restore-traces : (Listof Named)
+  ;; The plan's hole on the right server; each wrong client's shortest
+  ;; trace, as tests/test-request-mark.sps finds it (any-mark, the plan's
+  ;; first rules; landed-any-mark; kept-any-mark and its unlink's mirror;
+  ;; one-mark; no-reread); and the no-mark limit. Each server is the right
+  ;; one: tests/test-request-replay.sps replays every one on the real
+  ;; routes, which must answer as the model's right server does.
+  (define restore-traces
+    (list
+     (named "the hole: the plan's nine steps on the right server: x2, sent with the mark its base came with, is refused restored, nothing written" "restore-hole" 'given
+            "replace" (restore-run '()) '()
+            '((peer write A) (send x1) (arrive x1) (deliver x1 (refused precondition_failed #t)) (merge x1 x2)
+              (restore) (peer write A) (send x2) (arrive x2)))
+     (named "any-mark, the plan's first rules: x1's old copy's 412, made in m0, taken final after the sync sent x1 again with m1, and that copy lands: the shortest" "restore-clients" 'shortest
+            "replace" (append before-s6 '((flags . (any-mark)))) '(S2m)
+            '((peer write A) (send x1) (arrive x1) (restore) (send x1) (arrive x1)
+              (deliver x1 (refused restored #t m1)) (sync) (send x1) (arrive x1 m1)
+              (deliver x1 (refused precondition_failed #t))))
+     (named "landed-any-mark: x1's applied answer from m0 settles it after the sync sent it again with m1, whose copy is lost: the shortest" "restore-clients" 'shortest
+            "replace" (restore-run '((flags . (landed-any-mark)))) '(S6)
+            '((send x1) (arrive x1) (restore) (send x1) (arrive x1) (deliver x1 (refused restored #t m1)) (sync)
+              (send x1) (deliver x1 (applied 2 #t)) (drop x1 m1)))
+     (named "kept-any-mark: x1's link PUT answered kept by m0 settles it after the sync sent it again with m1, whose copy is lost: the shortest" "restore-clients" 'shortest
+            "link" (restore-run '((flags . (kept-any-mark)))) '(S6k)
+            '((peer link A "related" P) (send x1) (arrive x1) (restore) (send x1) (arrive x1)
+              (deliver x1 (refused restored #t m1)) (sync) (send x1) (deliver x1 (kept #f #t)) (drop x1 m1)))
+     (named "kept-any-mark, the unlink's mirror: x2's unlink answered 404 by m0 settles it kept after the sync sent it again with m1, whose copy is lost, while the peer made the link in m1" "restore-clients" 'given
+            "link" (restore-run '((flags . (kept-any-mark)))) '(S6k)
+            '((send x1) (arrive x1) (deliver x1 (applied #f #t)) (peer unlink A "related" P) (next x2) (send x2)
+              (arrive x2) (restore) (peer link A "related" P) (send x2) (arrive x2)
+              (deliver x2 (refused restored #t m1)) (sync) (send x2) (deliver x2 (refused not_found #t))
+              (drop x2 m1)))
+     (named "one-mark, one mark for the whole copy from any answer: an old answer's mark taken back, its landing from m0 settles x1, whose copy with m1 was lost: the shortest" "restore-clients" 'shortest
+            "replace" (restore-run '((flags . (one-mark)))) '(S6)
+            '((send x1) (arrive x1) (restore) (send x1) (arrive x1) (deliver x1 (refused restored #t m1)) (send x1)
+              (deliver x1 (applied 2 #t)) (drop x1 m1)))
+     (named "no-reread, the old revision sent with the new mark unread: an old answer's mark taken for the file's at its next sync, its landing from m0 settles x1, whose copy with m1 was lost: the shortest" "restore-clients" 'shortest
+            "replace" (restore-run '((flags . (no-reread)))) '(S6)
+            '((send x1) (arrive x1) (restore) (send x1) (arrive x1) (deliver x1 (refused restored #t m1)) (sync)
+              (deliver x1 (applied 2 #t)) (send x1) (drop x1 m1) (sync)))
+     (named "limit: a client that sends no mark (no-mark) still loses the write: the nine steps, x2 written blind: the shortest" "restore-limits" 'shortest
+            "replace" (restore-run '((flags . (no-mark)) (properties . (S3)) (final . #f))) '(S3)
+            '((peer write A) (send x1) (arrive x1 none) (deliver x1 (refused precondition_failed #t)) (merge x1 x2)
+              (restore) (peer write A) (send x2) (arrive x2 none)))))
+
+  ;; restore-depth-runs : (Listof (List String String Settings Natural Natural))
+  ;; As depth-runs, with one restore and the restore properties, the
+  ;; client keeping every request (with give-up the trees are too wide to
+  ;; reach the sync): replace and create to depth 7 (566 and 236 traces),
+  ;; link to depth 7 (1,064: at 6 N10's lookup between the sync and the
+  ;; next copy left no copy sent with m1), every one of them. A restore is
+  ;; in 330, 155 and 542 of them, a sync in 51, 17 and 62.
+  ;; tests/test-request-replay.sps
+  ;; replays every one with a restore on the real routes, a real restore
+  ;; each: some 75 ms a trace, so a step deeper (1,448 of them) took the
+  ;; suite past 260 s.
+  (define restore-depth-runs
+    (list (list "depth-restore-replace" "replace" (restore-run '()) 7 1000)
+          (list "depth-restore-create" "create" (restore-run '()) 7 1000)
+          (list "depth-restore-link" "link" (restore-run '()) 7 1100)))
+
+  ;; mark-files : (Listof String)     the files that show the marks: the restore runs' alone
+  (define mark-files
     (fold-left (lambda (acc n) (if (member n acc) acc (append acc (list n))))
                '()
-               (append (map car depth-runs) (map named-file named-traces))))
+               (append (map car restore-depth-runs) (map named-file restore-traces))))
+
+  ;; export-names : (Listof String)
+  ;; Every file's name, the depth runs' first, then the named traces',
+  ;; each once, in order; then the restore runs' (mark-files).
+  (define export-names
+    (append (fold-left (lambda (acc n) (if (member n acc) acc (append acc (list n))))
+                       '()
+                       (append (map car depth-runs) (map named-file named-traces)))
+            mark-files))
 
   ;;; JSON values: an object is an alist, an array a vector, null 'null
 
@@ -257,7 +343,7 @@
       (else (assertion-violation 'applied-status "no such operation" r))))
 
   (define (code-status code)
-    (case code ((not_found unknown_request) 404) ((precondition_failed) 412) (else 409)))
+    (case code ((not_found unknown_request) 404) ((precondition_failed restored) 412) (else 409)))
 
   ;; node-revision : Server Symbol -> (U Natural 'null)
   ;; The node's revision now, as a replay's or a found lookup's item shows
@@ -266,10 +352,11 @@
     (let ((n (assq node (server-nodes s))))
       (if (and n (cadr n) (not (eq? (caddr n) 'purged))) (cadr n) 'null)))
 
-  ;; answer-value : Request Answer (U Natural 'null) -> Object
+  ;; answer-value : Request Answer (U Natural 'null) Boolean -> Object
   ;; NODE-REV, the node's revision when the server made the answer, is
-  ;; shown on a replay only.
-  (define (answer-value r a node-rev)
+  ;; shown on a replay only. MARKS?: the answer's mark too, a restore
+  ;; run's file's (slice 11).
+  (define (answer-value r a node-rev marks?)
     (let ((kind (car a)) (arg (cadr a)))
       (append
        (list (cons "kind" (symbol->string kind))
@@ -281,17 +368,29 @@
              (cons "replayed" (eq? kind 'replay))
              (cons "echo" (caddr a))
              (cons "revision" (if (and (memq kind '(applied replay)) arg) arg 'null)))
-       (if (eq? kind 'replay) (list (cons "node_revision" node-rev)) '()))))
+       (if (eq? kind 'replay) (list (cons "node_revision" node-rev)) '())
+       (if marks? (list (cons "mark" (symbol->string (answer-mark a)))) '()))))
 
-  ;; lookup-value : (U (List 'found Natural) (List 'unknown Symbol)) (U Natural 'null) -> Object
+  ;; lookup-value : (U (List 'found Natural [Mark]) (List 'unknown Symbol [Mark])) (U Natural 'null) Boolean
+  ;;                -> Object
   ;; NODE-REV, the node's revision as the lookup answers, is shown on a
-  ;; found one only.
-  (define (lookup-value a node-rev)
-    (if (eq? (car a) 'found)
-        (list (cons "kind" "found") (cons "status" 200) (cons "code" 'null) (cons "revision" (cadr a))
-              (cons "node_revision" node-rev))
-        (list (cons "kind" "unknown") (cons "status" 404) (cons "code" (symbol->string (cadr a)))
-              (cons "revision" 'null))))
+  ;; found one only. MARKS?: the answer's mark too.
+  (define (lookup-value a node-rev marks?)
+    (append
+     (if (eq? (car a) 'found)
+         (list (cons "kind" "found") (cons "status" 200) (cons "code" 'null) (cons "revision" (cadr a))
+               (cons "node_revision" node-rev))
+         (list (cons "kind" "unknown") (cons "status" 404) (cons "code" (symbol->string (cadr a)))
+               (cons "revision" 'null)))
+     (if marks? (list (cons "mark" (symbol->string (lookup-mark a)))) '())))
+
+  ;; how? : Any -> Boolean     reuse-id's HOW in a copy's label
+  (define (how? x) (and (memq x '(if-match node)) #t))
+
+  ;; copy-mark : (Listof Any) -> (U Mark 'none)
+  ;; The mark of a copy whose label or wire item ends with XS (after its
+  ;; ID): the element that is no HOW; m0 when none is shown.
+  (define (copy-mark xs) (or (find (lambda (x) (not (how? x))) xs) start-mark))
 
   (define (how-string how) (case how ((if-match) "if_match") ((node) "node") (else (symbol->string how))))
   (define (how-of s) (if (string=? s "if_match") 'if-match (string->symbol s)))
@@ -315,64 +414,89 @@
   (define (request-in c id) (entry-request (client-entry c id)))
   (define (newest-request c) (entry-request (car (reverse (client-entries c)))))
 
-  ;; step-value : Config World World Label (Listof (Pair Item (U Natural 'null))) -> Object
+  ;; step-value : Config World World Label (Listof (Pair Item (U Natural 'null))) Boolean -> Object
   ;; MADE holds, for each answer put on the wire so far, its node's
   ;; revision when the server made it: what a replay's item shows.
-  (define (step-value cfg before after label made)
-    (let ((cb (world-client before)) (ca (world-client after)) (id (and (pair? (cdr label)) (cadr label)))
-          (reused? (and (pair? (cdr label)) (pair? (cddr label)))))
+  ;; MARKS? (a restore run's file, slice 11): each copy's mark, each
+  ;; answer's and each read's, the sync's reads, the mark a restore gives.
+  (define (step-value cfg before after label made marks?)
+    (let* ((cb (world-client before)) (ca (world-client after)) (id (and (pair? (cdr label)) (cadr label)))
+           (how (and id (find how? (cddr label))))
+           (sb (world-server before)))
       (define (base step) (list (cons "step" step) (cons "id" (str id))))
-      (define (answer-of item) (answer-value (request-in cb id) (caddr item) (cdr (assoc item made))))
+      (define (answer-of item) (answer-value (request-in cb id) (caddr item) (cdr (assoc item made)) marks?))
+      (define (mark-member m) (if marks? (list (cons "mark" (symbol->string m))) '()))
+      ;; the copy a send or a reuse put on the wire: its mark
+      (define (sent-mark)
+        (copy-mark (cddr (find (lambda (i) (eq? (car i) 'copy)) (wire-new (world-wire before) (world-wire after))))))
       (case (car label)
-        ((send) (base "send"))
-        ((drop) (if reused?
-                    (append (base "drop_reused") (list (cons "how" (how-string (caddr label)))))
-                    (base "drop")))
+        ((send) (append (base "send") (mark-member (sent-mark))))
+        ((drop) (if how
+                    (append (base "drop_reused") (list (cons "how" (how-string how))) (mark-member (copy-mark (cddr label))))
+                    (append (base "drop") (mark-member (copy-mark (cddr label))))))
         ((arrive)
          (let ((item (find (lambda (i) (and (eq? (car i) 'answer) (eq? (cadr i) id)))
                            (wire-new (world-wire before) (world-wire after)))))
-           (if reused?
-               (append (base "arrive_reused") (list (cons "how" (how-string (caddr label)))
-                                                    (cons "answer" (answer-of item))))
-               (append (base "arrive") (list (cons "answer" (answer-of item)))))))
+           (if how
+               (append (base "arrive_reused") (list (cons "how" (how-string how)))
+                       (mark-member (copy-mark (cddr label)))
+                       (list (cons "answer" (answer-of item))))
+               (append (base "arrive") (mark-member (copy-mark (cddr label)))
+                       (list (cons "answer" (answer-of item)))))))
         ((deliver lose)
          (let ((item (find (lambda (i) (and (eq? (car i) 'answer) (eq? (cadr i) id)))
                            (wire-new (world-wire after) (world-wire before)))))
            (append (base (symbol->string (car label))) (list (cons "answer" (answer-of item))))))
         ((restart) (list (cons "step" "restart")))
-        ((restore) (list (cons "step" "restore")))
+        ((restore) (append (list (cons "step" "restore")) (mark-member (server-mark (world-server after)))))
+        ((sync)
+         (list (cons "step" "sync") (cons "mark" (symbol->string (server-mark sb)))
+               (cons "reads" (vec (client-sync-nodes cb)
+                                  (lambda (n) (list (cons "node" (str n)) (cons "head" (head-value (head-view sb n)))))))))
         ((upgrade) (list (cons "step" "upgrade")))
         ((peer) (peer-value (cdr label)))
         ((give-up)
          (append (base "give_up")
                  (list (cons "successor" (if (null? (cddr label)) 'null (request-value (newest-request ca)))))))
         ((read)
-         (list (cons "step" "read") (cons "node" (str (cadr label)))
-               (cons "head" (head-value (head-view (world-server before) (cadr label))))))
+         (append (list (cons "step" "read") (cons "node" (str (cadr label)))
+                       (cons "head" (head-value (head-view sb (cadr label)))))
+                 (mark-member (server-mark sb))))
         ((ask) (append (base "ask")
                        (list (cons "answer" (lookup-value (caddr label)
-                                                          (node-revision (world-server before)
-                                                                         (request-node (request-in cb id))))))))
-        ((probe) (list (cons "step" "probe") (cons "answer" (lookup-value (cadr label) 'null))))
+                                                          (node-revision sb (request-node (request-in cb id)))
+                                                          marks?)))))
+        ((probe) (list (cons "step" "probe") (cons "answer" (lookup-value (cadr label) 'null marks?))))
         ((reuse)
          (append (base "reuse")
-                 (list (cons "how" (how-string (caddr label)))
-                       (cons "request" (request-value (reused-request cfg (request-in cb id) (caddr label)))))))
+                 (list (cons "how" (how-string (caddr label))))
+                 (mark-member (sent-mark))
+                 (list (cons "request" (request-value (reused-request cfg (request-in cb id) (caddr label)))))))
         ((merge)
          (let ((r (newest-request ca)))
            (append (base "merge")
-                   (list (cons "head" (head-value (head-view (world-server before) (request-node r))))
-                         (cons "request" (request-value r))))))
+                   (list (cons "head" (head-value (head-view sb (request-node r)))))
+                   (mark-member (server-mark sb))
+                   (list (cons "request" (request-value r))))))
         ((next) (list (cons "step" "next") (cons "request" (request-value (newest-request ca)))))
         (else (assertion-violation 'step-value "no such step" label)))))
 
-  (define (belief-value flags c e)
+  ;; belief-value : Flags Client Entry Boolean -> Object
+  ;; MARKS?: the mark its copies are now sent with, or lost (slice 11), or
+  ;; "check m1" while a sync holds it back (N10).
+  (define (belief-value flags c e marks?)
     (let ((b (client-belief flags c e)))
-      (list (cons "id" (str (request-id (entry-request e))))
-            (cons "belief" (if (pair? b) "landed" (symbol->string b)))
-            (cons "revision" (if (and (pair? b) (cadr b)) (cadr b) 'null))
-            (cons "given_up" (entry-given-up? e))
-            (cons "covered" (client-covered? flags e)))))
+      (append
+       (list (cons "id" (str (request-id (entry-request e))))
+             (cons "belief" (if (pair? b) "landed" (symbol->string b)))
+             (cons "revision" (if (and (pair? b) (cadr b)) (cadr b) 'null))
+             (cons "given_up" (entry-given-up? e))
+             (cons "covered" (client-covered? flags e)))
+       (if marks?
+           (let ((m (entry-mark e)))
+             ;; held back by a sync, to be checked (N10): "check m1"
+             (list (cons "mark" (if (pair? m) (string-append "check " (symbol->string (cadr m))) (symbol->string m)))))
+           '()))))
 
   (define (split s sep)
     (let ((n (string-length s)) (k (string-length sep)))
@@ -412,40 +536,47 @@
           (cons "op" (list-ref r 2)) (cons "revision" (list-ref r 3))
           (cons "request" (str (list-ref r 6)))))
 
-  ;; trace-steps : Config (Listof Label) -> (Listof Object)
-  ;; One step's object for each label, followed from the start.
-  (define (trace-steps cfg labels)
-    (let ((r (explore-follow (model-start cfg) (lambda (w) (model-next cfg w)) labels)))
-      (unless (eq? (car r) 'path)
-        (assertion-violation 'trace-steps "the trace has a step the model does not offer" r))
-      (let loop ((ws (cadr r)) (ls labels) (made '()) (acc '()))
-        (if (null? ls)
-            (reverse acc)
-            (let* ((before (car ws)) (after (cadr ws))
-                   (made (append (map (lambda (item)
-                                        (cons item (node-revision (world-server after)
-                                                                  (request-node (request-in (world-client before)
-                                                                                            (cadr item))))))
-                                      (filter (lambda (i) (eq? (car i) 'answer))
-                                              (wire-new (world-wire before) (world-wire after))))
-                                 made)))
-              (loop (cdr ws) (cdr ls) made (cons (step-value cfg before after (car ls) made) acc)))))))
+  ;; trace-steps : Config (Listof Label) [Boolean] -> (Listof Object)
+  ;; One step's object for each label, followed from the start; with the
+  ;; marks when MARKS? (#f when not given: a file of slice 10's).
+  (define trace-steps
+    (case-lambda
+      ((cfg labels) (trace-steps cfg labels #f))
+      ((cfg labels marks?)
+       (let ((r (explore-follow (model-start cfg) (lambda (w) (model-next cfg w)) labels)))
+         (unless (eq? (car r) 'path)
+           (assertion-violation 'trace-steps "the trace has a step the model does not offer" r))
+         (let loop ((ws (cadr r)) (ls labels) (made '()) (acc '()))
+           (if (null? ls)
+               (reverse acc)
+               (let* ((before (car ws)) (after (cadr ws))
+                      (made (append (map (lambda (item)
+                                           (cons item (node-revision (world-server after)
+                                                                     (request-node (request-in (world-client before)
+                                                                                               (cadr item))))))
+                                         (filter (lambda (i) (eq? (car i) 'answer))
+                                                 (wire-new (world-wire before) (world-wire after))))
+                                    made)))
+                 (loop (cdr ws) (cdr ls) made (cons (step-value cfg before after (car ls) made marks?) acc)))))))))
 
-  ;; trace-value : Config String String (Listof Symbol) (Listof Label) -> Object
-  (define (trace-value cfg name kind expect labels)
+  ;; trace-value : Config String String (Listof Symbol) (Listof Label) Boolean -> Object
+  ;; MARKS?: the end shows the file's mark, and each belief its request's.
+  (define (trace-value cfg name kind expect labels marks?)
     (let* ((r (explore-follow (model-start cfg) (lambda (w) (model-next cfg w)) labels))
            (end (car (reverse (cadr r))))
            (c (world-client end)) (flags (config-ref cfg 'flags)))
       (list (cons "name" name)
             (cons "kind" kind)
             (cons "expect" (vec expect symbol->string))
-            (cons "steps" (list->vector (trace-steps cfg labels)))
-            (cons "end" (list (cons "broken" (list->vector (broken cfg end)))
-                              (cons "contract" (symbol->string (client-contract c)))
-                              (cons "requests" (vec (client-entries c) (lambda (e) (belief-value flags c e))))
-                              (cons "nodes" (vec (server-nodes (world-server end)) node-value))
-                              (cons "links" (vec (server-links (world-server end)) link-value))
-                              (cons "changes" (vec (reverse (server-changes (world-server end))) change-value)))))))
+            (cons "steps" (list->vector (trace-steps cfg labels marks?)))
+            (cons "end" (append
+                         (list (cons "broken" (list->vector (broken cfg end)))
+                               (cons "contract" (symbol->string (client-contract c)))
+                               (cons "requests" (vec (client-entries c) (lambda (e) (belief-value flags c e marks?))))
+                               (cons "nodes" (vec (server-nodes (world-server end)) node-value))
+                               (cons "links" (vec (server-links (world-server end)) link-value))
+                               (cons "changes" (vec (reverse (server-changes (world-server end))) change-value)))
+                         (if marks? (list (cons "mark" (symbol->string (server-mark (world-server end))))) '()))))))
 
   ;; run-value : Config (Listof Object) -> Object
   ;; A run's settings and start world, and its traces.
@@ -467,9 +598,11 @@
 
   ;; export-file : String -> Object
   ;; The file NAME: a depth run's traces, or the named traces filed under
-  ;; NAME, grouped by run.
+  ;; NAME, grouped by run. A restore run's file (mark-files) shows the
+  ;; marks; no other does.
   (define (export-file name)
-    (let ((depth (assoc name depth-runs)))
+    (let ((depth (or (assoc name depth-runs) (assoc name restore-depth-runs)))
+          (marks? (and (member name mark-files) #t)))
       (list (cons "format" "techo-request-traces/1")
             (cons "file" name)
             (cons "runs"
@@ -484,9 +617,10 @@
                                                      (reverse acc)
                                                      (loop (cdr ts) (+ i 1)
                                                            (cons (trace-value cfg (string-append "depth " (number->string i))
-                                                                              "depth" '() (car ts))
+                                                                              "depth" '() (car ts) marks?)
                                                                  acc)))))))
-                      (let* ((ns (filter (lambda (n) (string=? (named-file n) name)) named-traces))
+                      (let* ((ns (filter (lambda (n) (string=? (named-file n) name))
+                                         (append named-traces restore-traces)))
                              (groups (fold-left (lambda (acc n)
                                                   (let ((key (list (named-scenario n) (named-settings n))))
                                                     (if (assoc key acc)
@@ -499,7 +633,7 @@
                                 (let ((cfg (named-config (cadr g))))
                                   (run-value cfg (map (lambda (n) (trace-value cfg (named-name n)
                                                                                (symbol->string (named-kind n))
-                                                                               (named-expect n) (named-trace n)))
+                                                                               (named-expect n) (named-trace n) marks?))
                                                       (cdr g)))))
                               groups))))))))
 
@@ -508,30 +642,39 @@
   (define (get o k) (let ((p (assoc k o))) (if p (cdr p) (assertion-violation 'get "no such member" k))))
   (define (sym-of v) (if (eq? v 'null) #f (string->symbol v)))
 
+  ;; with-mark : Object (Listof Any) -> (Listof Any)
+  ;; XS, and O's mark after it when O shows one that is not m0: as the
+  ;; model writes a copy's, an answer's and a lookup's (slice 11).
+  (define (with-mark o xs)
+    (let ((p (assoc "mark" o)))
+      (if (and p (not (string=? (cdr p) "m0"))) (append xs (list (string->symbol (cdr p)))) xs)))
+
   (define (answer-sexp o)
     (let ((kind (string->symbol (get o "kind"))) (rev (get o "revision")))
-      (list kind
-            (case kind
-              ((applied replay) (if (eq? rev 'null) #f rev))
-              ((kept) #f)
-              (else (string->symbol (get o "code"))))
-            (get o "echo"))))
+      (with-mark o
+                 (list kind
+                       (case kind
+                         ((applied replay) (if (eq? rev 'null) #f rev))
+                         ((kept) #f)
+                         (else (string->symbol (get o "code"))))
+                       (get o "echo")))))
 
   ;; steps->labels : (Vectorof Object) -> (Listof Label)
   ;; The labels the steps of a trace's value were made from, as a parsed
-  ;; file gives them back.
+  ;; file gives them back; a copy's mark, an answer's and a lookup's where
+  ;; the file shows them (a restore run's).
   (define (steps->labels steps)
     (map (lambda (o)
            (let ((step (get o "step")))
              (define (id) (sym-of (get o "id")))
-             (define (lookup a) (if (string=? (get a "kind") "found")
-                                    (list 'found (get a "revision"))
-                                    (list 'unknown (string->symbol (get a "code")))))
+             (define (lookup a) (with-mark a (if (string=? (get a "kind") "found")
+                                                 (list 'found (get a "revision"))
+                                                 (list 'unknown (string->symbol (get a "code"))))))
              (cond ((string=? step "send") (list 'send (id)))
-                   ((string=? step "drop") (list 'drop (id)))
-                   ((string=? step "drop_reused") (list 'drop (id) (how-of (get o "how"))))
-                   ((string=? step "arrive") (list 'arrive (id)))
-                   ((string=? step "arrive_reused") (list 'arrive (id) (how-of (get o "how"))))
+                   ((string=? step "drop") (with-mark o (list 'drop (id))))
+                   ((string=? step "drop_reused") (with-mark o (list 'drop (id) (how-of (get o "how")))))
+                   ((string=? step "arrive") (with-mark o (list 'arrive (id))))
+                   ((string=? step "arrive_reused") (with-mark o (list 'arrive (id) (how-of (get o "how")))))
                    ((string=? step "reuse") (list 'reuse (id) (how-of (get o "how"))))
                    ((string=? step "upgrade") '(upgrade))
                    ((string=? step "probe") (list 'probe (lookup (get o "answer"))))
@@ -539,6 +682,7 @@
                    ((string=? step "lose") (list 'lose (id) (answer-sexp (get o "answer"))))
                    ((string=? step "restart") '(restart))
                    ((string=? step "restore") '(restore))
+                   ((string=? step "sync") '(sync))
                    ((string=? step "peer")
                     (let ((act (string->symbol (get o "act"))) (node (sym-of (get o "node"))))
                       (cons 'peer

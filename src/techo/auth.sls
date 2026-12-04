@@ -17,9 +17,11 @@
 ;;;      `check` and perform the command (admit, or refuse-401), load the
 ;;;      account, set the key's last_used when a write is due to (D6), then
 ;;;      run the plan's work;
-;;;   5. catch a &refusal from the job and answer it in the format; write
-;;;      the account and db_ms into the request's note (D10); then hand
-;;;      what the work returned to the plan's answer.
+;;;   5. catch a &refusal from the job and answer it by the plan's answer
+;;;      to a refusal: in the format, unless the plan names its own (slice
+;;;      11: a route's refusal carries what its job read, the file's mark);
+;;;      write the account and db_ms into the request's note (D10); then
+;;;      hand what the work returned to the plan's answer.
 ;;;
 ;;; A write whose request has a body calls db-write-with-body-as, so that
 ;;; no body is read before its key is known to be good: the body is up to
@@ -43,7 +45,8 @@
 ;;;      checked again (it may have been revoked while the body came),
 ;;;      last_used set when due, the plan's work; then 5 above, its db_ms
 ;;;      added to the read job's, and the read job's account kept on the
-;;;      note when this job's refusal names none.
+;;;      note when this job's refusal names none. The pre-check's refusal,
+;;;      before there is a plan, is answered in the format.
 ;;;
 ;;; A job closes over plain data only, and one cell (below): the hash, the
 ;;; time, and the plan's work, which closes over plain data too. Never the
@@ -87,6 +90,8 @@
   ;; Work = (Tx Account Key -> A)       run inside the job, with the account
   ;;                                    and the asking key's row
   ;; Answer = (A -> Res)                run on the loop's thread, after it
+  ;; Refused = (&refusal -> Res)        run on the loop's thread, for a
+  ;;                                    refusal the job raised
 
   ;; key-hash : String -> Bytevector
   ;; BLAKE2b-256 of the secret's UTF-8 bytes: how a key is stored and found
@@ -109,11 +114,28 @@
   (define (touch-due? last-used now)
     (or (not last-used) (> (- now last-used) day-ms)))
 
-  ;; Plan : a handler's work and its answer.
-  ;; make-plan : Work Answer -> Plan
+  ;; refusal-res : Refused
+  ;; A refusal in the format: its code's answer (problem-res), nothing
+  ;; else.
+  (define (refusal-res e) (problem-res (refusal-code e)))
+
+  ;; Plan : a handler's work, its answer, and its answer to a refusal.
+  ;; make-plan : Work Answer [Refused] -> Plan
+  ;; REFUSED answers every &refusal the plan's job raises, the key check's
+  ;; 401 among them; refusal-res, the format alone, unless given. What is
+  ;; no procedure for REFUSED is an assertion violation.
   ;; plan? : Any -> Boolean
-  (define-record-type (plan make-plan plan?)
-    (fields (immutable work plan-work) (immutable answer plan-answer)))
+  (define-record-type (plan make-plan-record plan?)
+    (fields (immutable work plan-work) (immutable answer plan-answer)
+            (immutable refused plan-refused)))
+
+  (define make-plan
+    (case-lambda
+      ((work answer) (make-plan-record work answer refusal-res))
+      ((work answer refused)
+       (unless (procedure? refused)
+         (assertion-violation 'make-plan "a plan's answer to a refusal is a procedure" refused))
+       (make-plan-record work answer refused))))
 
   ;; Cell : the account a job's key check passed for, or #f, under a mutex
   ;; (L8). The job writes it from its thread; the loop's thread reads it.
@@ -192,7 +214,7 @@
                 ((plan? step)
                  (let ((cell (new-cell)))
                    (answered step (outcome-of run (make-job hash (plan-work step) cell)
-                                              clock req cell note-request!))))
+                                              clock req cell note-request! (plan-refused step)))))
                 (else (assertion-violation who "a plan is a make-plan or a response" step)))))))
 
   ;; Noter = (Req (U Bytevector #f) Integer -> Void)
@@ -206,14 +228,14 @@
     (when account (note-account! req account))
     (note-add-db-ms! req ms))
 
-  ;; outcome-of : Runner Job Clock Req Cell Noter -> (U Res (Pair Bytevector A))
-  ;; RUN's answer to JOB, or a &refusal's answer in the format. Whichever
+  ;; outcome-of : Runner Job Clock Req Cell Noter Refused -> (U Res (Pair Bytevector A))
+  ;; RUN's answer to JOB, or a &refusal's answer, REFUSED's. Whichever
   ;; way the runner comes back, a raise too, NOTE! writes into REQ's note
   ;; the job's db_ms, the time from handing the job over to its answer, the
   ;; queue's wait included; and the account when it is known: the job's,
   ;; the refusal's, or, for any other raise, CELL's (L8). Anything but a
   ;; &refusal goes on, raised again from where it was raised.
-  (define (outcome-of run job clock req cell note!)
+  (define (outcome-of run job clock req cell note! refused)
     (let ((start (clock)))
       (call/cc
        (lambda (k)
@@ -222,7 +244,7 @@
             (let ((refused? (refusal? e)))
               (note! req (if refused? (refusal-account e) (cell-take cell)) (- (clock) start))
               (if refused?
-                  (k (problem-res (refusal-code e)))
+                  (k (refused e))
                   (raise-continuable e))))
           (lambda ()
             (let ((r (run job)))
@@ -273,7 +295,7 @@
             ((procedure? reader)
              (let* ((cell (new-cell))
                     (pre (outcome-of read (read-job hash checked-only cell) clock req cell
-                                     note-request!)))
+                                     note-request! refusal-res)))
                (if (res? pre)
                    pre
                    (let ((data (reader)))
@@ -285,7 +307,7 @@
                              (assertion-violation 'db-write-with-body-as "plan-of answers a make-plan"
                                                   plan))
                            (answered plan (outcome-of write (write-job hash now (plan-work plan) cell)
-                                                      clock req cell note-more!))))))))
+                                                      clock req cell note-more! (plan-refused plan)))))))))
             (else (assertion-violation 'db-write-with-body-as
                                        "prepare answers a Reader or a response" reader)))))))
 

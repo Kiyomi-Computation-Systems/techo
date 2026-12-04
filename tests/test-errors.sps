@@ -36,11 +36,11 @@
 
 (test-begin "errors")
 
-(test-equal "codes: the twenty-nine, in status order"
+(test-equal "codes: the thirty, in status order"
   '(invalid_json invalid_request unauthorized invalid_credentials forbidden not_found
     unknown_request method_not_allowed too_many_keys kind_fixed wrong_state invalid_parent
     would_loop has_children not_a_task wrong_status status_fixed request_id_reused
-    cursor_expired precondition_failed
+    cursor_expired precondition_failed restored
     payload_too_large props_too_large unsupported_media_type precondition_required rate_limited internal
     unavailable timeout error)
   error-codes)
@@ -68,9 +68,13 @@
 ;; lookup's own 404, shares 404 with not_found, so a bare 409 or 404 gets
 ;; neither (K3: a client tells the lookup's 404 from an unknown path's).
 (define ten '(request_id_reused unknown_request))
+;; Slice 11's one: restored shares 412 with precondition_failed, so a bare
+;; 412 never gets it: a client tells a write refused for its mark from one
+;; refused for its revision.
+(define eleven '(restored))
 (define old-fixed
   (filter (lambda (c) (not (or (memq c three-b) (memq c four) (memq c four-b) (memq c five-a)
-                               (memq c six) (memq c seven) (memq c ten))))
+                               (memq c six) (memq c seven) (memq c ten) (memq c eleven))))
           fixed))
 
 (test-assert "status: every fixed code has one in 400 to 599"
@@ -79,7 +83,7 @@
            fixed))
 
 (test-equal "status: the table, code by code"
-  '(400 400 401 401 403 404 404 405 409 409 409 409 409 409 409 409 409 409 410 412 413 413 415 428 429
+  '(400 400 401 401 403 404 404 405 409 409 409 409 409 409 409 409 409 409 410 412 412 413 413 415 428 429
     500 503 504)
   (attempt (lambda () (map error-status fixed))))
 
@@ -151,6 +155,14 @@
 (test-equal "status->code: a bare 404 is not_found, never unknown_request; a bare 409 never request_id_reused"
   '(error not_found)
   (attempt (lambda () (map (lambda (c) (status->code (error-status c))) ten))))
+
+(test-equal "slice 11 code: restored is a 412, and says the data was restored and to sync again"
+  '((412) ("The data was restored from a backup since you read it; sync again."))
+  (attempt (lambda () (list (map error-status eleven) (map error-message eleven)))))
+
+(test-equal "status->code: a bare 412 is precondition_failed, never restored"
+  'precondition_failed
+  (attempt (lambda () (status->code (error-status 'restored)))))
 
 (test-equal "status: unknown code raises" 'assertion
   (raised-kind (lambda () (error-status 'nope))))
@@ -352,6 +364,12 @@
      (("type" . "about:blank") ("title" . "Not Found") ("status" . 404)
       ("code" . "unknown_request") ("detail" . "No change carries this request ID."))))
   (map (lambda (c) (problem-summary (lambda () (problem-res c)))) ten))
+
+(test-equal "problem-res: the slice 11 code, in the format"
+  '(412 "application/problem+json"
+    (("type" . "about:blank") ("title" . "Precondition Failed") ("status" . 412)
+     ("code" . "restored") ("detail" . "The data was restored from a backup since you read it; sync again.")))
+  (problem-summary (lambda () (problem-res 'restored))))
 
 (test-equal "status-problem-res: a bare 412 and 428 answer slice 4's codes"
   '("precondition_failed" "precondition_required")

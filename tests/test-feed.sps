@@ -12,7 +12,7 @@
 ;;; out as a value the expectation never is.
 (import (rnrs)
         (srfi :64)
-        (only (chezscheme) library-exports)
+        (only (chezscheme) library-exports make-list)
         (techo-testing)
         (techo feed))
 
@@ -348,6 +348,73 @@
     ("request" . ,rq) ("node" . null))
   (item 8 "purge" "abc" 4 1703 'none 'null rq))
 
+;;; The restore mark's text (slice 11): parse-mark and mark->string
+
+;; mark-of : Any -> (U Natural 'invalid (List 'raised String))
+(define (mark-of x) (attempt (lambda () (parse-mark x))))
+
+(test-equal "mark: 16 lower-case hex digits worth 1 to 2^63 - 1 are that number"
+  (list 1 (- two63 1) #xdeadbeef #x0123456789abcdef #x7000000000000000)
+  (map mark-of '("0000000000000001" "7fffffffffffffff" "00000000deadbeef" "0123456789abcdef"
+                 "7000000000000000")))
+
+(test-equal "mark: refused, each 'invalid: 15 and 17 digits, upper case, one capital, a g, the empty string, 16 zeros, 2^63, 2^63 + 1, 2^64 - 1"
+  (make-list 10 'invalid)
+  (map mark-of '("000000000000001" "00000000000000001" "00000000DEADBEEF" "00000000deadbeeF"
+                 "000000000000000g" "" "0000000000000000" "8000000000000000" "8000000000000001"
+                 "ffffffffffffffff")))
+
+(test-equal "mark: refused, each 'invalid: what string->number in radix 16 would take (#x, a sign, a fraction, an exponent marker), and white space around or inside: the server trims a field before any handler, so the parser trims nothing"
+  (make-list 8 'invalid)
+  (map mark-of '("#x00000000000001" "+000000000000001" "-000000000000001" "0000000000000/01"
+                 " 000000000000001" "000000000000001 " "\t000000000000001" "00000000 0000001")))
+
+(test-equal "mark: what is no string is 'invalid, never a raise: a number, #f, a list of the text, a symbol, a bytevector"
+  (make-list 5 'invalid)
+  (map mark-of (list 1 #f (list "0000000000000001") 'm (make-bytevector 16 48))))
+
+(test-equal "mark->string: 16 lower-case digits, zero-padded"
+  '("0000000000000001" "7fffffffffffffff" "0000000000abcdef" "0123456789abcdef")
+  (attempt (lambda () (map mark->string (list 1 (- two63 1) #xabcdef #x0123456789abcdef)))))
+
+;; mark->string-raised : Any -> (U 'violation 'answered 'other)
+(define (mark->string-raised x)
+  (guard (e ((and (assertion-violation? e) (who-condition? e) (eq? (condition-who e) 'mark->string)) 'violation)
+            (#t 'other))
+    (mark->string x)
+    'answered))
+
+(test-equal "mark->string: 0, 2^63, 2^64, -1, 1.0, 3/2 and a string are no mark: an assertion violation, who mark->string"
+  (make-list 7 'violation)
+  (map mark->string-raised (list 0 two63 two64 -1 1.0 3/2 "1")))
+
+(test-equal "mark: round trip, parse-mark of mark->string is the mark, at both ends and between"
+  (list 1 2 15 16 255 #xdeadbeef (- two63 2) (- two63 1) 6004799503160661)
+  (attempt (lambda ()
+             (map (lambda (m) (parse-mark (mark->string m)))
+                  (list 1 2 15 16 255 #xdeadbeef (- two63 2) (- two63 1) 6004799503160661)))))
+
+(test-equal "mark: round trip, mark->string of parse-mark is the text"
+  '("0000000000000001" "7fffffffffffffff" "00000000deadbeef")
+  (attempt (lambda () (map (lambda (t) (mark->string (parse-mark t)))
+                           '("0000000000000001" "7fffffffffffffff" "00000000deadbeef")))))
+
+(test-equal "mark: a cursor's last 16 digits are mark->string of its mark, zero-cursor's too"
+  (list #t #t #t #t)
+  (attempt (lambda ()
+             (map (lambda (m)
+                    (and (string=? (substring (make-cursor 5 9 #xffffffffffffffff m) 48 64) (mark->string m))
+                         (string=? (substring (zero-cursor m) 48 64) (mark->string m))))
+                  (list 1 #xdeadbeef (- two63 1) 6004799503160661)))))
+
+(test-equal "mark: a cursor's mark, as parse-cursor reads it, is parse-mark of its last 16 digits"
+  (list #xdeadbeef (- two63 1))
+  (attempt (lambda ()
+             (map (lambda (m) (let ((c (make-cursor 3 4 5 m)))
+                                (and (equal? (cadddr (parse-cursor c)) (parse-mark (substring c 48 64)))
+                                     (parse-mark (substring c 48 64)))))
+                  (list #xdeadbeef (- two63 1))))))
+
 ;;; The rules
 
 (test-equal "row-digest and change-item: the 7-argument forms are gone (slice 10, task 4): each raises"
@@ -362,7 +429,7 @@
                (filter (lambda (name) (memq name taken)) (library-exports '(techo feed)))))))
 
 (test-equal "names: exactly the pinned interface"
-  '(change-item cursor-verdict make-cursor parse-cursor row-digest zero-cursor)
+  '(change-item cursor-verdict make-cursor mark->string parse-cursor parse-mark row-digest zero-cursor)
   (attempt (lambda ()
              (list-sort (lambda (a b) (string<? (symbol->string a) (symbol->string b)))
                         (library-exports '(techo feed))))))

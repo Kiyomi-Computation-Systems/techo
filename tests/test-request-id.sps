@@ -25,6 +25,7 @@
 ;;; out as a value the expectation never is.
 (import (rnrs)
         (srfi :64)
+        (only (chezscheme) make-list)
         (techo-testing)
         (techo machine)
         (only (techo nodes) event-op lifecycle-events link-events)
@@ -192,24 +193,35 @@
 
 ;;; The table, written out from the plan's "The machines" (the brief's names)
 
+;; Slice 11 adds the mark's three events (its plan; in the job the key, then
+;; the ID, then the mark, then the node), asked of an ID no row holds: an
+;; absent mark or the file's own applies, another is refused restored. A
+;; used ID is judged by its row and never by the mark: a replay, or
+;; request_id_reused, whatever mark it sends.
 (define the-table
-  '((unused changed used stamp)
+  '((unused mark-absent unused apply)
+    (unused mark-same unused apply)
+    (unused mark-other unused refuse-restored)
+    (unused changed used stamp)
     (unused unchanged unused nothing)
     (used same used replay)
     (used other used refuse-reused)))
 
+(define the-events '(mark-absent mark-same mark-other changed unchanged same other))
+
 (define the-cant-happen
-  '((unused same) (unused other) (used changed) (used unchanged)))
+  '((unused same) (unused other) (used mark-absent) (used mark-same) (used mark-other)
+    (used changed) (used unchanged)))
 
 (test-equal "table: the states and the events"
-  '((unused used) (changed unchanged same other))
+  (list '(unused used) the-events)
   (attempt (lambda () (list request-states request-events))))
 
 (test-equal "table: the rows are exactly the plan's, in its order"
   the-table
   (attempt (lambda () (map (lambda (r) (list (car r) (cadr r) (caddr r) (cadddr r))) request-rows))))
 
-(test-equal "table: the four cells that cannot happen, each with its reason"
+(test-equal "table: the seven cells that cannot happen, each with its reason"
   (list the-cant-happen #t)
   (attempt (lambda ()
              (list (map (lambda (c) (list (car c) (cadr c))) request-cant-happen)
@@ -219,8 +231,8 @@
 (define (request-problems rows)
   (attempt (lambda () (machine-problems (make-machine rows) '(unused) #f request-cant-happen))))
 
-(test-equal "table: machine-problems, start unused, no end, the four cells listed, answers (), over four rows"
-  '(4 ())
+(test-equal "table: machine-problems, start unused, no end, the seven cells listed, answers (), over seven rows"
+  '(7 ())
   (list (attempt (lambda () (length request-rows))) (request-problems request-rows)))
 
 (test-equal "table: an empty list of ends names both states dead ends: #f is what says no end"
@@ -232,7 +244,7 @@
   (fold-left (lambda (acc r) (if (memq (cadr r) acc) acc (append acc (list (cadr r))))) '() rows))
 
 (test-equal "table: the rows' events are request-events, in order: no event is left without a row"
-  '(changed unchanged same other)
+  the-events
   (attempt (lambda () (rows-events request-rows))))
 
 ;; Each event has one row here, so dropping a row drops its event, and
@@ -242,7 +254,7 @@
   (filter (lambda (r) (not (and (eq? (car r) 'used) (eq? (cadr r) 'same)))) request-rows))
 
 (test-equal "table: dropping used + same hides from machine-problems; the rows' events, held to request-events, catch it"
-  '(() (changed unchanged other))
+  '(() (mark-absent mark-same mark-other changed unchanged other))
   (list (request-problems dropped) (attempt (lambda () (rows-events dropped)))))
 
 (test-equal "table: a row for a cell that cannot happen is reported"
@@ -271,11 +283,12 @@
              (let ((from-used (filter (lambda (r) (eq? (car r) 'used)) request-rows)))
                (list (for-all (lambda (r) (eq? (caddr r) 'used)) from-used) (length from-used))))))
 
-(test-equal "table: only stamp moves the state; replay and refuse-reused change nothing"
-  '((stamp unused used) (nothing unused unused) (replay used used) (refuse-reused used used))
+(test-equal "table: only stamp moves the state; apply, refuse-restored, nothing, replay and refuse-reused change nothing"
+  '((apply unused unused) (apply unused unused) (refuse-restored unused unused) (stamp unused used)
+    (nothing unused unused) (replay used used) (refuse-reused used used))
   (attempt (lambda () (map (lambda (r) (list (cadddr r) (car r) (caddr r))) request-rows))))
 
-;; Every one of the eight cells, stepped: a row's next state and command,
+;; Every one of the fourteen cells, stepped: a row's next state and command,
 ;; or an assertion violation who machine-step for a cell that cannot happen.
 (for-each
  (lambda (s)
@@ -290,7 +303,7 @@
           (if (and (pair? r) (eq? (car r) 'raised))
               (raised-who (lambda () (request-step s e)))
               r))))
-    '(changed unchanged same other)))
+    the-events))
  '(unused used))
 
 (test-equal "step: what is no state or no event raises, who machine-step"
@@ -508,6 +521,86 @@
   'same-request?
   (raised-who (lambda () (request-command #f (list node-a 'put #f #f #f)))))
 
+;;; The mark (slice 11): its verdict, and the lookup's verdict with it
+
+(define m1 #x1234567890abcdef)
+(define m2 #x0fedcba987654321)
+
+(test-equal "mark-verdict: no mark sent is absent; the file's own is same; any other is other"
+  '(absent same other other)
+  (attempt (lambda () (list (mark-verdict #f m1) (mark-verdict m1 m1) (mark-verdict m2 m1)
+                            (mark-verdict 1 (- (expt 2 63) 1))))))
+
+(test-equal "mark-verdict: what is no mark raises, who mark-verdict, with no irritant: a sent 0, string or 'invalid; a file's #f, 0 or string"
+  (make-list 6 (list 'mark-verdict "a sent mark is #f or a mark, and the file's is a mark" '()))
+  (map (lambda (args) (raised-as (lambda () (apply mark-verdict args))))
+       (list (list 0 m1) (list "1234567890abcdef" m1) (list 'invalid m1)
+             (list m1 #f) (list m1 0) (list #f "1234567890abcdef"))))
+
+(test-equal "mark-command: a write with no ID, judged as an ID no row holds: absent and same apply, other is refuse-restored"
+  '(apply apply refuse-restored)
+  (attempt (lambda () (map mark-command '(absent same other)))))
+
+(test-equal "mark-command: is request-step's command for unused and the verdict's event; the state stays unused"
+  '(((unused apply) (unused apply) (unused refuse-restored)) (apply apply refuse-restored))
+  (attempt (lambda ()
+             (list (map (lambda (e) (call-with-values (lambda () (request-step 'unused e)) list))
+                        '(mark-absent mark-same mark-other))
+                   (map mark-command '(absent same other))))))
+
+(test-equal "mark-command: what is no verdict raises, who mark-command, with no irritant"
+  (make-list 3 (list 'mark-command "not a mark's verdict" '()))
+  (map (lambda (v) (raised-as (lambda () (mark-command v)))) (list 'mark-other #f "same")))
+
+;; Every request-ID verdict with every mark verdict: no ID (mark-command),
+;; an ID no row holds, the row this request made, another request's row.
+;; The ID is judged first: a replay and refuse-reused stand whatever the
+;; mark; only an ID no row holds, or none, is judged by the mark.
+(define put-req (list node-a 'put 7 #f #f))
+(define its-row (list node-a "update" 8 #f #f))
+(define another-row (list node-a "update" 9 #f #f))
+
+(test-equal "command x mark: every combination, by ID verdict (none, unused, same, other) and mark verdict (absent, same, other)"
+  '((none (apply apply refuse-restored))
+    (unused (apply apply refuse-restored))
+    (same (replay replay replay))
+    (other (refuse-reused refuse-reused refuse-reused)))
+  (attempt (lambda ()
+             (let ((verdicts '(absent same other)))
+               (list (list 'none (map mark-command verdicts))
+                     (list 'unused (map (lambda (v) (request-command #f put-req v)) verdicts))
+                     (list 'same (map (lambda (v) (request-command its-row put-req v)) verdicts))
+                     (list 'other (map (lambda (v) (request-command another-row put-req v)) verdicts)))))))
+
+(test-equal "command x mark: a replay wins over another mark; request_id_reused wins over another mark"
+  '(replay refuse-reused)
+  (attempt (lambda () (list (request-command its-row put-req 'other) (request-command another-row put-req 'other)))))
+
+(test-equal "command x mark: another mark with an ID no row holds, or with no ID, is refuse-restored"
+  '(refuse-restored refuse-restored)
+  (attempt (lambda () (list (request-command #f put-req 'other) (mark-command 'other)))))
+
+(test-equal "command x mark: absent and same are slice 10's answers exactly, the two-argument form's, for every row"
+  '(#t #t)
+  (attempt (lambda ()
+             (let ((rows (list #f its-row another-row)))
+               (list (equal? (map (lambda (r) (request-command r put-req 'absent)) rows)
+                             (map (lambda (r) (request-command r put-req)) rows))
+                     (equal? (map (lambda (r) (request-command r put-req 'same)) rows)
+                             (map (lambda (r) (request-command r put-req)) rows)))))))
+
+(test-equal "command x mark: a link's replay after its source moved on, sent with another mark, is still a replay"
+  'replay
+  (attempt (lambda ()
+             (request-command (list node-a "link" 2 "related" target-p)
+                              (list node-a 'link #f "related" target-p) 'other))))
+
+(test-equal "command x mark: what is no verdict raises, who mark-command, even with a row (the request is judged first)"
+  '(mark-command mark-command same-request?)
+  (list (raised-who (lambda () (request-command #f put-req 'stale)))
+        (raised-who (lambda () (request-command its-row put-req 'stale)))
+        (raised-who (lambda () (request-command #f (list node-a 'put #f #f #f) 'other)))))
+
 ;;; The diagram, held to its file
 
 (test-equal ".plans/machines/request.md is what the table renders"
@@ -515,15 +608,16 @@
   (read-file ".plans/machines/request.md"))
 
 (test-equal "the request document shows the diagram, the cells, the reasons and the ops"
-  '(#t #t #t #t #t #t #t)
+  '(#t #t #t #t #t #t #t #t)
   (let ((doc (attempt (lambda () (request-document)))))
     (map (lambda (needle) (and (string? doc) (string-index-of doc needle) #t))
          (list "Generated from the table in `src/techo/request-id.sls`. Do not edit.\n"
                "stateDiagram-v2\n"
                "    unused --> used: changed\n"
                "    used --> used: same, other\n"
-               "| unused | -> used, stamp | nothing | cannot happen | cannot happen |\n"
-               "| used | cannot happen | cannot happen | replay | refuse-reused |\n"
+               "| unused | apply | apply | refuse-restored | -> used, stamp | nothing | cannot happen | cannot happen |\n"
+               "| used | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | replay | refuse-reused |\n"
+               "| used | mark-other | a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends |\n"
                "| put | `If-Match: n` | `update` | n + 1 |\n"))))
 
 (test-end "request-id")

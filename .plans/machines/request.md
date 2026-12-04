@@ -10,8 +10,12 @@ node.
 A write that carries an ID asks this table first, in its own job, after the
 key and before the node is read: so before the 412, the 404 and every 409.
 `request-command` looks the ID up among the account's change rows. None found,
-the ID is `unused`: the write's work runs, and `request-made` names the event
-by the change rows the work made, `changed` for one and `unchanged` for none.
+the ID is `unused`, and the mark the write sent is judged (slice 11):
+`mark-absent` for none, `mark-same` for the file's own, `mark-other` for any
+other. A write with no ID is judged the same way, by `mark-command`, as one
+whose ID is unused. `apply` runs the write's work, and `request-made` names
+the event by the change rows the work made, `changed` for one and `unchanged`
+for none.
 More is an assertion violation: a route that takes the header makes at most
 one change row, on the node its path names. Found, the ID is `used`, and
 `same-request?` names the event: `same` when the row is the change this
@@ -19,23 +23,27 @@ request would have made, else `other`.
 
 `stamp` puts the ID on the work's one change row, in the same transaction.
 `nothing` keeps no trace: a refusal, and a link's `PUT` that found the link
-there, are not remembered. `replay` changes nothing and answers the feed's
-item for the ID's change. `refuse-reused` is the 409 `request_id_reused`.
+there, are not remembered. `refuse-restored` is the 412 `restored`: the write
+believes in another history of the file, so nothing is written and no ID is
+kept. `replay` changes nothing and answers the feed's item for the ID's
+change. `refuse-reused` is the 409 `request_id_reused`. A used ID is never
+judged by its mark: a copy of a write that landed is replayed whatever mark
+it sends.
 The node's, the Task's and the link's tables are asked only after `apply`.
 
 ```mermaid
 stateDiagram-v2
+    unused --> unused: mark-absent, mark-same, mark-other, unchanged
     unused --> used: changed
-    unused --> unused: unchanged
     used --> used: same, other
 ```
 
 ## The command each cell names
 
-| State | changed | unchanged | same | other |
-|---|---|---|---|---|
-| unused | -> used, stamp | nothing | cannot happen | cannot happen |
-| used | cannot happen | cannot happen | replay | refuse-reused |
+| State | mark-absent | mark-same | mark-other | changed | unchanged | same | other |
+|---|---|---|---|---|---|---|---|
+| unused | apply | apply | refuse-restored | -> used, stamp | nothing | cannot happen | cannot happen |
+| used | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | replay | refuse-reused |
 
 ## Why a cell cannot happen
 
@@ -43,6 +51,9 @@ stateDiagram-v2
 |---|---|---|
 | unused | same | an unused ID is on no change row, so the lookup finds none to judge |
 | unused | other | an unused ID is on no change row, so the lookup finds none to judge |
+| used | mark-absent | a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends |
+| used | mark-same | a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends |
+| used | mark-other | a used ID is judged by its change row, never by the mark: a replay, or request_id_reused, whatever mark it sends |
 | used | changed | a used ID is found before the node is read, so the work never runs |
 | used | unchanged | a used ID is found before the node is read, so the work never runs |
 

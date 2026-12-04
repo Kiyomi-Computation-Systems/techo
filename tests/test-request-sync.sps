@@ -50,6 +50,28 @@
 ;;;              (e)  each row a request made carries its ID, and no other
 ;;;                   row carries one; every answer is one the contract
 ;;;                   names (no 400, no 500)
+;;;   a restore  slice 11: each run (but against a server before slice 10)
+;;;              has one restore among its steps: the backup backup! took
+;;;              as the run started, put back by restore! with the server
+;;;              stopped, then started again ((request-rig)'s rig-backup!
+;;;              and rig-restore!). The wire and the client are kept. A
+;;;              copy carries the mark the client sends it with (M2), every
+;;;              answer's mark is read by name (m0, then m1: the rig's order
+;;;              of first appearance), and the client syncs (M3) when an
+;;;              answer shows a mark not its own: it reads each node it has
+;;;              a request on. After every step, besides (a'): S2m, every
+;;;              landed answer the client holds whose mark is the file's
+;;;              now is true of it, and a never belief; S6 and S6k, a landed
+;;;              or kept belief rests on the file now serving when a copy
+;;;              went to it; S3, no blind write and no merge from a stale
+;;;              base in the file now serving; S4m, mine is mine; (b) in
+;;;              the file now serving. As each answer is made: R2, a copy
+;;;              of a write that landed in the file now serving is never
+;;;              answered restored; and M, its mark is the file's: m0 until
+;;;              the restore, m1 after (the mark changes at a restore, and
+;;;              only then). (a') is S2 as the model's, and holds only until
+;;;              the restore: S2 breaks at the restore itself; at the end,
+;;;              after a restore, (a) is S2m on the change rows
 ;;;   finding F  the reference client broke (c) by itself, outside the
 ;;;              model's bounds (four IDs): its merge dropped a carried
 ;;;              intent only when the request that intent marks was
@@ -71,6 +93,10 @@
 ;;;
 ;;; Seeds: TECHO_REQUEST_SYNC_TRIALS (default 500) runs from
 ;;; TECHO_REQUEST_SYNC_SEED (default 1); TRIALS=1 SEED=k runs seed k alone.
+;;; Each seed runs twice: with its restore, and with none (slice 10's runs,
+;;; whose races a restore in every run would crowd out: with it, the 500
+;;; seeds met 215 echoed 412s and 7 rule-9 reads, against 250 and 25 the
+;;; test of what the runs met asks).
 ;;; The tests over the fixed list, 1 to 500 (finding F, what the runs met,
 ;;; the teeth), run only when the seeds cover it.
 ;;; Set them inside the container (traps.md). A failing seed prints its
@@ -213,12 +239,22 @@
 ;; run : Natural Flags (Listof Symbol) (U 'all 'harness) -> Outcome
 ;; Seed SEED's run of the client with FLAGS (give-up always: the user may
 ;; give up while the budget lasts) against the real server, with FAULTS
-;; planted: old-server (writes go without their ID, the lookup is a plain
-;; 404 not_found: a server before this slice) and unstamp (every ID is
+;; planted: old-server (writes go without their ID and their mark, the
+;; lookup is a plain 404 not_found, no answer's mark is read: a server
+;; before slice 10, which is never restored) and unstamp (every ID is
 ;; taken off the change rows after each arrival: a server that keeps
 ;; none). WHICH names the properties judged: all, or harness (a' alone:
 ;; what a client owes against a server without the contract).
-(define (run seed flags faults which)
+;; Slice 11: the run has one restore (none against old-server), the real
+;; one (rig-restore!: restore! with the server stopped), of the backup
+;; backup! took as the run started; a copy carries the mark the client
+;; sends it with; every answer's mark is read, by name; the client syncs
+;; when an answer shows a mark not its own.
+;; run* : Natural Flags (Listof Symbol) (U 'all 'harness) Natural -> Outcome
+;; run with BUDGET restores (0: slice 10's runs; none against old-server).
+(define (run seed flags faults which) (run* seed flags faults which 1))
+
+(define (run* seed flags faults which budget)
   (let* ((rng (make-rng seed))
          (sc (scenario-of-seed seed))
          (cfg (model-config sc '()))
@@ -226,7 +262,8 @@
          (s0 (world-server w0))
          (kind-of (lambda (sym) (list-ref (assq sym (server-nodes s0)) 5)))
          (syms (map car (server-nodes s0)))
-         (a (new-account! g))
+         ;; a fresh file every fifty runs: each run backs it up and restores it
+         (a (begin (when (>= (rig-accounts g) 50) (rig-renew! g)) (new-account! g)))
          (old? (and (memq 'old-server faults) #t))
          (unstamp? (and (memq 'unstamp faults) #t))
          (peer-budget (+ 2 (below rng 5)))
@@ -237,18 +274,24 @@
          ;; Each kind of step's weight, 1, 2, 4 or 8, drawn for the seed
          ;; (swarm testing: a race the even weights rarely reach, some
          ;; seeds' weights favour). A loop: Chez's map is not in order.
-         (weights (let loop ((ks '(arrive deliver lose drop restart peer send give-up successor read ask merge next))
+         (weights (let loop ((ks '(arrive deliver lose drop restart peer send give-up successor read ask merge next
+                                   restore sync))
                              (acc '()))
                     (if (null? ks)
                         acc
                         (let ((x (list-ref '(1 2 4 8) (below rng 4))))
-                          (loop (cdr ks) (cons (cons (car ks) x) acc)))))))
+                          (loop (cdr ks) (cons (cons (car ks) x) acc))))))
+         (restores (if old? 0 budget)))
     (define (w kind) (cdr (assq kind weights)))
-    (define wire '())                    ; (copy x) and (answer x answer epoch)
+    (define wire '())                    ; (copy x mark) and (answer x answer clock mark), MARK the copy's
     (define c (world-client w0))
-    (define judged '())                  ; (x . epoch): the latest epoch an answer received for x was judged at
+    (define judged '())                  ; ((x . mark) . clock): the latest clock an answer received to a copy of x with mark was judged at
     (define epoch 0)                     ; the account's newest seq
-    (define made '())                    ; (seq maker blind rev): who made each change row, S3's verdict, its revision
+    (define restored 0)                  ; the restores made so far
+    (define backup #f)                   ; the backup taken as the run started
+    (define made '())                    ; (seq maker blind rev node op): who made each change row of the file now serving, S3's verdict, its revision, node and op
+    (define start-made '())              ; made as the run started: what a restore puts back
+    (define sent '())                    ; (x . mark): each copy sent (S6's, S6k's)
     (define ghost '())                   ; (new . ids): a merge's, the client's own changes it did not know of
     (define reused '())                  ; a copy answered request_id_reused
     (define faulty '())                  ; an answer the contract does not name
@@ -261,48 +304,119 @@
                                            (map (lambda (q) (if (eq? (car q) name) (cons name (+ (cdr q) 1)) q)) stats)
                                            (cons (cons name 1) stats)))))
     (define (newest!) (set! epoch (real-newest g a)))
+    ;; clock : -> Natural     what an answer is judged at: the newest seq, and a thousand a restore (the model's)
+    (define (clock) (+ epoch (* 1000 restored)))
+    ;; file-mark : -> Mark     the name of the file now serving's mark, by the restores made: m0, then m1
+    (define (file-mark) (list-ref '(m0 m1 m2 m3) restored))
     (define (request-of x) (entry-request (client-entry c x)))
     (define (new-id) (string->symbol (string-append "x" (number->string (+ 1 (length (client-entries c)))))))
     (define (outstanding x) (count-if (lambda (i) (eq? (cadr i) x)) wire))
-    (define (judged-of x) (cond ((assq x judged) => cdr) (else -1)))
-    (define (judge! x e)
-      (set! judged (cons (cons x (max e (judged-of x))) (filter (lambda (p) (not (eq? (car p) x))) judged))))
-    ;; head-of : Symbol Header -> (U Head #f)
-    ;; GET of the node by AUTH; a status the contract does not name is
-    ;; recorded as a fault, and read as no head.
-    (define (head-of sym auth)
-      (let ((h (real->head a (send-head g a auth sym))))
+    (define (judged-of key) (cond ((assoc key judged) => cdr) (else -1)))
+    (define (judge! key e)
+      (set! judged (cons (cons key (max e (judged-of key))) (filter (lambda (p) (not (equal? (car p) key))) judged))))
+    ;; early : (Listof Any)
+    ;; What broke after some step, each once: (a') while no restore was
+    ;; made; S2m, S3, S4m, S6, S6k, R2, (b) in the file now serving, and M,
+    ;; every answer's mark the file's, by the restores made.
+    (define early '())
+    (define (violation! v) (unless (member v early) (set! early (cons v early))))
+    ;; mark-check! : Any (U Mark #f) -> Void
+    ;; M: an answer made now shows the mark of the file now serving: m0
+    ;; until the run's restore, m1 after. Against old-server no mark is read.
+    (define (mark-check! what m)
+      (unless (or old? (eq? m (file-mark)))
+        (violation! (list 'M what 'shows m 'file (file-mark)))))
+    ;; read-of : Symbol Header -> (List (U Head #f) (U Mark #f))
+    ;; GET of the node by AUTH, its head and the name of its mark (M
+    ;; checked); a status the contract does not name is recorded as a
+    ;; fault, and read as no head.
+    (define (read-of sym auth)
+      (let* ((ans (send-head g a auth sym))
+             (h (real->head a ans))
+             (m (if old? start-mark (answer-mark-name a ans))))
+        (mark-check! (list 'head sym) m)
         (if (and (pair? h) (eq? (car h) 'fault))
-            (begin (set! faulty (cons (list 'head sym h) faulty)) #f)
-            h)))
+            (begin (set! faulty (cons (list 'head sym h) faulty)) (list #f m))
+            (list h m))))
+    (define (head-of sym auth) (car (read-of sym auth)))
     ;; record-made! : Natural Natural Any (U String #f) -> Void
-    ;; Rows FROM+1 .. TO made by MAKER, each with its revision as the file
-    ;; holds it.
+    ;; Rows FROM+1 .. TO made by MAKER, each with its revision, node and op
+    ;; as the file holds them.
     (define (record-made! from to maker blind)
       (when (> (- to from) 1)
         (set! faulty (cons (list 'more-than-one-row maker (- to from)) faulty)))
       (let ((rows (if (> to from) (real-changes g a) '())))
         (let loop ((s (+ from 1)))
           (when (<= s to)
-            (set! made (cons (list s maker blind (list-ref (find (lambda (r) (= (car r) s)) rows) 3)) made))
+            (let ((r (find (lambda (r) (= (car r) s)) rows)))
+              (set! made (cons (list s maker blind (list-ref r 3) (list-ref r 1) (list-ref r 2)) made)))
             (loop (+ s 1))))))
-    ;; early : (Listof Any)
-    ;; (a') as the model's S2 has it, in every world: after each step, a
-    ;; final belief that the harness's record of what each request made
-    ;; does not bear out. Each once.
-    (define early '())
-    (define (check-beliefs!)
-      (for-each (lambda (e)
-                  (let* ((x (request-id (entry-request e))) (b (client-belief flags c e))
-                         (rows (map (lambda (m) (list (car m) (cadddr m))) (filter (lambda (m) (eq? (cadr m) x)) made)))
-                         (bad (cond ((and (pair? b) (not (and (pair? rows) (or (not (cadr b)) (assv-rev (cadr b) rows)))))
-                                     (list 'a2 x 'believed b 'made rows))
-                                    ((and (eq? b 'never) (pair? rows)) (list 'a2 x 'believed 'never 'made rows))
-                                    (else #f))))
-                    (when (and bad (not (member bad early)))
-                      (set! early (cons bad early)))))
-                (client-entries c)))
     (define (assv-rev r rows) (exists (lambda (p) (= (cadr p) r)) rows))
+    (define (landed-answer? an) (and (memq (car an) '(applied replay found)) #t))
+    ;; check! : -> Void
+    ;; The properties, after every step, of the harness's record of the
+    ;; file now serving (made) and the client: (a') as the model's S2, until
+    ;; a restore (S2 breaks at the restore itself); S2m, every landed answer
+    ;; the client holds whose mark is the file's now true of it, and a never
+    ;; belief true; S6, a landed belief, nothing of it in flight, of which a
+    ;; copy was sent with the file's mark (or none), made a change in it;
+    ;; S6k, a kept belief so, rests on a kept answer from the file; (b), no
+    ;; request made two changes in it; S3, no blind write in it, and no
+    ;; merge from a stale base; S4m, mine is mine. R2 and M are checked as
+    ;; each answer is made.
+    (define (check!)
+      (let ((ids (map (lambda (e) (request-id (entry-request e))) (client-entries c))) (fm (file-mark)))
+        (for-each
+         (lambda (e)
+           (let* ((x (request-id (entry-request e))) (b (client-belief flags c e))
+                  (rows (map (lambda (m) (list (car m) (cadddr m))) (filter (lambda (m) (eq? (cadr m) x)) made)))
+                  (out? (= 0 (outstanding x)))
+                  (sent-here? (or (member (cons x fm) sent) (member (cons x 'none) sent))))
+             (when (= restored 0)
+               (cond ((and (pair? b) (not (and (pair? rows) (or (not (cadr b)) (assv-rev (cadr b) rows)))))
+                      (violation! (list 'a2 x 'believed b 'made rows)))
+                     ((and (eq? b 'never) (pair? rows)) (violation! (list 'a2 x 'believed 'never 'made rows)))))
+             (for-each (lambda (an)
+                         (when (and (landed-answer? an) (eq? (answer-mark an) fm)
+                                    (not (and (pair? rows) (or (not (cadr an)) (assv-rev (cadr an) rows)))))
+                           (violation! (list 'S2m x 'holds an 'made rows))))
+                       (entry-answers e))
+             (when (and (eq? b 'never) (pair? rows)) (violation! (list 'S2m x 'believed 'never 'made rows)))
+             (when (and (pair? b) out? sent-here? (null? rows))
+               (violation! (list 'S6 x 'believed b 'sent-to fm 'made-nothing-there)))
+             (when (and (eq? b 'kept) out? sent-here?
+                        (not (exists (lambda (an) (and (eq? (answer-mark an) fm) (caddr an)
+                                                       (or (eq? (car an) 'kept)
+                                                           (and (eq? (request-operation (entry-request e)) 'unlink)
+                                                                (eq? (car an) 'refused) (eq? (cadr an) 'not_found)))))
+                                     (entry-answers e))))
+               (violation! (list 'S6k x 'believed 'kept 'sent-to fm 'no-kept-answer-from-it)))
+             (when (> (length rows) 1) (violation! (list 'b x 'made rows)))))
+         (client-entries c))
+        (for-each (lambda (m) (when (and (memq (cadr m) ids) (caddr m))
+                                (violation! (if (string? (caddr m)) (list 'c (caddr m)) (caddr m)))))
+                  made)
+        (for-each (lambda (gh)
+                    (let ((there (filter (lambda (id) (exists (lambda (m) (eq? (cadr m) id)) made)) (cdr gh))))
+                      (when (and (exists (lambda (m) (eq? (cadr m) (car gh))) made) (pair? there))
+                        (violation! (list 'c (car gh) 'merged-not-knowing there)))))
+                  ghost)
+        (for-each (lambda (sym)
+                    (let* ((mine (client-mine flags c sym))
+                           (made-by-me? (exists (lambda (m) (and (memq (cadr m) ids) (eq? (list-ref m 4) sym)
+                                                                 (equal? (list-ref m 5) "create")))
+                                                made))
+                           (mine-here? (exists (lambda (e)
+                                                 (let ((r (entry-request e)))
+                                                   (and (eq? (request-node r) sym) (eq? (request-pre r) 'create)
+                                                        (exists (lambda (an) (and (landed-answer? an) (eq? (answer-mark an) fm)))
+                                                                (entry-answers e)))))
+                                               (client-entries c))))
+                      (cond ((and (eq? mine 'mine) mine-here? (not made-by-me?))
+                             (violation! (list 'S4m sym 'taken-for-the-clients 'none-of-its-ids-made-it)))
+                            ((and (eq? mine 'not-mine) made-by-me?)
+                             (violation! (list 'S4m sym 'taken-for-anothers 'one-of-its-ids-made-it))))))
+                  syms)))
     ;; fmarks : (Listof (Pair Symbol (Listof Symbol)))
     ;; For a request a merge or a give-up froze: the intents it carries
     ;; that another request of the client's on its node, believed landed
@@ -342,7 +456,8 @@
             v)))
     ;; start! : -> Void
     ;; The scenario's start rows, by the peer, in seq order, each made by
-    ;; the start.
+    ;; the start; the client's first read of the file (its mark, m0); and,
+    ;; for a run with a restore, the backup, backup! beside the server.
     (define (start!)
       (for-each (lambda (row)
                   (let* ((sym (list-ref row 1)) (n (assq sym (server-nodes s0)))
@@ -351,31 +466,42 @@
                       (assertion-violation 'run "a start node was not made" sym (answer-status ans)))))
                 (reverse (server-changes s0)))
       (newest!)
-      (set! made (map (lambda (s) (list s 'start #f 1)) (from-to 1 epoch))))
+      (set! made (map (lambda (r) (list (car r) 'start #f (list-ref r 3) (list-ref r 1) (list-ref r 2))) (real-changes g a)))
+      (set! start-made made)
+      (unless old? (mark-check! '(start) (start-mark! g a)))
+      (when (> restores 0) (set! backup (rig-backup! g))))
     ;; The steps
     (define (arrive! item)
-      (let* ((x (cadr item)) (req (request-of x))
+      (let* ((x (cadr item)) (mark (caddr item)) (req (request-of x))
              (before (and (memq (request-operation req) '(put move)) (not (eq? (request-pre req) 'create))
                           (head-of (request-node req) (acct-peer a))))
              (from epoch)
-             (ans (send-request g a req kind-of (and (not old?) (cons "Techo-Request-Id" (rid-text x)))))
-             (m (real->answer ans req x)))
+             (ans (send-request g a req kind-of (and (not old?) (cons "Techo-Request-Id" (rid-text x)))
+                                (and (not old?) mark)))
+             (m (if old? (real->answer ans req x) (real->marked-answer a ans req x))))
         (set! wire (remove-one item wire))
         (newest!)
         (when (and unstamp? (> epoch from))
           (rig-write g (lambda (tx) (tx-execute! tx "UPDATE changes SET request = NULL WHERE owner = ? AND request IS NOT NULL"
                                                  (acct-owner a)))))
-        (note! (list 'arrive x m))
+        (note! (list 'arrive x mark m))
         (bump! 'arrivals)
         (when (> epoch from)
           (record-made! from epoch x (and (memq (request-operation req) '(put move)) (s3 req before))))
         (cond ((eq? (car m) 'fault) (set! faulty (cons (list 'arrive x m) faulty)))
               (else
+               (mark-check! (list 'arrive x) (answer-mark m))
                (when (eq? (car m) 'replay) (bump! 'replays))
                (when (and (eq? (car m) 'refused) (eq? (cadr m) 'precondition_failed)) (bump! 'refused-412))
                (when (and (eq? (car m) 'refused) (memq (cadr m) '(invalid_parent would_loop wrong_state))) (bump! 'refused-409))
                (when (and (eq? (car m) 'refused) (eq? (cadr m) 'request_id_reused)) (set! reused (cons x reused)))
-               (set! wire (cons (list 'answer x m epoch) wire))))))
+               (when (and (eq? (car m) 'refused) (eq? (cadr m) 'restored))
+                 (bump! 'restored)
+                 ;; R2: a copy of a write that landed in the file now serving is never answered restored
+                 (when (exists (lambda (r) (eq? (list-ref r 6) x)) (real-changes g a))
+                   (violation! (list 'R2 x 'answered 'restored 'and-is-on-a-change-in-the-file-now-serving))))
+               (when (and (landed-answer? m) (not (eq? (answer-mark m) start-mark))) (bump! 'landed-after-restore))
+               (set! wire (cons (list 'answer x m (clock) mark) wire))))))
     (define (peer! )
       (let loop ((acts (shuffle rng (scenario-peer sc))))
         (unless (null? acts)
@@ -390,6 +516,7 @@
                 (begin (newest!)
                        (set! marks (+ marks 1))
                        (record-made! from epoch 'peer #f)
+                       (unless old? (mark-check! (cons 'peer act) (answer-mark-name a ans)))
                        (note! (cons 'peer act))
                        (bump! 'peer))
                 (loop (cdr acts)))))))
@@ -405,7 +532,7 @@
                                    (lambda ()
                                      (set! wire (remove-one i wire))
                                      (set! c (client-receive flags c (cadr i) (caddr i)))
-                                     (judge! (cadr i) (cadddr i))
+                                     (judge! (cons (cadr i) (list-ref i 4)) (cadddr i))
                                      (note! (list 'deliver (cadr i) (caddr i)))))
                              (if (> losses 0)
                                  (list (list (w 'lose) (list 'lose (cadr i))
@@ -417,7 +544,7 @@
          (if (> losses 0)
              (map (lambda (i) (list (w 'drop) (list 'drop (cadr i))
                                     (lambda () (set! wire (remove-one i wire)) (set! losses (- losses 1))
-                                            (note! (list 'drop (cadr i))) (bump! 'losses))))
+                                            (note! (list 'drop (cadr i) (caddr i))) (bump! 'losses))))
                   copies-on)
              '())
          (if (and (> restarts 0) (pair? answers-on))
@@ -425,14 +552,46 @@
                          (lambda () (set! wire (filter (lambda (i) (eq? (car i) 'copy)) wire))
                                  (set! restarts (- restarts 1)) (note! '(restart)) (bump! 'restarts))))
              '())
+         ;; the restore: the backup taken as the run started put back by
+         ;; restore!, the server stopped and started again; what is on the
+         ;; wire, and the client, are kept
+         (if (and (> restores 0) backup)
+             (list (list (w 'restore) '(restore)
+                         (lambda ()
+                           (rig-restore! g backup)
+                           (set! restores (- restores 1))
+                           (set! restored (+ restored 1))
+                           (newest!)
+                           (set! made start-made)
+                           (note! '(restore)) (bump! 'restores))))
+             '())
+         ;; the sync (M3): each node the client has a request on, read, all
+         ;; from one file
+         (if (and (not old?) (client-may-sync? flags c))
+             (list (list (w 'sync) '(sync)
+                         (lambda ()
+                           (let loop ((ns (client-sync-nodes c)) (acc '()))
+                             (if (pair? ns)
+                                 (loop (cdr ns) (cons (cons (car ns) (read-of (car ns) (acct-client a))) acc))
+                                 (let* ((reads (reverse acc)) (ms (distinct (map caddr reads))))
+                                   (unless (= (length ms) 1) (set! faulty (cons (list 'sync-marks ms) faulty)))
+                                   (set! c (client-sync flags c (map (lambda (r) (cons (car r) (cadr r))) reads) (car ms)))
+                                   (note! (list 'sync (car ms) reads)) (bump! 'syncs)))))))
+             '())
          (if (> peer-budget 0)
              (list (list (w 'peer) '(peer) (lambda () (set! peer-budget (- peer-budget 1)) (peer!))))
              '())
-         (map (lambda (x) (list (w 'send) (list 'send x)
-                                (lambda () (set! wire (cons (list 'copy x) wire)) (set! c (client-sent flags c x))
-                                        (note! (list 'send x)) (bump! 'sends))))
-              (filter (lambda (x) (and (< (outstanding x) copies) (< (judged-of x) epoch)))
-                      (client-would-send flags c)))
+         (apply append
+                (map (lambda (x)
+                       (let ((m (client-copy-mark flags c x)))
+                         (if (and (< (outstanding x) copies) (< (judged-of (cons x m)) (clock)))
+                             (list (list (w 'send) (list 'send x)
+                                         (lambda () (set! wire (cons (list 'copy x m) wire)) (set! c (client-sent flags c x))
+                                                 (unless (member (cons x m) sent) (set! sent (cons (cons x m) sent)))
+                                                 (note! (list 'send x m)) (bump! 'sends)
+                                                 (unless (eq? m start-mark) (bump! 'sends-after-restore)))))
+                             '())))
+                     (client-would-send flags c)))
          (if (> give-ups 0)
              (apply append
                     (map (lambda (x)
@@ -450,18 +609,21 @@
              '())
          ;; rule 9: the head read, where it changes what the client knows
          (fold-right (lambda (node acc)
-                       (let* ((h (head-of node (acct-client a))) (c2 (client-read c node h)))
+                       (let* ((r (read-of node (acct-client a))) (h (car r))
+                              (c2 (if old? (client-read c node h) (client-read-at flags c node h (cadr r)))))
                          (if (equal? c2 c)
                              acc
                              (cons (list (w 'read) (list 'read node)
-                                         (lambda () (set! c c2) (note! (list 'read node h)) (bump! 'reads)))
+                                         (lambda () (set! c c2) (note! (list 'read node h (cadr r))) (bump! 'reads)))
                                    acc))))
                      '() (client-settling flags c))
          ;; rule 2: the lookup, where it changes what the client knows
          (fold-right (lambda (x acc)
-                       (let* ((l (if old? '(unknown not_found) (real->lookup (send-lookup g a x))))
+                       (let* ((l (if old? '(unknown not_found) (real->marked-lookup a (send-lookup g a x))))
                               (c2 (if (eq? (car l) 'fault) c (client-lookup-answer flags c x l))))
-                         (when (eq? (car l) 'fault) (set! faulty (cons (list 'ask x l) faulty)))
+                         (if (eq? (car l) 'fault)
+                             (set! faulty (cons (list 'ask x l) faulty))
+                             (mark-check! (list 'ask x) (if old? (file-mark) (lookup-mark l))))
                          (if (equal? c2 c)
                              acc
                              (cons (list (w 'ask) (list 'ask x)
@@ -470,20 +632,21 @@
                      '() (client-may-ask flags c))
          ;; rule 4: a merge on a live node
          (fold-right (lambda (x acc)
-                       (let* ((node (request-node (request-of x))) (h (head-of node (acct-client a))))
+                       (let* ((node (request-node (request-of x))) (r (read-of node (acct-client a))) (h (car r)))
                          (if h
                              (cons (list (w 'merge) (list 'merge x)
                                          (lambda ()
                                            (let* ((new (new-id))
                                                   (unknown (filter (lambda (id)
                                                                      (and (exists (lambda (m) (and (eq? (cadr m) id)
-                                                                                                   (eq? (row-node m) node)))
+                                                                                                   (eq? (list-ref m 4) node)))
                                                                                   made)
                                                                           (not (pair? (client-belief flags c (client-entry c id))))))
                                                                    (map (lambda (e) (request-id (entry-request e))) (client-entries c)))))
                                              (unless (null? unknown) (set! ghost (cons (cons new unknown) ghost)))
-                                             (set! c (client-merge flags c x h new)) (mark-f! new)
-                                             (note! (list 'merge x new h)) (bump! 'merges))))
+                                             (set! c (if old? (client-merge flags c x h new) (client-merge flags c x h new (cadr r))))
+                                             (mark-f! new)
+                                             (note! (list 'merge x new h (cadr r))) (bump! 'merges))))
                                    acc)
                              acc)))
                      '() (client-mergeable flags c))
@@ -497,19 +660,12 @@
                                             (note! (list 'next new)) (bump! 'nexts)))))
                    '()))
              '()))))
-    ;; row-node : Made -> Symbol     the node of the change row M records
-    (define row-nodes '())
-    (define (row-node m)
-      (cond ((assv (car m) row-nodes) => cdr)
-            (else (let ((n (cadr (find (lambda (r) (= (car r) (car m))) (real-changes g a)))))
-                    (set! row-nodes (cons (cons (car m) n) row-nodes))
-                    n))))
     (start!)
     (let loop ((steps 0))
       (let ((os (options)))
         (cond
          ((null? os)
-          (let ((broke (let ((end (judge flags c (real-changes g a) made ghost reused faulty which)))
+          (let ((broke (let ((end (judge flags c (real-changes g a) made ghost reused faulty which (file-mark))))
                          (append end (filter (lambda (v) (not (member v end))) (reverse early))))))
             (make-outcome seed (scenario-name sc) steps broke (reverse trace)
                           (append (beliefs flags c) stats))))
@@ -518,7 +674,7 @@
          (else
           (let ((o (pick rng os)))
             ((caddr o))
-            (check-beliefs!)
+            (check!)
             (loop (+ steps 1)))))))))
 
 ;; beliefs : Flags Client -> (Listof (Pair Symbol Natural))     how the client's requests ended
@@ -528,15 +684,20 @@
                                      ((and (eq? b 'unknown) (client-review? flags c e)) 'review)
                                      (else b))))
                  (client-entries c))))
-    (map (lambda (k) (cons k (count-if (lambda (b) (eq? b k)) bs))) '(landed never kept unknown review))))
+    (append (map (lambda (k) (cons k (count-if (lambda (b) (eq? b k)) bs))) '(landed never kept unknown review))
+            (list (cons 'lost (count-if (lambda (e) (eq? (entry-mark e) 'lost)) (client-entries c)))))))
 
 ;;; The properties
 
-;; judge : Flags Client Rows Made Ghost (Listof Symbol) (Listof Any) Symbol -> (Listof Any)
+;; judge : Flags Client Rows Made Ghost (Listof Symbol) (Listof Any) Symbol Mark -> (Listof Any)
 ;; What broke, (a) to (e), at the end of a run; ROWS the account's change
 ;; rows by seq, (seq node op revision type target id). Under WHICH harness,
-;; (a') alone.
-(define (judge flags c rows made ghost reused faulty which)
+;; (a') alone. FM is the mark of the file now serving: after a restore (not
+;; m0), (a) is S2m on ROWS: every landed answer the client holds whose mark
+;; is FM is true of them, and a never belief; and (a') is left to check!'s
+;; S2m and S6, every step (a belief from the file a restore replaced may
+;; be false of this one: S2 breaks at the restore itself).
+(define (judge flags c rows made ghost reused faulty which fm)
   (let* ((ids (map (lambda (e) (request-id (entry-request e))) (client-entries c)))
          (row-at (lambda (seq) (find (lambda (r) (= (car r) seq)) rows)))
          (carrying (lambda (x) (filter (lambda (r) (eq? (list-ref r 6) x)) rows)))
@@ -547,14 +708,26 @@
                    (map (lambda (e)
                           (let* ((x (request-id (entry-request e))) (b (client-belief flags c e)))
                             (append
-                             (if (eq? which 'all)
+                             (if (and (eq? which 'all) (not (eq? fm start-mark)))
+                                 (append
+                                  (filter (lambda (v) v)
+                                          (map (lambda (an) (and (memq (car an) '(applied replay found)) (eq? (answer-mark an) fm)
+                                                                 (not (true-of (list 'landed (cadr an)) (carrying x)))
+                                                                 (list 'a x 'holds an 'rows-carrying (carrying x))))
+                                               (entry-answers e)))
+                                  (if (and (eq? b 'never) (pair? (carrying x)))
+                                      (list (list 'a x 'believed 'never 'rows-carrying (carrying x)))
+                                      '()))
+                                 '())
+                             (if (and (eq? which 'all) (eq? fm start-mark))
                                  (cond ((and (pair? b) (not (true-of b (carrying x))))
                                         (list (list 'a x 'believed b 'rows-carrying (carrying x))))
                                        ((and (eq? b 'never) (pair? (carrying x)))
                                         (list (list 'a x 'believed 'never 'rows-carrying (carrying x))))
                                        (else '()))
                                  '())
-                             (cond ((and (pair? b) (not (true-of b (made-by x))))
+                             (cond ((not (eq? fm start-mark)) '())
+                                   ((and (pair? b) (not (true-of b (made-by x))))
                                     (list (list 'a2 x 'believed b 'rows-made (made-by x))))
                                    ((and (eq? b 'never) (pair? (made-by x)))
                                     (list (list 'a2 x 'believed 'never 'rows-made (made-by x))))
@@ -573,8 +746,10 @@
                   (filter (lambda (v) v)
                           (map (lambda (m) (and (memq (cadr m) ids) (caddr m) (if (string? (caddr m)) (list 'c (caddr m)) (caddr m)))) made))
                   (filter (lambda (v) v)
-                          (map (lambda (gh) (and (pair? (made-by (car gh)))
-                                                 (list 'c (car gh) 'merged-not-knowing (cdr gh))))
+                          (map (lambda (gh)
+                                 (let ((there (filter (lambda (id) (pair? (made-by id))) (cdr gh))))
+                                   (and (pair? (made-by (car gh))) (pair? there)
+                                        (list 'c (car gh) 'merged-not-knowing there))))
                                ghost)))
                  '()))
          (d (if (eq? which 'all) (map (lambda (x) (list 'd x 'refused-reused)) reused) '()))
@@ -650,13 +825,22 @@
 (define main (run-all (lambda (k) (run k reference '() 'all)) seeds))
 (define main-ms (- (real-time) t-main))
 
-(test-equal "the reference client against the real routes, a peer writing, answers lost, copies twice and out of order, restarts, give-ups and rule 9: every seed holds (a) to (e)"
+;; plain : the same seeds with no restore: slice 10's runs, whose races a
+;; restore in every run would crowd out (echoed 412s, rule 9's reads)
+(define t-plain (real-time))
+(define plain (run-all (lambda (k) (run* k reference '() 'all 0)) seeds))
+(define plain-ms (- (real-time) t-plain))
+
+(test-equal "the reference client against the real routes, a peer writing, answers lost, copies twice and out of order, restarts, give-ups and rule 9, and a real restore: every seed holds (a) to (e), and S2m, S3, S4m, S6, S6k, R2 and M after every step"
   '() (failures main))
+
+(test-equal "the same seeds with no restore (slice 10's runs): every seed holds (a) to (e), and S2m, S3, S4m, S6, S6k and M after every step"
+  '() (failures plain))
 
 ;; finding F: the runs where the reference client broke S3 by finding F
 ;; alone, each its seed, scenario and trace.
 (define finding-f
-  (filter (lambda (o) (and (outcome? o) (null? (broke o)) (pair? (outcome-broke o)))) main))
+  (filter (lambda (o) (and (outcome? o) (null? (broke o)) (pair? (outcome-broke o)))) (append main plain)))
 
 (define t-teeth (real-time))
 
@@ -673,8 +857,21 @@
                   (first-caught (lambda (k) (run k reference '(unstamp) 'all)) fixed-list))
             (list "a client without rule 9"
                   (first-caught (lambda (k) (run k '(give-up no-rule-9) '() 'all)) fixed-list))
+            ;; slice 10's runs, with no restore: with one in every run, N10's
+            ;; lookup after the sync moves each seed's later choices, and no
+            ;; seed of the fixed list meets this fault (seed 26 did before)
             (list "a client that takes a 409 as final"
-                  (first-caught (lambda (k) (run k '(give-up final-409) '() 'all)) fixed-list)))
+                  (first-caught (lambda (k) (run* k '(give-up final-409) '() 'all 0)) fixed-list))
+            ;; slice 11's wrong clients that these runs reach; any-mark,
+            ;; landed-any-mark and kept-any-mark need an old copy's answer
+            ;; delivered after the sync: no seed of the fixed list meets
+            ;; that, and layer 1 breaks each
+            (list "slice 11, a client that sends no mark (the limit)"
+                  (first-caught (lambda (k) (run k '(give-up no-mark) '() 'all)) fixed-list))
+            (list "slice 11, one mark for the whole copy, from any answer (one-mark)"
+                  (first-caught (lambda (k) (run k '(give-up one-mark) '() 'all)) fixed-list))
+            (list "slice 11, a new mark taken for the file's, old revisions sent with it unread (no-reread)"
+                  (first-caught (lambda (k) (run k '(give-up no-reread) '() 'all)) fixed-list)))
       '()))
 
 (define teeth-ms (- (real-time) t-teeth))
@@ -684,14 +881,22 @@
     '()
     (map outcome-seed finding-f))
 
-  (test-equal "the runs met: replays, echoed 412s, 409s, merges, give-ups settled by rule 9's reads and lookups, restarts, losses, peer writes; beliefs landed, never and kept; every scenario"
+  (test-equal "the runs met, slice 10's (with no restore): replays, echoed 412s, 409s, merges, give-ups settled by rule 9's reads and lookups, restarts, losses, peer writes; beliefs landed, never and kept; every scenario"
     '(#t #t #t #t #t #t #t #t #t #t #t #t #t #t)
-    (list (> (total main 'replays) 300) (> (total main 'refused-412) 250) (> (total main 'refused-409) 200)
-          (> (total main 'merges) 100) (> (total main 'give-ups) 200) (> (total main 'reads) 25) (> (total main 'asks) 300)
-          (> (total main 'restarts) 100) (> (total main 'losses) 250) (> (total main 'peer) 800)
-          (> (total main 'landed) 400) (> (total main 'never) 200) (> (total main 'kept) 20)
-          (for-all (lambda (sc) (exists (lambda (o) (and (outcome? o) (equal? (outcome-scenario o) (scenario-name sc)))) main))
+    (list (> (total plain 'replays) 300) (> (total plain 'refused-412) 250) (> (total plain 'refused-409) 200)
+          (> (total plain 'merges) 100) (> (total plain 'give-ups) 200) (> (total plain 'reads) 25) (> (total plain 'asks) 300)
+          (> (total plain 'restarts) 100) (> (total plain 'losses) 250) (> (total plain 'peer) 800)
+          (> (total plain 'landed) 400) (> (total plain 'never) 200) (> (total plain 'kept) 20)
+          (for-all (lambda (sc) (exists (lambda (o) (and (outcome? o) (equal? (outcome-scenario o) (scenario-name sc)))) plain))
                    scenarios)))
+
+  (test-equal "the runs met, slice 11's: a real restore in every run, copies refused restored, syncs, copies sent with the new mark, landed answers from the restored file, requests lost at a sync; every scenario; and none of these with no restore"
+    '(#t #t #t #t #t #t #t (0 0 0 0))
+    (list (= (total main 'restores) (length fixed-list)) (> (total main 'restored) 600) (> (total main 'syncs) 300)
+          (> (total main 'sends-after-restore) 1000) (> (total main 'landed-after-restore) 600) (> (total main 'lost) 300)
+          (for-all (lambda (sc) (exists (lambda (o) (and (outcome? o) (equal? (outcome-scenario o) (scenario-name sc)))) main))
+                   scenarios)
+          (map (lambda (k) (total plain k)) '(restores restored syncs sends-after-restore))))
 
   (test-equal "teeth, the control: against a server before this slice (no ID kept, no echo, no lookup route), the reference client's final beliefs are true (a'), on the first hundred seeds: it trusts no 412 or 404 without the echo"
     '() (failures old-reference))
@@ -714,6 +919,16 @@
                  (total main 'restarts) (total main 'losses) (total main 'peer)
                  (total main 'landed) (total main 'never) (total main 'kept) (total main 'unknown) (total main 'review)
                  main-ms))
+(display (format "request sync: slice 11: ~a restores, ~a copies refused restored, ~a syncs, ~a copies sent with the new mark, ~a landed answers from the restored file, ~a requests lost at a sync\n"
+                 (total main 'restores) (total main 'restored) (total main 'syncs) (total main 'sends-after-restore)
+                 (total main 'landed-after-restore) (total main 'lost)))
+(display (format "request sync: the same seeds with no restore: ~a steps, ~a arrivals, ~a replays, ~a 412s, ~a 409s, ~a merges, ~a give-ups, ~a reads, ~a lookups, ~a restarts, ~a losses, ~a peer writes; beliefs: ~a landed, ~a never, ~a kept, ~a unknown, ~a in review; in ~a ms\n"
+                 (apply + (map (lambda (o) (if (outcome? o) (outcome-steps o) 0)) plain))
+                 (total plain 'arrivals) (total plain 'replays) (total plain 'refused-412) (total plain 'refused-409)
+                 (total plain 'merges) (total plain 'give-ups) (total plain 'reads) (total plain 'asks)
+                 (total plain 'restarts) (total plain 'losses) (total plain 'peer)
+                 (total plain 'landed) (total plain 'never) (total plain 'kept) (total plain 'unknown) (total plain 'review)
+                 plain-ms))
 (if fixed?
     (for-each (lambda (t) (display (format "request sync: teeth, ~a: caught by ~s\n" (car t) (cadr t)))) teeth)
     (display "request sync: the seeds do not cover the fixed list (1 to 500): finding F, what the runs met and the teeth skipped\n"))

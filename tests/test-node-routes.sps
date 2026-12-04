@@ -4813,12 +4813,13 @@
                  (contains? text "secret-title-6") (contains? text "secret-body-6"))))))))
 
 
-(test-equal "link: a DELETE's 204 has no body, and its headers whole are the date alone: no content-type, etag or location"
-  (list 204 "" (list (cons "date" "Thu, 01 Jan 1970 00:00:00 GMT")))
+(test-equal "link: a DELETE's 204 has no body, and its headers whole are the file's restore mark (slice 11) and the date alone: no content-type, etag or location"
+  (list 204 "" (list (cons "date" "Thu, 01 Jan 1970 00:00:00 GMT") (cons "techo-mark" "1111222233334444")))
   (attempt
    (lambda ()
      (with-rig "link-204.db"
        (lambda (g)
+         (run-write (rig-store g) (lambda (tx) (set-restore-mark! tx #x1111222233334444)))
          (seed-state! g acct-a 1 "note" 'active)
          (seed-state! g acct-a 2 "note" 'active)
          (let* ((p (link! g 1 1 "related" 2))

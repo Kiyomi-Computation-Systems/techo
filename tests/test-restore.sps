@@ -44,6 +44,10 @@
 ;;;                 the files, and the lines, which name where the original
 ;;;                 really is (A)
 ;;;   the command   its lines printed; `techo restore` through techo.sps
+;;;   the mark      slice 11: the true commands, `techo serve`, `techo
+;;;                 backup` and `techo restore`, between two writes: the
+;;;                 held If-Match with the old Techo-Mark is 412 restored,
+;;;                 and with none it lands (the limit)
 ;;;   the source    no SQL of the node store's written in it
 ;;;
 ;;; Everything that can raise is computed under `attempt`, and a raise
@@ -68,6 +72,7 @@
         (only (techo auth) key-hash)
         (only (chez-sodium) random-bytes)
         (http-client)
+        (only (jsonparse easy) string->json)
         (techo files)
         (techo backup)
         (techo restore))
@@ -1493,6 +1498,65 @@
                          (list (car r3) (cadr r3) (s+ "techo: " (path "sps/none.db") ": no such file\n"))
                          r3)
                      u)))))
+
+;;; The restore mark across the true commands (slice 11)
+
+;; mark-call : Natural String Symbol String (Listof Header) (U String #f)
+;;             -> (List Natural (U String #f) Any)
+;; One request to the server on PORT by the account's key, with HEADERS
+;; and BODY (JSON): its status, its Techo-Mark (#f for none) and its JSON.
+(define (mark-call port method path headers body)
+  (call-with-http-session 'timeout-ms 20000
+    (lambda (session)
+      (let ((r (apply http-request session method (s+ "http://127.0.0.1:" (number->string port) path)
+                      'headers (append (list (cons "Authorization" (s+ "Bearer " secret))) headers
+                                       (if body (list (cons "Content-Type" "application/json")) '()))
+                      (if body (list 'body (string->utf8 body)) '()))))
+        (list (http-response-status r) (http-response-header r "techo-mark")
+              (guard (e (#t 'unparsed)) (string->json (http-response-text r))))))))
+
+;; member-of : Json String -> Any     the member, or 'missing
+(define (member-of j k) (let ((p (and (list? j) (assoc k j)))) (if p (cdr p) 'missing)))
+
+;; note-json : (U String #f) String -> String     a PUT's body: a Note's when KIND, else a replace's, its body TEXT
+(define (note-json kind text)
+  (s+ "{" (if kind (s+ "\"kind\":\"" kind "\",") "") "\"title\":\"t\",\"body\":\"" text "\",\"content_type\":\"text/plain\"}"))
+
+(test-equal "the restore mark across the true commands (slice 11): a write, `techo backup` beside the server, another write, the server stopped, `techo restore`, the server started, another device's write at revision 1 (2 again): the client's held If-Match \"2\" sent with the old Techo-Mark is 412 restored, with the file's new mark, nothing written; sent with none it lands over the other device's text (the limit)"
+  (list '(201 200) '(0 0) '(#t #t #f) '(200 2) '(412 "restored" #t) '(2 "other") '(200 3))
+  (attempt
+   (lambda ()
+     (let* ((s (setup "mark-commands")) (d (car s)) (live (cadr s)) (env (list (s+ "TECHO_DB_PATH=" live)))
+            (backup (s+ d "/mark-backup.db"))
+            (node (s+ "/v1/nodes/" (fresh-uuid)))
+            (c1 (serve d live))
+            (port1 (or (listening-port c1) (raise (list 'no-port (child-err c1)))))
+            (r1 (mark-call port1 'put node '(("If-None-Match" . "*")) (note-json "note" "first")))
+            (b (run-program d "backup" "techo.sps" env (list "backup" backup)))
+            (r2 (mark-call port1 'put node '(("If-Match" . "\"1\"")) (note-json #f "client"))))
+       (signal! c1 "TERM") (await c1 30000)
+       (let* ((rr (run-program d "restore" "techo.sps" env (list "restore" backup)))
+              (c2 (serve d live)))
+         (dynamic-wind
+           (lambda () #f)
+           (lambda ()
+             (let* ((port2 (or (listening-port c2) (raise (list 'no-port (child-err c2)))))
+                    (r3 (mark-call port2 'put node '(("If-Match" . "\"1\"")) (note-json #f "other")))
+                    (held (lambda (more) (mark-call port2 'put node (cons '("If-Match" . "\"2\"") more)
+                                                    (note-json #f "client again"))))
+                    (r4 (held (list (cons "Techo-Mark" (cadr r2)))))
+                    (r5 (mark-call port2 'get node '() #f))
+                    (r6 (held '())))
+               (list (list (car r1) (car r2))
+                     (list (car b) (car rr))
+                     (list (and (string? (cadr r1)) (equal? (cadr r1) (cadr r2)))
+                           (equal? (cadr r4) (cadr r3))
+                           (equal? (cadr r3) (cadr r2)))
+                     (list (car r3) (member-of (caddr r3) "revision"))
+                     (list (car r4) (member-of (caddr r4) "code") (equal? (cadr r4) (cadr r5)))
+                     (list (member-of (caddr r5) "revision") (member-of (caddr r5) "body"))
+                     (list (car r6) (member-of (caddr r6) "revision")))))
+           (lambda () (signal! c2 "TERM") (await c2 30000) (signal! c2 "KILL"))))))))
 
 ;;; The source of (techo restore)
 

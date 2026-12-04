@@ -187,6 +187,8 @@ next change. Do not rely on another client to keep your exact bytes.
   header: a proxy in between may change the header's text.
 - `If-Match` is one revision in quotes and nothing else. `*`, a list, and a weak
   tag (`W/"7"`) are a `400`.
+- A revision is true only until the database is restored from a backup:
+  send [the restore mark](#the-restore-mark) with it.
 
 ### `PUT /v1/nodes/{id}`: make a node
 
@@ -1186,12 +1188,16 @@ from before request IDs.
    both, however many copies are on their way, after a `500`, a `504` or
    silence alike.
 2. **An answer that applied, and a replay, are true whenever they arrive,**
-   from any server, before or after a refusal for the same ID.
+   from any server, before or after a refusal for the same ID. True of the
+   database that made them: after a restore, see
+   [the restore mark](#what-a-client-does).
 3. **A refusal is not remembered, and most are not final.** A refused
    request made no change and kept no ID: a copy still on its way can land
    later, when a parent is back from the trash, say. Final, **with the
-   echo**:
-   - a `412`, when your `If-Match` was a revision the server gave you. That
+   echo**, and with [the mark](#what-a-client-does) the request is judged
+   under when you keep marks:
+   - a `412` `precondition_failed` (never a `412` `restored`), when your
+     `If-Match` was a revision the server gave you. That
      request did not land and never will; merge from the revision you
      expected.
    - a `404` on a node's own routes, its `DELETE` included, for a node you
@@ -1212,7 +1218,8 @@ from before request IDs.
 5. **IDs are per account, and kept for ever.** Days offline are fine.
 6. **After a restore from a backup the IDs are the backup's.** A write made
    after the backup is gone, and its ID with it. The feed's `410` tells you
-   the server was restored.
+   the server was restored, and so does [the restore mark](#the-restore-mark),
+   which also guards your next write.
 7. **A Techo from before request IDs kept none.** A final answer is final
    only for a request **every copy of which went to a server that keeps
    these promises.** So:
@@ -1234,7 +1241,9 @@ from before request IDs.
 
 Say a request was refused, or got no answer, and you send a different one
 in its place. **A copy of the old one may still land.** Before you merge
-your work into that node:
+your work into that node (and after a restore, only once you have
+[synced](#what-a-client-does): the read and the lookup must show one
+[mark](#the-restore-mark)):
 
 1. **First learn where the node stands:** read it, or, for a create, get an
    echoed `412` to a create of that node.
@@ -1265,6 +1274,105 @@ Two smaller things:
 - Send a child's create after its parent's is answered. Sent early it is
   only refused (`invalid_parent`, not final), but it wastes requests.
 
+### The restore mark
+
+A revision number is only true inside one history of the database. When
+the operator restores a backup, another history starts and **the numbers
+are used again**: revision 2 after the restore can be other text than the
+revision 2 you hold. `If-Match: "2"` alone cannot tell them apart.
+
+So the database has a **mark**, and a restore changes it. Techo shows the
+mark on its answers, and a write may send it back:
+
+```sh
+curl -X PUT -H "Authorization: Bearer $KEY" -H 'If-Match: "7"' \
+  -H 'Techo-Mark: 3f9a1c0be77d2a54' \
+  -H 'Content-Type: application/json' -d '{"title":"Shopping","body":"milk","content_type":"text/org"}' \
+  http://127.0.0.1:8080/v1/nodes/0193a5c0-9000-7000-8000-000000000001
+```
+
+**On answers.** `Techo-Mark` is 16 lower-case hex digits. It is on every
+answer about your nodes, links, tags, changes and requests, whatever the
+status: a `200`, a `404`, a `409`, a `412`. It was read at the same moment
+as the answer's data.
+
+It is not on a `401`; a `413`, `415` or `428`, or a `400` for a bad
+header, path or body shape (they are answered before anything is read); a
+`500`, `503` or `504`; nor on login, keys, account and health. A `400`
+that needed the node read first has it.
+
+**On writes.** Every write takes it, the bulk ones too
+(`move-children`, a tag's `rename` and `remove`).
+
+- It is optional. A write without one behaves as it always did.
+- A bad one, or two, is a `400`. Send back exactly what an answer showed:
+  anything else that is 16 hex digits may be refused too.
+- **A mark that is not the database's is a `412` with the code
+  `restored`. Nothing is written.** The answer shows the database's mark.
+- A read ignores it.
+
+**The order.** Techo judges a write's [request ID](#request-ids) first,
+then the mark, then the node. So:
+
+- a copy of a write that already landed is still replayed, whatever mark
+  it sends, and `request_id_reused` is answered whatever mark it sends;
+- a write refused as `restored` kept no ID: the same request may go again
+  with the same ID (a merged one is a new request, with a new ID);
+- `restored` comes before the node's own `404`, `409` and `412`;
+- the `restored` answer has the request ID's echo.
+
+#### What a client does
+
+1. **Keep the mark with every revision you hold,** from the same answer.
+   A revision you held before you kept marks has none: read its node
+   again before you write it.
+2. **Send a revision only with the mark from the answer you read it in.**
+   A write that names no revision (a create, a link, a tag's `rename` or
+   `remove`) sends the mark of your last sync. Before your first answer
+   you hold no mark: send none.
+3. **An answer whose mark is not the one you last synced to means the
+   database was restored.** So does a `412` `restored`. Sync again, as
+   after [the feed's `410`](#keeping-a-copy), and read again each node you
+   have a write waiting on. Keep each waiting write with the node **as it
+   was when you made the write**: you need that in step 5.
+4. **An answer settles a request only when it shows the mark the request
+   is judged under:** the mark it was sent with, or, once you have synced,
+   the mark you synced to. An answer made by the database the restore
+   replaced, arriving late, settles nothing: not a "landed", not a `412`,
+   not a link that was "already there". Drop it.
+5. **After the sync, hold back every request you sent with the old mark,**
+   one you gave up too. Do not send it again or merge it until the
+   database now serving has settled it:
+   - An answer you already hold that shows the new mark settles it. A
+     replay that came back with the new mark means it landed.
+   - Otherwise ask [`GET /v1/requests/{id}`](#get-v1requestsid). A `200`:
+     it landed, at that revision; the backup held it. `unknown_request`:
+     it did not land and never will, because every copy of it carries the
+     old mark and is refused.
+   - After `unknown_request`: if the node you read is as it was when you
+     made the write (**the same revision and everything else a `GET`
+     shows: content, state, parent, tags, props**; for a create, no node),
+     send the request again unchanged, with the same ID and the new mark.
+     If not, your write is lost to the restore: merge as after a `412`,
+     and send the result as a new request with a new ID.
+
+`unknown_request` is final here only because every copy carried a mark.
+A copy sent with no mark can still land.
+
+#### What it does not cover
+
+- **A client that sends no mark.** Its write can still land on another
+  device's edit after a restore, unseen.
+- **A Techo from before the mark** shows none and checks none. No
+  `Techo-Mark` on an answer that should have one means you are not
+  covered. So does a proxy that strips the header.
+- **A database file put back by hand.** A file `techo backup` did not
+  make keeps its old mark. A `techo backup` copy has a mark of its own, but
+  only one: put back by hand twice, or rolled back by a disk snapshot, it
+  shows the same mark both times, and revisions are used again under it.
+  **Use `techo restore`: it gives the database a fresh mark every time.**
+  (`techo backup` marks the copy, never the running database.)
+
 ### What can go wrong with a node
 
 | Status | `code` | When |
@@ -1282,6 +1390,7 @@ Two smaller things:
 | 409 | `status_fixed` | A replace sent a `status` or `closed` other than the Task's own. |
 | 409 | `request_id_reused` | The [request ID](#request-ids) is on another change. Make a new ID for a new request. |
 | 412 | `precondition_failed` | The node is not at the revision you gave, or the id you want to make is in use. |
+| 412 | `restored` | The [mark](#the-restore-mark) you sent is not the database's: it was restored from a backup. Sync again. |
 | 413 | `payload_too_large` | The body is over 1 MiB, or the whole request is over 2 MiB. A move's request, or a tag command's, is over 16 KiB. |
 | 413 | `props_too_large` | `props` is over 4,096 bytes. |
 | 415 | `unsupported_media_type` | `Content-Type` is not `application/json`. |
@@ -1408,6 +1517,7 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 | `request_id_reused` | 409 | The request ID was used for another request. |
 | `cursor_expired` | 410 | The feed's cursor no longer fits the server's changes; sync again from the start. |
 | `precondition_failed` | 412 | The node has changed, or already exists; read it again. |
+| `restored` | 412 | The data was restored from a backup since you read it; sync again. |
 | `payload_too_large` | 413 | The request body is too large. |
 | `unsupported_media_type` | 415 | The request body must be `application/json`. |
 | `precondition_required` | 428 | A write needs `If-Match`, or `If-None-Match: *` to make a node. |
