@@ -125,3 +125,13 @@ Plan: [slice 10](../2026-11-30-slice-10-request-id.md)
   whole: the server's steps are these pure functions, the client is a
   reference client that follows the guide's rules, and the model carries
   wrong servers and wrong clients it must break (ADR-0014, point 13).
+
+## Amendment, 2026-12-03: the request machine judges the restore mark
+
+- **Three more events and one more command** in
+  [machines/request.md](../machines/request.md): `mark-absent`,
+  `mark-same`, `mark-other`; `refuse-restored` (ADR-0015).
+- **The order is now:** the request, the mark, stale, the state, the
+  parent, the children. A write with no request ID asks `mark-command`.
+- **The protocol model holds the mark and one restore,** in a suite of its
+  own, `tests/test-request-mark.sps`.

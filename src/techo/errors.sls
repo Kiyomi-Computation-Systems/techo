@@ -43,6 +43,7 @@
       (request_id_reused 409 "The request ID was used for another request.")
       (cursor_expired 410 "The cursor is no longer valid; start again from the beginning.")
       (precondition_failed 412 "The node has changed or already exists; read it again.")
+      (restored 412 "The data was restored from a backup since you read it; sync again.")
       (payload_too_large 413 "The request body is too large.")
       (props_too_large 413 "The props are too large.")
       (unsupported_media_type 415 "The request body must be application/json.")
@@ -77,11 +78,13 @@
   ;; 503 and 504 are theirs; any other is `error`. invalid_credentials,
   ;; too_many_keys, kind_fixed, wrong_state, invalid_parent, would_loop,
   ;; has_children, not_a_task, wrong_status, status_fixed, request_id_reused,
-  ;; unknown_request, props_too_large and rate_limited are a handler's own
-  ;; choice, like invalid_json: a bare 401, 404, 409, 413 or 429 never gets
-  ;; them (404 is not_found, 413 payload_too_large). unknown_request is the
-  ;; request lookup's own 404, so a client tells it from an unknown path's
-  ;; (slice 10's K3).
+  ;; unknown_request, restored, props_too_large and rate_limited are a
+  ;; handler's own choice, like invalid_json: a bare 401, 404, 409, 412, 413
+  ;; or 429 never gets them (404 is not_found, 412 precondition_failed, 413
+  ;; payload_too_large). unknown_request is the request lookup's own 404, so
+  ;; a client tells it from an unknown path's (slice 10's K3); restored is a
+  ;; write's own 412, so a client tells a mark of another history from a
+  ;; stale revision (slice 11).
   (define (status->code status)
     (case status
       ((400) 'invalid_request)

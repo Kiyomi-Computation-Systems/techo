@@ -392,3 +392,24 @@ disagree, the record wins and this file gets fixed.
 - **The guide's rules for a client are the reference client's,**
   `tests/request-client.sls`: a rule changes there first, and the model
   must hold it.
+
+## The restore mark on writes (slice 11; ADR-0015; ADR-0002, 0004, 0006, 0007 and 0014, amended 2026-12-03)
+
+- **The mark is read once, first, in the job that reads the answer's
+  data.** Never in a second job, never kept across jobs.
+- **Every answer a node-routes job leads to carries `Techo-Mark`,** a
+  refusal the work raises too. The key's `401`, answers made before a job,
+  and the stack's own answers carry none.
+- **The order in a write's job is the key, the request, the mark, the
+  node:** `request-command` with the mark's verdict, or `mark-command`
+  with no ID, before `node-command`, `task-command` and `link-command`.
+- **`restored` is raised, so the job rolls back:** nothing written, no ID
+  kept.
+- **The wrapper catches nothing around the work.** `marked` raises a
+  refusal again at once, from where it was raised, with `&marked` beside
+  it; it never returns from the handler.
+- **A sent mark is judged before any job and any body** for its shape, and
+  one only. A read never judges it.
+- **A cursor's last 16 digits are `mark->string` of its mark.**
+- **The guide's rules for a client are the reference client's,** as for
+  request IDs: a rule changes there first, and the model must hold it.

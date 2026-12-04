@@ -46,16 +46,44 @@
 ;;;                    wrong client that sends a used ID on another request
 ;;;                    (the real request_id_reused); and every named trace
 ;;;                    whose server is right and keeps to the new build.
-;;;                    The rest are counted by reason: a restore from a
-;;;                    backup, the old build and its upgrade, and a server
-;;;                    before this slice (v2) the real server cannot be; the
-;;;                    wrong-server variants (v1, v3, v4, v6, v7) are
-;;;                    replayed for their disagreement
+;;;                    The rest are counted by reason: the old build and
+;;;                    its upgrade, and a server before this slice (v2),
+;;;                    the real server cannot be; the wrong-server variants
+;;;                    (v1, v3, v4, v6, v7) are replayed for their
+;;;                    disagreement
 ;;;   teeth            each wrong-server variant's named trace, replayed
 ;;;                    against the real server, disagrees where the variant
 ;;;                    is wrong, at the step named; and so does v6-purge's
 ;;;                    (no ID on a purge's row), whose trace is this
 ;;;                    suite's own
+;;;   the mark         slice 11. Every copy is sent with the Techo-Mark of
+;;;                    the mark it carries (none for none), in every trace,
+;;;                    slice 10's too; every answer's mark is compared, by
+;;;                    name (m0, m1: the rig's order of first appearance),
+;;;                    with the model's: an arrive's, a lookup's, each head
+;;;                    the client reads (a read, a merge, each read of a
+;;;                    sync), a peer's, and the start's (the peer's creates,
+;;;                    and the client's first read of the file). What the
+;;;                    client is delivered, or loses, is what the real server
+;;;                    answered at that copy's arrive. A trace with a restore
+;;;                    has the file backed up as it starts, by backup!, and
+;;;                    each restore is restore! of that backup, the server
+;;;                    stopped and started again ((request-rig)); the file
+;;;                    is then compared with the model's, as at the end.
+;;;                    Those traces: the plan's hole, first; a covering set
+;;;                    of right runs, each the model's shortest to what it
+;;;                    names (explore-find: a replay that wins over a wrong
+;;;                    mark, a sync that sends again unchanged and one that
+;;;                    merges, a create, a link, a move, a trash and a lookup
+;;;                    across a restore), and the unlink's mirror; every
+;;;                    named trace of the restore runs, each wrong client's
+;;;                    among them, against the right server; and every trace
+;;;                    with a restore of the export's three restore depth
+;;;                    runs. They run on a fresh file (rig-renew!): a backup
+;;;                    and a restore copy the whole file. Teeth: the model's
+;;;                    wrong servers of slice 11 (mark-ignored, mark-first,
+;;;                    mark-after, mark-late) each disagree where they are
+;;;                    wrong
 ;;;
 ;;; Its file is build/test-request-replay/<unique>/replay.db. Everything
 ;;; that can raise is computed under `attempt`.
@@ -124,6 +152,18 @@
 (define (peer-status what)
   (case what ((create link) 201) ((purge unlink) 204) (else 200)))
 
+;; how? : Any -> Boolean     reuse-id's HOW, in a copy's label
+(define (how? x) (and (memq x '(if-match node)) #t))
+
+;; copy-mark-of : Label -> (U Mark 'none)
+;; The mark the copy an arrive (or a drop) names carries: its label's
+;; last element but a HOW; m0 when it shows none ((request-model) leaves
+;; the start's mark out of a label).
+(define (copy-mark-of label) (or (find (lambda (v) (not (how? v))) (cddr label)) start-mark))
+
+;; restores-done : the restores the replays made, for the report
+(define restores-done (vector 0))
+
 ;; Counts = (arrivals lookups heads peers)
 
 ;; Outcome = (List 'agree Counts)
@@ -134,6 +174,15 @@
 ;; replay : Config (Listof Label) -> Outcome
 ;; The trace LABELS from the model's start, made real on a new account of
 ;; the rig: the first disagreement, or the counts of what was compared.
+;; Slice 11: every copy is sent with the mark it carries (none for none),
+;; and every answer's mark is compared, by name (the rig's order of first
+;; appearance), with the model's: an arrive's, a lookup's, a head's (a
+;; read, a merge, each of a sync's), a peer's. What the client is
+;; delivered (or loses) is what the real server answered at that copy's
+;; arrive, mark and all. A trace with a restore has the file backed up as
+;; it starts (rig-backup!, after the start is made and read), and each
+;; restore puts that backup back by restore! (rig-restore!); the file is
+;; then compared with the model's, as at the end.
 (define (replay cfg labels)
   (call/cc
    (lambda (return)
@@ -141,12 +190,36 @@
             (w0 (model-start cfg))
             (s0 (world-server w0))
             (kind-of (lambda (sym) (list-ref (assq sym (server-nodes s0)) 5)))
-            (counts (vector 0 0 0 0)))
+            (counts (vector 0 0 0 0))
+            (answered '())          ; (item . real answer): each answer the model put on the wire, as the client takes it
+            (backup #f))
        (define (disagree where label field model real)
          (return (list 'disagree where label field model real)))
        (define (count! i) (vector-set! counts i (+ 1 (vector-ref counts i))))
+       (define (same-mark! where label model ans)
+         (let ((real (answer-mark-name a ans)))
+           (unless (eq? model real) (disagree where label 'mark model real))))
+       ;; same-file! : Where Label Server -> Void     the run's nodes, links and change rows, the model's
+       (define (same-file! where label s)
+         (let ((real (real-state g a (map car (server-nodes s)))))
+           (let ((model (map (lambda (n) (list-head n 4)) (server-nodes s))))
+             (unless (equal? model (car real)) (disagree where label 'nodes model (car real))))
+           (let ((model (server-links s)))
+             (unless (equal? model (cadr real)) (disagree where label 'links model (cadr real))))
+           (let ((model (map (lambda (r) (list-head r 7)) (reverse (server-changes s)))))
+             (unless (equal? model (caddr real)) (disagree where label 'changes model (caddr real))))))
+       ;; head! : Natural Label Server Symbol -> Void     the client's GET of NODE: its head and mark
+       (define (head! i label s node)
+         (let* ((ans (send-head g a (acct-client a) node))
+                (real (head-fields (real->head a ans)))
+                (model (head-fields (head-view s node))))
+           (count! 2)
+           (unless (equal? model real) (disagree i label 'head model real))
+           (same-mark! i label (server-mark s) ans)))
        ;; The start: each node the model's start rows made, by the peer's
        ;; create, in seq order; every start node is active at 1, no link.
+       ;; Each answer, and the client's read of the file that follows,
+       ;; carries the start's mark, m0.
        (unless (null? (server-links s0)) (assertion-violation 'replay "a start with links" s0))
        (for-each (lambda (row)
                    (let* ((sym (list-ref row 1)) (n (assq sym (server-nodes s0)))
@@ -154,21 +227,18 @@
                      (unless (and (equal? (list-ref n 1) 1) (eq? (list-ref n 2) 'active))
                        (assertion-violation 'replay "a start node that is not active at 1" n))
                      (unless (= (answer-status ans) 201)
-                       (disagree 'start (list 'create sym) 'status 201 (list (answer-status ans) (answer-json ans))))))
+                       (disagree 'start (list 'create sym) 'status 201 (list (answer-status ans) (answer-json ans))))
+                     (same-mark! 'start (list 'create sym) start-mark ans)))
                  (reverse (server-changes s0)))
+       (let ((m (start-mark! g a)))
+         (unless (eq? m start-mark) (disagree 'start '(read) 'mark start-mark m)))
+       (when (member '(restore) labels) (set! backup (rig-backup! g)))
        ;; The steps
        (let loop ((w w0) (ls labels) (i 0))
          (if (null? ls)
              ;; The end
-             (let* ((s (world-server w))
-                    (real (real-state g a (map car (server-nodes s)))))
-               (let ((model (map (lambda (n) (list-head n 4)) (server-nodes s))))
-                 (unless (equal? model (car real)) (disagree 'end #f 'nodes model (car real))))
-               (let ((model (server-links s)))
-                 (unless (equal? model (cadr real)) (disagree 'end #f 'links model (cadr real))))
-               (let ((model (map (lambda (r) (list-head r 7)) (reverse (server-changes s)))))
-                 (unless (equal? model (caddr real)) (disagree 'end #f 'changes model (caddr real))))
-               (list 'agree (vector->list counts)))
+             (begin (same-file! 'end #f (world-server w))
+                    (list 'agree (vector->list counts)))
              (let* ((label (car ls))
                     (hit (assoc label (model-next cfg w))))
                (unless hit (assertion-violation 'replay "a step the model does not offer" i label))
@@ -177,42 +247,61 @@
                  (case (car label)
                    ((arrive)
                     (let* ((x (cadr label))
-                           (how (and (pair? (cddr label)) (caddr label)))
+                           (how (find how? (cddr label)))
                            (req (if how (reused-request cfg (request-of x) how) (request-of x)))
-                           (m (let ((new (filter (lambda (i) (and (eq? (car i) 'answer) (eq? (cadr i) x)))
-                                                 (wire-new (world-wire w) (world-wire w2)))))
-                                (if (= (length new) 1)
-                                    (caddr (car new))
-                                    (assertion-violation 'replay "not one new answer" label new))))
-                           (ans (send-request g a req kind-of (cons "Techo-Request-Id" (rid-text x))))
+                           (item (let ((new (filter (lambda (i) (and (eq? (car i) 'answer) (eq? (cadr i) x)))
+                                                    (wire-new (world-wire w) (world-wire w2)))))
+                                   (if (= (length new) 1)
+                                       (car new)
+                                       (assertion-violation 'replay "not one new answer" label new))))
+                           (m (caddr item))
+                           (ans (send-request g a req kind-of (cons "Techo-Request-Id" (rid-text x)) (copy-mark-of label)))
                            (real (answer-view ans req))
                            (model (model-answer-view m req x (node-revision (world-server w2) (request-node req))
                                                      (model-seq (world-server w2) x))))
                       (count! 0)
-                      (unless (equal? model real) (disagree i label 'answer model real))))
+                      (unless (equal? model real) (disagree i label 'answer model real))
+                      (same-mark! i label (answer-mark m) ans)
+                      (set! answered (cons (cons item (real->marked-answer a ans req x)) answered))))
+                   ((deliver lose)
+                    (let* ((item (let ((gone (filter (lambda (i) (eq? (car i) 'answer))
+                                                     (wire-new (world-wire w2) (world-wire w)))))
+                                   (if (= (length gone) 1)
+                                       (car gone)
+                                       (assertion-violation 'replay "not one answer gone" label gone))))
+                           (p (assoc item answered)))
+                      (unless p (assertion-violation 'replay "an answer no arrive made" label item))
+                      (unless (equal? (caddr label) (cdr p)) (disagree i label 'delivered (caddr label) (cdr p)))
+                      (set! answered (let drop ((xs answered)) (if (eq? (car xs) p) (cdr xs) (cons (car xs) (drop (cdr xs))))))))
                    ((ask probe)
                     (let* ((x (if (eq? (car label) 'ask) (cadr label) 'x0))
                            (m (if (eq? (car label) 'ask) (caddr label) (cadr label)))
-                           (real (lookup-view (send-lookup g a x)))
+                           (ans (send-lookup g a x))
+                           (real (lookup-view ans))
                            (model (if (eq? (car label) 'ask)
                                       (model-lookup-view m (node-revision s (request-node (request-of x))) (model-seq s x))
                                       (model-lookup-view m 'null 'null))))
                       (count! 1)
-                      (unless (equal? model real) (disagree i label 'lookup model real))))
+                      (unless (equal? model real) (disagree i label 'lookup model real))
+                      (same-mark! i label (lookup-mark m) ans)))
                    ((read merge)
-                    (let* ((node (if (eq? (car label) 'read) (cadr label) (request-node (request-of (cadr label)))))
-                           (real (head-fields (real->head a (send-head g a (acct-client a) node))))
-                           (model (head-fields (head-view s node))))
-                      (count! 2)
-                      (unless (equal? model real) (disagree i label 'head model real))))
+                    (head! i label s (if (eq? (car label) 'read) (cadr label) (request-node (request-of (cadr label))))))
+                   ((sync)
+                    (for-each (lambda (node) (head! i (list 'sync node) s node)) (client-sync-nodes c)))
                    ((peer)
                     (let* ((act (cdr label)) (sym (cadr act))
                            (before (assq sym (server-nodes s))) (after (assq sym (server-nodes (world-server w2))))
                            (ans (send-peer g a act (list-ref before 1) (list-ref after 4) kind-of)))
                       (count! 3)
                       (unless (= (answer-status ans) (peer-status (car act)))
-                        (disagree i label 'peer (peer-status (car act)) (list (answer-status ans) (answer-json ans))))))
-                   ((restore upgrade)
+                        (disagree i label 'peer (peer-status (car act)) (list (answer-status ans) (answer-json ans))))
+                      (same-mark! i label (server-mark (world-server w2)) ans)))
+                   ((restore)
+                    (unless backup (assertion-violation 'replay "a restore with no backup" i))
+                    (rig-restore! g backup)
+                    (vector-set! restores-done 0 (+ 1 (vector-ref restores-done 0)))
+                    (same-file! i label (world-server w2)))
+                   ((upgrade)
                     (assertion-violation 'replay "a step the real server cannot take" label))
                    (else #f))
                  (loop w2 (cdr ls) (+ i 1))))))))))
@@ -296,8 +385,7 @@
 ;; Why the real server cannot replay N, or #f when it can.
 (define (skip-reason n)
   (let ((cfg (named-config n)) (labels (named-trace n)))
-    (cond ((member '(restore) labels) "a restore from a backup")
-          ((or (eq? (config-ref cfg 'mode) 'old) (member '(upgrade) labels)) "the old build and its upgrade")
+    (cond ((or (eq? (config-ref cfg 'mode) 'old) (member '(upgrade) labels)) "the old build and its upgrade")
           ((eq? (config-ref cfg 'server) 'v2) "a server before this slice (v2)")
           ((not (eq? (config-ref cfg 'server) 'right))
            (string-append "a wrong server (" (symbol->string (config-ref cfg 'server)) "): replayed for its disagreement"))
@@ -410,6 +498,167 @@
   (attempt (lambda () (replay (model-config scenario-trash-purge '((server . v6-purge)))
                               (append purge-trace '((deliver x2 (refused not_found #t))))))))
 
+;;; The restore mark (slice 11): the model's traces with a restore, made
+;;; real. A restore is the real one ((request-rig)'s rig-restore!: restore!
+;;; with the server stopped, the backup backup! took as the run started);
+;;; every copy carries its mark, every answer's mark is compared by name.
+
+;; restore-cfg : String Settings -> Config     the scenario NAME with one restore, the restore properties, MORE over them
+(define (restore-cfg name more)
+  (model-config (scenario-of-name name) (append more (list '(restores . 1) (cons 'properties restore-props)))))
+
+;; replay-counting : Config (Listof Label) -> (List Outcome Natural)     the outcome, and the restores the rig made
+(define (replay-counting cfg labels)
+  (let* ((before (rig-restores g)) (o (replay cfg labels)))
+    (list o (- (rig-restores g) before))))
+
+;; The runs with a restore get a fresh file: a backup and a restore copy
+;; the whole file, which the runs above filled (some 15 MB).
+(attempt (lambda () (rig-renew! g)))
+
+(define hole-trace (named-trace (car restore-traces)))
+
+(test-equal "the hole: the plan's nine steps, a real restore between them: every step agrees with the model's right server; x2's copy, sent with the mark its base came with, is 412 restored with the file's new mark, and nothing is written"
+  '((agree (2 0 1 2)) 1)
+  (attempt (lambda () (replay-counting (named-config (car restore-traces)) hole-trace))))
+
+;; restored? : Answer -> Boolean
+(define (restored? a) (and (eq? (car a) 'refused) (eq? (cadr a) 'restored)))
+;; landed-in-m1? : Answer -> Boolean     an applied answer or a replay from the restored file
+(define (landed-in-m1? a) (and (memq (car a) '(applied replay)) (eq? (answer-mark a) 'm1)))
+;; across? : Entry -> Boolean     a request refused restored, then landed in the restored file
+(define (across? e) (and (exists restored? (entry-answers e)) (exists landed-in-m1? (entry-answers e))))
+(define (entries-of w) (client-entries (world-client w)))
+
+;; covering : (Listof (List String String Settings (World -> Boolean)))
+;; The right runs' traces with a restore that layer 2 replays, each the
+;; model's shortest to a world PICK names (explore-find): its name, its
+;; scenario, settings over one restore and the restore properties.
+(define covering
+  (list
+   (list "a replay wins over a wrong mark: x1's copy with m0 replayed in m1, where its copy with m1 landed" "replace" '()
+         (lambda (w) (exists (lambda (i) (and (eq? (car i) 'answer) (eq? (car (caddr i)) 'replay)
+                                              (eq? (answer-mark (caddr i)) 'm1) (null? (cddddr i))))
+                             (world-wire w))))
+   (list "a sync that sends a replace again unchanged: refused restored, A read again as its base, x1 sent with m1 and landed" "replace" '()
+         (lambda (w) (exists across? (entries-of w))))
+   (list "a sync that merges: refused restored, A read changed, x1 lost and merged as x2, which lands with m1" "replace" '()
+         (lambda (w) (let ((es (entries-of w)))
+                       (exists (lambda (e) (and (eq? (entry-mark e) 'lost) (not (entry-given-up? e))
+                                                (exists (lambda (e2) (and (memq (request-id (entry-request e))
+                                                                                (request-carries (entry-request e2)))
+                                                                          (exists landed-in-m1? (entry-answers e2))))
+                                                        es)))
+                               es))))
+   (list "a create across a restore: refused restored, sent again with m1, landed" "create" '()
+         (lambda (w) (exists across? (entries-of w))))
+   (list "a link across a restore: refused restored, sent again with m1, landed" "link" '()
+         (lambda (w) (exists across? (entries-of w))))
+   (list "a move across a restore" "move" '((copies . 1))
+         (lambda (w) (exists across? (entries-of w))))
+   (list "a trash across a restore" "trash-purge" '((copies . 1))
+         (lambda (w) (exists across? (entries-of w))))
+   (list "a lookup across a restore: x1 given up after the sync, its lookup answered with m1" "replace"
+         '((flags . (give-up)) (copies . 1))
+         (lambda (w) (exists (lambda (e) (and (entry-given-up? e)
+                                              (exists (lambda (a) (and (memq (car a) '(found unknown)) (eq? (answer-mark a) 'm1)))
+                                                      (entry-answers e))))
+                             (entries-of w))))))
+
+(for-each
+ (lambda (c)
+   (test-equal (string-append "restore, the right run: " (car c) ": the model's shortest such trace, a real restore in it, agrees with the real routes at every step and at the end")
+     '(agree 1)
+     (attempt (lambda ()
+                (let* ((cfg (restore-cfg (cadr c) (caddr c)))
+                       (r (explore-find (model-start cfg) (lambda (w) (model-next cfg w)) (cadddr c) model-hash)))
+                  (unless (eq? (car r) 'found) (assertion-violation 'covering "no such trace" (car c) r))
+                  (let ((o (replay-counting cfg (cadr r))))
+                    (list (car (car o)) (cadr o))))))))
+ covering)
+
+;; The mirror's named trace is kept-any-mark's, which has no lookup after
+;; the sync; the right client asks it there (N10), and x2's unknown_request
+;; with m1 sends it again.
+(define unlink-mirror
+  (let loop ((t (named-trace (list-ref restore-traces 4))) (acc '()))
+    (cond ((null? t) (reverse acc))
+          ((equal? (car t) '(sync))
+           (append (reverse (cons '(sync) acc)) (cons '(ask x2 (unknown unknown_request m1)) (cdr t))))
+          (else (loop (cdr t) (cons (car t) acc))))))
+
+(test-equal "restore, the right run: the unlink's mirror, the right client: x2's unlink refused restored, the peer making the link in m1, x2's 404 from m0 delivered after the sync: every step agrees"
+  '(agree 1)
+  (attempt (lambda () (let ((o (replay-counting (restore-cfg "link" '()) unlink-mirror))) (list (car (car o)) (cadr o))))))
+
+;; restore-results : (Listof (Pair String Outcome))     each restore run's named trace, replayed
+(define restore-results
+  (let loop ((ns restore-traces) (acc '()))
+    (if (null? ns)
+        (reverse acc)
+        (loop (cdr ns)
+              (cons (cons (named-name (car ns)) (attempt (lambda () (replay (named-config (car ns)) (named-trace (car ns))))))
+                    acc)))))
+
+(test-equal "restore: every named trace of the restore runs, the hole and each wrong client's (any-mark, landed-any-mark, kept-any-mark and the unlink's mirror, one-mark, no-reread) and the no-mark limit, replayed against the right real server, agrees with the model's right server: the wrong belief is the client's"
+  (list (length restore-traces) '())
+  (list (length restore-results) (filter (lambda (o) (not (agreed? o))) restore-results)))
+
+;; restore-depth-results : (Listof (List String Natural Natural (Listof (Pair Trace Outcome))))
+;; Each of the export's restore depth runs (restore-depth-runs): every
+;; trace with a restore in it, replayed; its file, the traces, the time.
+(define restore-depth-results
+  (let loop ((rs restore-depth-runs) (acc '()))
+    (if (null? rs)
+        (reverse acc)
+        (let* ((run (car rs)) (t0 (real-time))
+               (cfg (model-config (scenario-of-name (cadr run)) (caddr run)))
+               (traces (filter (lambda (t) (member '(restore) t))
+                               (explore-traces (model-start cfg) (lambda (w) (model-next cfg w)) (cadddr run) model-hash)))
+               (results (replay-all cfg traces)))
+          (loop (cdr rs) (cons (list (car run) (length traces) (- (real-time) t0) results) acc))))))
+
+(for-each
+ (lambda (d)
+   (test-equal (format "restore: ~a, the export's depth run: every trace with a restore in it agrees with the real routes at every step and at the end"
+                       (car d))
+     '() (disagreements (cadddr d))))
+ restore-depth-results)
+
+;;; Teeth: the model's wrong servers of slice 11, against the real server
+
+;; mark-teeth : (Listof (List String Symbol Trace Outcome))
+;; Each wrong server's trace on replace with one restore, and where the
+;; real server must disagree with it: the real one answers as the right
+;; one does. mark-late's answer is the right one's when made; it is what
+;; the client is delivered that differs.
+(define mark-teeth
+  (list
+   (list "mark-ignored, today's build: the hole's x2 written blind" 'mark-ignored hole-trace
+         (list 'disagree 8 '(arrive x2) 'answer
+               (list 200 'null #f (rid 'x2) 3 'null 'null 'null)
+               (list 412 "restored" #f (rid 'x2) 'null 'null 'null 'null)))
+   (list "mark-first, the mark judged before the request ID: a true replay refused restored" 'mark-first
+         ;; the lookup after the sync (N10) holds x1 back until its unknown_request
+         '((restore) (send x1) (arrive x1) (send x1) (deliver x1 (refused restored #t m1)) (sync)
+           (ask x1 (unknown unknown_request m1)) (send x1) (arrive x1 m1) (arrive x1))
+         (list 'disagree 9 '(arrive x1) 'answer
+               (list 412 "restored" #f (rid 'x1) 'null 'null 'null 'null)
+               (list 200 'null "true" (rid 'x1) 2 2 (rid 'x1) 3)))
+   (list "mark-after, the mark judged once the work is done: x1 written, then answered restored" 'mark-after
+         '((restore) (send x1) (arrive x1))
+         (list 'disagree 'end #f 'nodes '((A 2 active #f) (P 1 active #f)) '((A 1 active #f) (P 1 active #f))))
+   (list "mark-late, the mark taken as the answer is delivered: an answer made in m0 delivered as m1's" 'mark-late
+         '((send x1) (arrive x1) (restore) (deliver x1 (applied 2 #t m1)))
+         (list 'disagree 3 '(deliver x1 (applied 2 #t m1)) 'delivered '(applied 2 #t m1) '(applied 2 #t)))))
+
+(for-each
+ (lambda (t)
+   (test-equal (string-append "teeth, slice 11: " (car t) ": replayed against the real server, it disagrees where the variant is wrong")
+     (cadddr t)
+     (attempt (lambda () (replay (restore-cfg "replace" (list (cons 'server (cadr t)))) (caddr t))))))
+ mark-teeth)
+
 ;;; What ran
 
 (for-each
@@ -422,6 +671,17 @@
   (display (format "request replay: named, server right: ~a traces, ~a arrivals, ~a lookups, ~a heads, ~a peer steps\n"
                    (length named-results) (total rs 0) (total rs 1) (total rs 2) (total rs 3))))
 (for-each (lambda (p) (display (format "request replay: skipped, ~a: ~a\n" (car p) (cdr p)))) skipped)
+(let ((rs (map (lambda (o) (cons #f (cdr o))) restore-results)))
+  (display (format "request replay: the restore runs' named traces: ~a traces, ~a arrivals, ~a lookups, ~a heads, ~a peer steps\n"
+                   (length restore-results) (total rs 0) (total rs 1) (total rs 2) (total rs 3))))
+(for-each
+ (lambda (d)
+   (display (format "request replay: ~a, the traces with a restore: ~a traces, ~a arrivals, ~a lookups, ~a heads, ~a peer steps, in ~a ms\n"
+                    (car d) (cadr d) (total (cadddr d) 0) (total (cadddr d) 1) (total (cadddr d) 2) (total (cadddr d) 3)
+                    (caddr d))))
+ restore-depth-results)
+(display (format "request replay: ~a real restores (restore!, of a backup backup! took as the run started), ~a of them in a replay\n"
+                 (rig-restores g) (vector-ref restores-done 0)))
 (display (format "request replay: in ~a ms\n" (- (real-time) started)))
 
 (attempt (lambda () (close-rig! g)))

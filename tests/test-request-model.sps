@@ -518,8 +518,8 @@
                 (steps->labels (string->json (json->string (list->vector (trace-steps (named-config n) (named-trace n))))))))))
  named-traces)
 
-(test-equal "export: every file named is one the script can make, and the named traces' files hold every named trace"
-  (length named-traces)
+(test-equal "export: every file named is one the script can make, and the named traces' files hold every named trace, slice 11's restore runs' too"
+  (+ (length named-traces) (length restore-traces))
   (attempt (lambda ()
              (apply + (map (lambda (name)
                              (if (string=? (substring name 0 (min 6 (string-length name))) "depth-")
@@ -910,9 +910,10 @@
                      (map (lambda (r) (assoc "guessed" r))
                           (vector->list (cdr (assoc "requests" (cdr (assoc "start" (vector-ref (cdr (assoc "runs" (export-file "depth-replace-twice"))) 0))))))))))))
 
-(test-equal "export: the files: the nine depth runs', then the named traces' twelve"
+(test-equal "export: the files: the nine depth runs', then the named traces' twelve; then slice 11's restore runs' six (tests/test-request-mark.sps holds them)"
   '("depth-replace" "depth-replace-twice" "depth-create" "depth-link" "depth-move" "depth-create-purged"
-    "depth-two-nodes" "depth-trash-purge" "depth-create-replace" "rule-9" "l2" "v1" "v2" "v3" "v4" "v6" "v7" "own" "limits" "upgrade" "reused")
+    "depth-two-nodes" "depth-trash-purge" "depth-create-replace" "rule-9" "l2" "v1" "v2" "v3" "v4" "v6" "v7" "own" "limits" "upgrade" "reused"
+    "depth-restore-replace" "depth-restore-create" "depth-restore-link" "restore-hole" "restore-clients" "restore-limits")
   export-names)
 
 (display (s+ "request model: " (number->string (hashtable-ref worlds 'total 0))

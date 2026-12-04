@@ -3,8 +3,8 @@
 ;;; lifecycle (L3, L6), slice 5a's tree (T3, T4, T7, T9), slice 5b's links
 ;;; (K3), slice 6's props and a Task's three commands (P7, P10, P11),
 ;;; slice 7a's tags (G1 to G8), slice 7b's search (R1, R5, R8), slice 8's
-;;; change feed (F1 to F8, E1, E3), and slice 10's request IDs (ADR-0014).
-;;; The imperative shell.
+;;; change feed (F1 to F8, E1, E3), slice 10's request IDs (ADR-0014), and
+;;; slice 11's restore mark on answers and writes. The imperative shell.
 ;;;
 ;;;   PUT    /v1/nodes/:id                       create, with If-None-Match: * (201), under
 ;;;                                              the JSON's parent when it names one;
@@ -92,6 +92,9 @@
 ;;;      routes that take Techo-Request-Id, a bad shape or the field twice
 ;;;      is the 400; on move-children and a tag's rename and removal, the
 ;;;      field at all is the 400 (J2); every other route ignores it;
+;;;   3b. the mark (slice 11): on every write route, the sixteen, a
+;;;      Techo-Mark of a bad shape (parse-mark's 'invalid) or the field
+;;;      twice is the 400; a read ignores it;
 ;;;   4. the key of a write with a body (401), by a read job of its own;
 ;;;   5. its Content-Type (415), then its body through wrap-json-body, under
 ;;;      request-cap for a PUT and move-body-cap for a move and a tag's
@@ -106,9 +109,10 @@
 ;;;      request refused for its props or its tags makes no write job (R15,
 ;;;      L10);
 ;;;   6. the job: the key (401; again for a write with a body, as it may
-;;;      have been revoked while the body came), then, for a request with
-;;;      an ID, its lookup (the replay, or 409 request_id_reused), then the
-;;;      work. A PUT's:
+;;;      have been revoked while the body came), then the file's restore
+;;;      mark read (slice 11), then, for a request with an ID, its lookup
+;;;      (the replay, or 409 request_id_reused), then the mark sent judged
+;;;      against the file's (412 restored), then the work. A PUT's:
 ;;;      404, 412, wrong_state, kind_fixed, then the props' refusal
 ;;;      (invalid_request for props only another kind takes, when a replace
 ;;;      named none; props_too_large; status_fixed). A transition's: 404,
@@ -221,7 +225,7 @@
 ;;; A request ID (slice 10, ADR-0014) is judged in the prepare, as 3a
 ;;; above, and its 16 bytes reach the job as plain data: a write with a
 ;;; body carries them in its Reader's data (the Upload, the Shift). The
-;;; thirteen routes' plans are each wrapped by `requested`, around the
+;;; thirteen routes' plans are each wrapped by `judged`, around the
 ;;; whole plan, work and answer: in the write's job, after the key, the ID
 ;;; is looked up among the account's change rows (change-of-request), and
 ;;; (techo request-id)'s request-command answers: replay (the feed's item
@@ -235,6 +239,22 @@
 ;;; Techo-Request-Id (K7, K9). GET /v1/requests/:id is the lookup as a
 ;;; read job.
 ;;;
+;;; The restore mark (slice 11). Every plan here is `marked`: its job reads
+;;; the file's restore mark (restore-mark) first, after the key and before
+;;; any other read, and every answer that job leads to carries it as
+;;; Techo-Mark, the 2xx and each refusal its work raises (404, 409, 410,
+;;; 412), so the mark and the answer's data come from one transaction. The
+;;; key's 401, raised before the work, carries none; nor does any answer
+;;; made before the job, or by the stack (500, 503, 504, the router's 404
+;;; and 405). A write's plan is `judged`: a Techo-Mark sent, judged in the
+;;; prepare as 3b above, reaches the job as plain data (an Upload's, a
+;;; Shift's, a tag command's), and is judged there by (techo request-id)'s
+;;; table, after the request ID and before the node: mark-verdict names it
+;;; absent, same or other against the file's; request-command (an ID) or
+;;; mark-command (none) answers; refuse-restored is the 412 restored,
+;;; raised, so nothing is written and no ID is kept. A replay or a 409
+;;; request_id_reused stands whatever mark was sent.
+;;;
 ;;; Nothing raised here carries a title, a body, props, a tag or q. The
 ;;; database is reached only through db-read-as, db-write-as,
 ;;; db-write-with-body-as and (techo node-store).
@@ -245,7 +265,7 @@
           (only (circuit http-server) body-failed? body-failed-status)
           (only (circuit json) make-json-res wrap-json-body req-json? req-json)
           (only (circuit router) route GET PUT POST DELETE req-path-param)
-          (only (techo errors) problem-res status-problem-res make-refusal)
+          (only (techo errors) problem-res status-problem-res make-refusal refusal? refusal-code)
           (only (techo keys) parse-limit)
           (only (techo store) account-id)
           (only (techo auth) make-plan db-read-as db-write-as db-write-with-body-as)
@@ -264,7 +284,8 @@
                 parse-remove-body json->tags tag-step-cap tag-step-bytes)
           (only (techo links) parse-link-type parse-type-param parse-direction parse-link-cursor
                 link-cursor link-command)
-          (only (techo feed) zero-cursor make-cursor parse-cursor row-digest cursor-verdict change-item)
+          (only (techo feed) zero-cursor make-cursor parse-cursor row-digest cursor-verdict change-item
+                mark->string parse-mark)
           (only (techo node-store) node-in-use? node-head props-of node-of-owner nodes-page
                 snapshot-exists? snapshot-of snapshots-page insert-node! write-node!
                 set-node-state! purge-node! move-node! ancestors has-children? count-children
@@ -280,7 +301,7 @@
                 feed-row-seq feed-row-op feed-row-id feed-row-revision feed-row-created
                 feed-row-type feed-row-target feed-row-request feed-row-snapshot feed-row-node)
           (only (techo request-id) parse-request-id request-id->string request-command request-made
-                request-step))
+                request-step mark-verdict mark-command))
 
   ;; Runner = ((Tx -> Any) -> Any)
   ;; Clock = (-> Integer)
@@ -493,6 +514,60 @@
                                  (cons "cursor" (page-cursor after mark newest rows))
                                  (cons "latest" (list (cons "seq" (newest-seq newest)))))))))
 
+  ;;; The file's restore mark (slice 11)
+
+  ;; mark-header : Req -> (U Natural #f 'invalid)
+  ;; parse-mark of REQ's one Techo-Mark field: #f for none, the mark for
+  ;; one good one; 'invalid for a bad shape, or the field twice.
+  (define (mark-header req)
+    (let ((vs (req-header-values req "techo-mark")))
+      (cond ((null? vs) #f)
+            ((null? (cdr vs)) (parse-mark (car vs)))
+            (else 'invalid))))
+
+  ;; &marked : the file's mark, read in a job, beside a &refusal its work
+  ;; raised. Only the mark: nothing of the request.
+  (define-condition-type &marked &condition make-marked marked? (mark marked-mark))
+
+  ;; with-mark : Res Natural -> Res     RES with Techo-Mark, MARK's text
+  (define (with-mark res mark) (res-set-header res "techo-mark" (mark->string mark)))
+
+  ;; refused-with-mark : &refusal -> Res
+  ;; A marked plan's answer to a refusal: its code in the format, with
+  ;; Techo-Mark when the refusal carries the mark its job read (one the
+  ;; work raised); the key's 401, raised before the work, carries none.
+  (define (refused-with-mark e)
+    (let ((res (problem-res (refusal-code e))))
+      (if (marked? e) (with-mark res (marked-mark e)) res)))
+
+  ;; MarkedWork = (Tx Account Key Natural -> A)
+  ;;   a Work handed the file's mark, read in its job
+
+  ;; marked : MarkedWork (A -> Res) -> Plan
+  ;; The plan of every route here: its work, in the job, after the key,
+  ;; reads the file's restore mark once, first, and is handed it; ANSWER
+  ;; of what the work returned, and the answer to every refusal the work
+  ;; raises, carry it as Techo-Mark (refused-with-mark), so an answer's
+  ;; mark and its data come from one transaction, never two jobs. Nothing
+  ;; is caught: a &refusal the work raises is raised again at once, from
+  ;; where it was raised, with the mark beside it (&marked), so the job
+  ;; still raises and rolls back; anything else goes on as it was raised.
+  (define (marked work answer)
+    (make-plan
+     (lambda (tx account key)
+       (let ((mark (restore-mark tx)))
+         (with-exception-handler
+          (lambda (e)
+            (if (refusal? e)
+                (raise (condition e (make-marked mark)))
+                (raise-continuable e)))
+          (lambda () (cons mark (work tx account key mark))))))
+     (lambda (found) (with-mark (answer (cdr found)) (car found)))
+     refused-with-mark))
+
+  ;; unmarked : Work -> MarkedWork     WORK, the mark handed it unused
+  (define (unmarked work) (lambda (tx account key mark) (work tx account key)))
+
   ;;; A write's request ID (slice 10, ADR-0014)
 
   ;; Request = (List Bytevector Symbol (U 'create Natural #f) (U String #f) (U Bytevector #f))
@@ -536,34 +611,43 @@
     (res-set-header (res-set-header (make-json-res 200 (feed-item->json r)) "techo-replayed" "true")
                     "cache-control" "no-store"))
 
-  ;; requested : (U Bytevector #f) Request Work (A -> Res) -> Plan
-  ;; The plan of one of the thirteen routes that take the header: WORK and
-  ;; ANSWER as they are for a request with no ID (RID #f). With one, the
-  ;; whole plan is wrapped. Its work, in the write's own job, after the key
-  ;; and before the node is read (so before the 404, the 412 and every
-  ;; 409), looks RID up among the account's change rows (change-of-request)
-  ;; and asks request-command of that row and REQUEST: replay answers the
-  ;; row's change and writes nothing; refuse-reused is the 409
-  ;; request_id_reused, raised so the job rolls back; apply reads the
-  ;; account's newest seq, runs WORK, reads it again, and performs the
-  ;; command request-step names for unused and the event request-made
-  ;; names of the rows WORK made: stamp puts RID on the one new row, in the
-  ;; same transaction; nothing keeps no trace (a link's PUT that found the
-  ;; link). More than one row is request-made's assertion violation.
-  ;; Nothing is caught around WORK: a refusal it raises rolls the job back,
-  ;; and nothing is stamped (traps.md). Its answer is replay-answer's for a
-  ;; replay, ANSWER's of what WORK returned for the rest.
-  (define (requested rid request work answer)
-    (if (not rid)
-        (make-plan work answer)
-        (make-plan
-         (lambda (tx account key)
-           (let* ((owner (account-id account))
-                  (found (change-of-request tx owner rid)))
-             (case (request-command (and found (feed-change found)) request)
-               ((replay) (cons 'replay found))
-               ((refuse-reused) (raise (make-refusal 'request_id_reused owner)))
-               ((apply)
+  ;; judged : (U Bytevector #f) (U Request #f) (U Natural #f) Work (A -> Res) -> Plan
+  ;; The plan of every write route, the sixteen: WORK and ANSWER as they
+  ;; are for a request with no ID and no mark, marked: the file's mark read
+  ;; first in the write's own job, after the key, and shown on every answer
+  ;; the job leads to. Then, in that job and before the node is read (so
+  ;; before the 404, the 412 and every 409): with RID, one of the thirteen
+  ;; routes' request IDs, its REQUEST, the ID looked up among the account's
+  ;; change rows (change-of-request) and request-command asked of that
+  ;; row, REQUEST and the verdict on SENT, the mark the request carried
+  ;; (#f for none), against the file's (mark-verdict); with no ID,
+  ;; mark-command of that verdict alone. replay answers the row's change
+  ;; and writes nothing, whatever mark was sent; refuse-reused is the 409
+  ;; request_id_reused, and refuse-restored the 412 restored, each raised
+  ;; so the job rolls back: nothing written, no ID kept. apply runs WORK:
+  ;; with no ID as it is; with one, between two reads of the account's
+  ;; newest seq, then performs the command request-step names for unused
+  ;; and the event request-made names of the rows WORK made: stamp puts RID
+  ;; on the one new row, in the same transaction; nothing keeps no trace
+  ;; (a link's PUT that found the link). More than one row is
+  ;; request-made's assertion violation. Nothing is caught around WORK: a
+  ;; refusal it raises rolls the job back, and nothing is stamped
+  ;; (traps.md). Its answer is replay-answer's for a replay, ANSWER's of
+  ;; what WORK returned for the rest.
+  (define (judged rid request sent work answer)
+    (marked
+     (lambda (tx account key mark)
+       (let* ((owner (account-id account))
+              (found (and rid (change-of-request tx owner rid)))
+              (verdict (mark-verdict sent mark)))
+         (case (if rid
+                   (request-command (and found (feed-change found)) request verdict)
+                   (mark-command verdict))
+           ((replay) (cons 'replay found))
+           ((refuse-reused) (raise (make-refusal 'request_id_reused owner)))
+           ((refuse-restored) (raise (make-refusal 'restored owner)))
+           ((apply)
+            (if rid
                 (let* ((before (newest-seq (changes-newest tx owner)))
                        (done (work tx account key))
                        (after (newest-seq (changes-newest tx owner))))
@@ -573,12 +657,13 @@
                       ((nothing) #f)
                       (else (assertion-violation 'node-routes "the request machine named no command here"
                                                  command))))
-                  (cons 'applied done)))
-               (else (assertion-violation 'node-routes "request-command has no such answer")))))
-         (lambda (outcome)
-           (if (eq? (car outcome) 'replay)
-               (replay-answer (cdr outcome))
-               (answer (cdr outcome)))))))
+                  (cons 'applied done))
+                (cons 'applied (work tx account key))))
+           (else (assertion-violation 'node-routes "the request machine has no such answer here")))))
+     (lambda (outcome)
+       (if (eq? (car outcome) 'replay)
+           (replay-answer (cdr outcome))
+           (answer (cdr outcome))))))
 
   ;;; The work of a write, in its job
 
@@ -991,29 +1076,29 @@
       (let ((owner (account-id account)))
         (or (change-of-request tx owner rid) (raise (make-refusal 'unknown_request owner))))))
 
-  ;; latest-work : Work
-  ;; The file's restore mark and the account's newest change row, or #f,
-  ;; in the one job.
-  (define (latest-work tx account key)
-    (cons (restore-mark tx) (changes-newest tx (account-id account))))
+  ;; latest-work : MarkedWork
+  ;; MARK, the file's restore mark as marked read it, and the account's
+  ;; newest change row, or #f, in the one job.
+  (define (latest-work tx account key mark)
+    (cons mark (changes-newest tx (account-id account))))
 
-  ;; changes-work : (U (List Natural Natural Natural Natural) 'old 'none) Natural -> Work
+  ;; changes-work : (U (List Natural Natural Natural Natural) 'old 'none) Natural -> MarkedWork
   ;; A page of the feed after CURSOR, LIMIT rows at most, in one read job.
   ;; CURSOR is parse-cursor's (resume newest digest mark); 'old, a cursor
   ;; of slice 8, is the 410, raised for the account here in the job, so a
   ;; bad key is a 401 first; 'none, no after, reads from the start and is
-  ;; judged by nothing: it never expires. Else the job reads the file's
-  ;; mark; the account's newest row; with a cursor, the row at its newest
-  ;; seq when that is above 0 (none read at 0), and its digest, and
-  ;; cursor-verdict of those and the mark: expired is the 410. Answers the
-  ;; mark, the newest row and the rows after the resume seq.
+  ;; judged by nothing: it never expires. Else the job takes the file's
+  ;; mark as marked read it, and reads the account's newest row; with a
+  ;; cursor, the row at its newest seq when that is above 0 (none read at
+  ;; 0), and its digest, and cursor-verdict of those and the mark: expired
+  ;; is the 410. Answers the mark, the newest row and the rows after the
+  ;; resume seq.
   (define (changes-work cursor limit)
-    (lambda (tx account key)
+    (lambda (tx account key mark)
       (let ((owner (account-id account)))
         (when (eq? cursor 'old)
           (raise (make-refusal 'cursor_expired owner)))
-        (let ((mark (restore-mark tx))
-              (newest (changes-newest tx owner)))
+        (let ((newest (changes-newest tx owner)))
           (if (eq? cursor 'none)
               (list mark newest (changes-page tx owner 0 limit))
               (let ((at (and (> (cadr cursor) 0) (change-at tx owner (cadr cursor)))))
@@ -1034,46 +1119,45 @@
   ;; Upload : what a PUT's Reader hands on, read on the loop's thread: the
   ;; node's id, the precondition, the parsed content, the props' Drafts
   ;; request-props made of the request, the tags request-tags made of it,
-  ;; their stored forms or 'absent, and the request ID's 16 bytes, or #f
-  ;; (plain data, already judged).
-  (define-record-type upload (fields id pre content drafts tags request))
+  ;; their stored forms or 'absent, the request ID's 16 bytes, or #f, and
+  ;; the mark sent, or #f (plain data, already judged).
+  (define-record-type upload (fields id pre content drafts tags request mark))
 
   ;; put-plan : Upload Natural -> Plan
   ;; The PUT's plan, of what its Reader read and NOW, the time read once
   ;; the body had come: its work closed over the id, the precondition, the
   ;; kind, title, body and content type, the Drafts, the tags (a list, or
   ;; 'keep for 'absent: none sent on a replace), the parent and NOW alone,
-  ;; wrapped by requested for the request ID, if any. The content's props
-  ;; and tags as read never reach the job.
+  ;; judged for the request ID, if any, and the mark sent. The content's
+  ;; props and tags as read never reach the job.
   (define (put-plan u now)
     (let ((c (upload-content u))
           (tags (upload-tags u)))
-      (requested (upload-request u) (list (upload-id u) 'put (upload-pre u) #f #f)
-                 (put-work (upload-id u) (upload-pre u) (content-kind c) (content-title c)
-                           (content-body c) (content-content-type c) (upload-drafts u)
-                           (if (eq? tags 'absent) 'keep tags) (content-parent c) now)
-                 written)))
+      (judged (upload-request u) (list (upload-id u) 'put (upload-pre u) #f #f) (upload-mark u)
+              (put-work (upload-id u) (upload-pre u) (content-kind c) (content-title c)
+                        (content-body c) (content-content-type c) (upload-drafts u)
+                        (if (eq? tags 'absent) 'keep tags) (content-parent c) now)
+              written)))
 
   ;;; A move's body
 
   ;; Shift : what a move's or a bulk move's Reader hands on, read on the
   ;; loop's thread: the node's id, the precondition, the new parent (#f
-  ;; for the top level), and the request ID's 16 bytes, or #f (a bulk
-  ;; move's always #f: it refuses the header).
-  (define-record-type shift (fields id pre parent request))
+  ;; for the top level), the request ID's 16 bytes, or #f (a bulk move's
+  ;; always #f: it refuses the header), and the mark sent, or #f.
+  (define-record-type shift (fields id pre parent request mark))
 
   ;; shift-plan : (Bytevector Natural (U Bytevector #f) Natural -> Work) (U 'move #f)
   ;;              -> (Shift Natural -> Plan)
   ;; A move's plan, of what its Reader read and NOW, the time read once the
   ;; body had come: WORK-OF's work, closed over the id, the precondition,
-  ;; the parent and NOW alone; for a move (OPERATION move) wrapped by
-  ;; requested for the request ID, if any; a bulk move's (#f) as it is.
+  ;; the parent and NOW alone; judged for the mark sent and, for a move
+  ;; (OPERATION move), the request ID, if any; a bulk move's (#f) for the
+  ;; mark alone.
   (define (shift-plan work-of operation)
     (lambda (m now)
-      (let ((work (work-of (shift-id m) (shift-pre m) (shift-parent m) now)))
-        (if operation
-            (requested (shift-request m) (list (shift-id m) operation (shift-pre m) #f #f) work written)
-            (make-plan work written)))))
+      (judged (shift-request m) (and operation (list (shift-id m) operation (shift-pre m) #f #f))
+              (shift-mark m) (work-of (shift-id m) (shift-pre m) (shift-parent m) now) written)))
 
   ;;; The routes
 
@@ -1136,7 +1220,7 @@
             ((and (string? x) (member x node-kinds)) x)
             (else 'invalid)))
 
-    ;; put-content : Req Bytevector Precondition (U Bytevector #f) -> (U Res Upload)
+    ;; put-content : Req Bytevector Precondition (U Bytevector #f) (U Natural #f) -> (U Res Upload)
     ;; The body wrap-json-body read, judged here on the loop's thread (the
     ;; plans' reviews), in this order: no JSON (an empty body) or what
     ;; parse-content refuses is 400; then what request-props refuses of the
@@ -1146,8 +1230,9 @@
     ;; that takes them, 413 props_too_large. request-props and request-tags
     ;; are asked even of a body over its cap: their 400 comes first. Else
     ;; the upload: the id, the precondition, the content, the Drafts, the
-    ;; tags and RID, the request ID judged before the body.
-    (define (put-content r id pre rid)
+    ;; tags, RID and SENT, the request ID and the mark judged before the
+    ;; body.
+    (define (put-content r id pre rid sent)
       (if (req-json? r)
           (let* ((json (req-json r))
                  (create? (eq? pre 'create))
@@ -1161,16 +1246,16 @@
                         (cond ((eq? t 'invalid) (bad-request))
                               ((eq? c 'too-large) (problem-res 'payload_too_large))
                               ((eq? d 'too-large) (problem-res 'props_too_large))
-                              (else (make-upload id pre c d t rid))))))))
+                              (else (make-upload id pre c d t rid sent))))))))
           (bad-request)))
 
-    ;; move-content : Req Bytevector Precondition (U Bytevector #f) -> (U Res Shift)
+    ;; move-content : Req Bytevector Precondition (U Bytevector #f) (U Natural #f) -> (U Res Shift)
     ;; The body wrap-json-body read: no JSON (an empty body) or what
     ;; parse-move-body refuses is 400. Else the shift: the id, the
-    ;; precondition, the new parent and RID.
-    (define (move-content r id pre rid)
+    ;; precondition, the new parent, RID and SENT.
+    (define (move-content r id pre rid sent)
       (let ((p (if (req-json? r) (parse-move-body (req-json r)) 'invalid)))
-        (if (eq? p 'invalid) (bad-request) (make-shift id pre p rid))))
+        (if (eq? p 'invalid) (bad-request) (make-shift id pre p rid sent))))
 
     ;; read-body : Middleware (Req -> (U Res A)) Req -> (U Res A)
     ;; The body under BODY's cap, as login's handler reads it, handed to
@@ -1211,15 +1296,24 @@
     (define (refusing-request-id req then)
       (if (pair? (req-header-values req "techo-request-id")) (bad-request) (then #f)))
 
+    ;; with-sent-mark : Req ((U Natural #f) -> (U Res A)) -> (U Res A)
+    ;; A write's Techo-Mark (slice 11), judged on the loop's thread after
+    ;; the request ID, before the key's job and any body: a bad shape, or
+    ;; the field twice, is the 400; else THEN of the mark, or #f for none.
+    (define (with-sent-mark req then)
+      (let ((sent (mark-header req)))
+        (if (eq? sent 'invalid) (bad-request) (then sent))))
+
     ;; with-body : Req (Precondition -> Boolean) Boolean
-    ;;             (Req Bytevector Precondition (U Bytevector #f) -> (U Res A))
+    ;;             (Req Bytevector Precondition (U Bytevector #f) (U Natural #f) -> (U Res A))
     ;;             -> (-> (U Res Reader))
     ;; The prepare of a write with a body: the path's id (400), then the
     ;; preconditions (428 for none; 400 for a bad shape, or one ALLOWED?
     ;; refuses), then the request ID (400: with-request-id when TAKES?,
-    ;; refusing-request-id when not); then its Reader, called once the key
-    ;; has passed: the media type (415), then READER-OF's read of the body,
-    ;; handed the ID.
+    ;; refusing-request-id when not), then the mark sent (400,
+    ;; with-sent-mark); then its Reader, called once the key has passed:
+    ;; the media type (415), then READER-OF's read of the body, handed the
+    ;; ID and the mark.
     (define (with-body req allowed? takes? reader-of)
       (lambda ()
         (let ((id (path-id req)))
@@ -1231,10 +1325,13 @@
                       (else ((if takes? with-request-id refusing-request-id)
                              req
                              (lambda (rid)
-                               (lambda ()
-                                 (if (json-type? req)
-                                     (reader-of req id pre rid)
-                                     (problem-res 'unsupported_media_type))))))))))))
+                               (with-sent-mark
+                                req
+                                (lambda (sent)
+                                  (lambda ()
+                                    (if (json-type? req)
+                                        (reader-of req id pre rid sent)
+                                        (problem-res 'unsupported_media_type))))))))))))))
 
     ;; PUT /v1/nodes/:id
     ;; prepare checks the id and the preconditions, a create's or a
@@ -1245,8 +1342,8 @@
                              (with-body req
                                         (lambda (pre) #t)
                                         #t
-                                        (lambda (r id pre rid)
-                                          (read-body json-body (lambda (r) (put-content r id pre rid)) r)))
+                                        (lambda (r id pre rid sent)
+                                          (read-body json-body (lambda (r) (put-content r id pre rid sent)) r)))
                              put-plan))
 
     ;; mover : (Bytevector Natural (U Bytevector #f) Natural -> Work) (U 'move #f) -> Handler
@@ -1261,21 +1358,23 @@
                                (with-body req
                                           (lambda (pre) (not (eq? pre 'create)))
                                           (and operation #t)
-                                          (lambda (r id pre rid)
+                                          (lambda (r id pre rid sent)
                                             (read-body move-json-body
-                                                       (lambda (r) (move-content r id pre rid)) r)))
+                                                       (lambda (r) (move-content r id pre rid sent)) r)))
                                (shift-plan work-of operation))))
 
-    ;; revision-plan : Req (Natural (U Bytevector #f) -> Plan) -> (U Res Plan)
+    ;; revision-plan : Req (Natural (U Bytevector #f) (U Natural #f) -> Plan) -> (U Res Plan)
     ;; A write with no body: REQ's If-Match, one revision, then its request
-    ;; ID, handed to PLAN-OF. No If-Match is the 428; If-None-Match (a
-    ;; create's), or any other shape, is the 400; then a bad ID the 400
-    ;; (with-request-id).
+    ;; ID, then its mark, handed to PLAN-OF. No If-Match is the 428;
+    ;; If-None-Match (a create's), or any other shape, is the 400; then a
+    ;; bad ID the 400 (with-request-id); then a bad mark (with-sent-mark).
     (define (revision-plan req plan-of)
       (let ((pre (preconditions req)))
         (cond ((eq? pre 'missing) (problem-res 'precondition_required))
               ((or (eq? pre 'invalid) (eq? pre 'create)) (bad-request))
-              (else (with-request-id req (lambda (rid) (plan-of pre rid)))))))
+              (else (with-request-id
+                     req
+                     (lambda (rid) (with-sent-mark req (lambda (sent) (plan-of pre rid sent)))))))))
 
     ;; POST /v1/nodes/:id/revisions/:n/restore
     ;; No body is read, and no Content-Type looked at.
@@ -1288,17 +1387,17 @@
                          (if (or (eq? id 'invalid) (eq? n 'invalid))
                              (bad-request)
                              (revision-plan req
-                                            (lambda (pre rid)
-                                              (requested rid (list id 'restore pre #f #f)
-                                                         (restore-work id pre n now) written)))))))))
+                                            (lambda (pre rid sent)
+                                              (judged rid (list id 'restore pre #f #f) sent
+                                                      (restore-work id pre n now) written)))))))))
 
     ;; bodiless : (Bytevector Natural Natural -> Work) Symbol -> Handler
     ;; A write to the node :id with no body, one db-write-as call: the time
     ;; read first; the id (400), then the precondition, as a restore's (428
     ;; for none; If-None-Match or a bad shape 400), then the request ID
-    ;; (400); then WORK-OF's work of the id, the revision and the time,
-    ;; wrapped by requested for the ID as OPERATION's. No body is read, and
-    ;; no Content-Type looked at.
+    ;; (400), then the mark (400); then WORK-OF's work of the id, the
+    ;; revision and the time, judged for the ID as OPERATION's and the
+    ;; mark. No body is read, and no Content-Type looked at.
     (define (bodiless work-of operation)
       (lambda (req)
         (let ((now (wall-clock)))
@@ -1308,9 +1407,9 @@
                            (if (eq? id 'invalid)
                                (bad-request)
                                (revision-plan req
-                                              (lambda (pre rid)
-                                                (requested rid (list id operation pre #f #f)
-                                                           (work-of id pre now) written))))))))))
+                                              (lambda (pre rid sent)
+                                                (judged rid (list id operation pre #f #f) sent
+                                                        (work-of id pre now) written))))))))))
 
     ;; lifecycle : Symbol -> Handler
     ;; EVENT's route: POST /v1/nodes/:id/archive, /unarchive, /trash and
@@ -1332,7 +1431,7 @@
                     (let ((id (path-id req)))
                       (if (eq? id 'invalid)
                           (bad-request)
-                          (make-plan (node-work id) (lambda (n) (node-answer 200 n))))))))
+                          (marked (unmarked (node-work id)) (lambda (n) (node-answer 200 n))))))))
 
     ;; GET /v1/nodes?limit=&after=&state=&parent=&tag=
     ;; The query as node-filters judges it, on the loop's thread; refused,
@@ -1344,11 +1443,11 @@
                       (if (eq? f 'invalid)
                           (bad-request)
                           (let ((limit (filters-limit f)))
-                            (make-plan (nodes-work (filters-state f) (filters-parent f) (filters-tags f)
-                                                   (filters-after f) limit)
-                                       (page-answer limit
-                                                    (lambda (n) (node->json n #f))
-                                                    (lambda (n) (node-id->string (node-id n)))))))))))
+                            (marked (unmarked (nodes-work (filters-state f) (filters-parent f) (filters-tags f)
+                                                          (filters-after f) limit))
+                                    (page-answer limit
+                                                 (lambda (n) (node->json n #f))
+                                                 (lambda (n) (node-id->string (node-id n)))))))))))
 
     ;; GET /v1/search?q=&kind=&limit=&after=&state=&parent=&tag=
     ;; q is required, once: parse-query's terms (R8: 1 to 256 characters,
@@ -1369,10 +1468,10 @@
                             (if (eq? f 'invalid)
                                 (bad-request)
                                 (let ((limit (filters-limit f)))
-                                  (make-plan (search-work terms (filters-state f) kind (filters-parent f)
-                                                          (filters-tags f) (filters-after f) limit)
-                                             (page-answer limit search-item->json
-                                                          search-item-next))))))))))
+                                  (marked (unmarked (search-work terms (filters-state f) kind (filters-parent f)
+                                                                 (filters-tags f) (filters-after f) limit))
+                                          (page-answer limit search-item->json
+                                                       search-item-next))))))))))
 
     ;; GET /v1/nodes/:id/revisions?limit=&after=
     (define (list-revisions req)
@@ -1383,8 +1482,8 @@
                           (after (query-after req parse-revision)))
                       (if (or (eq? id 'invalid) (eq? limit 'invalid) (eq? after 'invalid))
                           (bad-request)
-                          (make-plan (revisions-work id after limit)
-                                     (lambda (page)
+                          (marked (unmarked (revisions-work id after limit))
+                                  (lambda (page)
                                        ((page-answer limit
                                                      (lambda (s) (snapshot->json (car page) s #f))
                                                      snapshot-revision)
@@ -1398,8 +1497,8 @@
                           (n (path-revision req)))
                       (if (or (eq? id 'invalid) (eq? n 'invalid))
                           (bad-request)
-                          (make-plan (snapshot-work id n)
-                                     (lambda (found)
+                          (marked (unmarked (snapshot-work id n))
+                                  (lambda (found)
                                        (make-json-res 200 (snapshot->json (car found) (cdr found) #t)))))))))
 
     ;; preconditioned? : Req -> Boolean
@@ -1413,8 +1512,9 @@
     ;; PUT /v1/nodes/:id/links/:type/:target, EVENT link, and its DELETE,
     ;; unlink. Before the job: the path's id, type and target, then a
     ;; source that is its own target (the same sixteen bytes), then any
-    ;; precondition, then the request ID, each the 400. The work is
-    ;; wrapped by requested for the ID, with the link's type and target.
+    ;; precondition, then the request ID, then the mark, each the 400. The
+    ;; work is judged for the ID, with the link's type and target, and the
+    ;; mark.
     ;; No body is read, and no Content-Type looked at; the time is read
     ;; first.
     (define (link-change event)
@@ -1432,9 +1532,12 @@
                                  (else (with-request-id
                                         req
                                         (lambda (rid)
-                                          (requested rid (list source event #f type target)
+                                          (with-sent-mark
+                                           req
+                                           (lambda (sent)
+                                             (judged rid (list source event #f type target) sent
                                                      (link-work source type target event now)
-                                                     (linked source type target))))))))))))
+                                                     (linked source type target))))))))))))))
 
     ;; GET /v1/nodes/:id/links?direction=&type=&limit=&after=
     ;; direction is out (the node is each link's source) unless it is in;
@@ -1452,8 +1555,8 @@
                                  (eq? limit 'invalid) (eq? after 'invalid))
                              (bad-request))
                             ((and type after (not (string=? type (car after)))) (bad-request))
-                            (else (make-plan (links-work id direction type after limit)
-                                             (page-answer limit link-item->json link-item-next))))))))
+                            (else (marked (unmarked (links-work id direction type after limit))
+                                          (page-answer limit link-item->json link-item-next))))))))
 
     ;; GET /v1/tags?limit=&after=
     ;; after is a page's next, a tag, folded as a stored one is
@@ -1466,12 +1569,12 @@
                           (after (query-after req normalise-tag)))
                       (if (or (eq? limit 'invalid) (eq? after 'invalid))
                           (bad-request)
-                          (make-plan (tags-work after limit)
-                                     (page-answer limit tag-item->json car)))))))
+                          (marked (unmarked (tags-work after limit))
+                                  (page-answer limit tag-item->json car)))))))
 
     ;; GET /v1/changes/latest
     (define (latest-changes req)
-      (db-read-as read clock req (lambda () (make-plan latest-work latest-answer))))
+      (db-read-as read clock req (lambda () (marked latest-work latest-answer))))
 
     ;; GET /v1/changes?after=&limit=
     ;; after is a cursor (parse-cursor's: 64 hex digits, lower case), or
@@ -1488,7 +1591,7 @@
                            (cursor (if text (parse-cursor text) 'none)))
                       (if (or (eq? limit 'invalid) (not cursor))
                           (bad-request)
-                          (make-plan (changes-work cursor limit) (feed-answer text)))))))
+                          (marked (changes-work cursor limit) (feed-answer text)))))))
 
     ;; GET /v1/requests/:id
     ;; The lookup as a read (J7, K3, K12): the path's ID, exactly 36
@@ -1505,18 +1608,18 @@
                      (let* ((text (req-path-param req "id"))
                             (rid (and (= (string-length text) 36) (parse-request-id (list text)))))
                        (if (bytevector? rid)
-                           (make-plan (request-work rid) (lambda (r) (make-json-res 200 (feed-item->json r))))
+                           (marked (unmarked (request-work rid)) (lambda (r) (make-json-res 200 (feed-item->json r))))
                            (bad-request)))))
        "cache-control" "no-store"))
 
-    ;; command-content : (Any -> (U A 'invalid)) -> (Req -> (U Res A))
+    ;; command-content : (Any -> (U A 'invalid)) (U Natural #f) -> (Req -> (U Res (Pair (U Natural #f) A)))
     ;; A tag's command's body, as wrap-json-body read it: no JSON (an empty
-    ;; body) or what PARSE refuses is 400. Else PARSE's answer, the stored
-    ;; forms.
-    (define (command-content parse)
+    ;; body) or what PARSE refuses is 400. Else SENT, the mark judged before
+    ;; the body, and PARSE's answer, the stored forms.
+    (define (command-content parse sent)
       (lambda (r)
         (let ((p (if (req-json? r) (parse (req-json r)) 'invalid)))
-          (if (eq? p 'invalid) (bad-request) p))))
+          (if (eq? p 'invalid) (bad-request) (cons sent p)))))
 
     ;; retagger : (Any -> (U A 'invalid)) (A Natural -> Work) String -> Handler
     ;; POST /v1/tags/rename, of parse-rename-body and rename-work, and
@@ -1524,11 +1627,12 @@
     ;; checks and order, with no path and no precondition. Before any job,
     ;; an If-Match or an If-None-Match field, of any shape, is the 400,
     ;; never 428: a step names no one node; then a Techo-Request-Id field,
-    ;; of any shape, the 400 (J2). Then the key's read job (401);
-    ;; then its Reader: the media type (415), the body under move-body-cap
-    ;; (413; invalid_json), PARSE's judgement (400). The write job's work is
-    ;; WORK-OF's, of the stored forms and the time read once the body had
-    ;; come; its answer WORD's counts.
+    ;; of any shape, the 400 (J2); then a bad Techo-Mark the 400. Then the
+    ;; key's read job (401); then its Reader: the media type (415), the
+    ;; body under move-body-cap (413; invalid_json), PARSE's judgement
+    ;; (400). The write job's work is WORK-OF's, of the stored forms and
+    ;; the time read once the body had come, judged for the mark; its
+    ;; answer WORD's counts.
     (define (retagger parse work-of word)
       (lambda (req)
         (db-write-with-body-as read write clock wall-clock req
@@ -1538,11 +1642,15 @@
                                      (refusing-request-id
                                       req
                                       (lambda (rid)
-                                        (lambda ()
-                                          (if (json-type? req)
-                                              (read-body move-json-body (command-content parse) req)
-                                              (problem-res 'unsupported_media_type)))))))
-                               (lambda (data now) (make-plan (work-of data now) (retagged word))))))
+                                        (with-sent-mark
+                                         req
+                                         (lambda (sent)
+                                           (lambda ()
+                                             (if (json-type? req)
+                                                 (read-body move-json-body (command-content parse sent) req)
+                                                 (problem-res 'unsupported_media_type)))))))))
+                               (lambda (data now)
+                                 (judged #f #f (car data) (work-of (cdr data) now) (retagged word))))))
 
     (list (route "/v1/nodes" (GET list-nodes))
           (route "/v1/nodes/:id" (GET get-node) (PUT (echoed put-node)) (DELETE (echoed (lifecycle 'purge))))

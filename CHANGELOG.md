@@ -165,6 +165,11 @@ Each release's changes. Dates are UTC.
 - The eleventh migration: `changes.request` and its index. Run
   `techo migrate`.
 - `make request-traces` writes the request model's traces as JSON.
+- The restore mark on writes: answers about nodes, links, tags, changes
+  and requests carry `Techo-Mark`, and a write may send it back. A mark
+  that is not the database's is refused, `restored` (412), and nothing is
+  written: after a restore from a backup a held revision can no longer
+  land on another device's edit. See "The restore mark" in `docs/api.md`.
 
 ### Changed
 

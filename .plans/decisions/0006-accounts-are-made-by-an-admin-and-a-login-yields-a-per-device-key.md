@@ -190,3 +190,17 @@ hostile JSON held the loop 258 ms, for anyone with a key of the right shape.
 - A person with a working key can still make the loop parse 2 MiB. Accounts are
   made by the admin. Open signup would want more: a scan before the parse, or a
   lower cap.
+
+## Amendment, 2026-12-03: a plan may answer its own job's refusals
+
+- **`make-plan` takes an optional third part,** the plan's answer to a
+  `&refusal` its job raises. Without it a refusal is answered in the
+  format, as before.
+- **Why:** a route's `404`, `409` and `412` must carry what their job read,
+  the restore mark (ADR-0015), and auth, which built those answers, never
+  sees it.
+- **The key's own `401` is the plan's to answer too, and carries no mark:**
+  it is raised before the work reads one. The pre-check job of a write
+  with a body, which runs before there is a plan, keeps the format.
+- **A node route's refusal leaves its job with `&marked` beside the
+  `&refusal`,** holding the mark and nothing of the request.

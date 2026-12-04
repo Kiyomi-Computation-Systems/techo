@@ -9,7 +9,7 @@ close-out under **Close-outs**, newest first.
 - **The outline is merged**, squashed from
   [PR #1](https://github.com/Kiyomi-Computation-Systems/techo/pull/1) on 2026-11-22
   (4b06708). It is [outline.md](outline.md).
-- **Fourteen decisions are recorded**, ADR-0001 to ADR-0014, in [decisions/](decisions/),
+- **Fifteen decisions are recorded**, ADR-0001 to ADR-0015, in [decisions/](decisions/),
   with the rules they make in [global-constraints.md](global-constraints.md).
 - **Slice 1 is merged**, squashed from
   [PR #2](https://github.com/Kiyomi-Computation-Systems/techo/pull/2) on 2026-11-22
@@ -69,6 +69,14 @@ close-out under **Close-outs**, newest first.
   worker refuses queued jobs at a stop.
 
 ## Next
+
+**Slice 11 is built, not merged** (2026-12-03): `Techo-Mark` on answers
+and on writes, `412` `restored`, the request machine's new rows, the
+protocol model with one restore
+([the plan](2026-12-02-slice-11-restore-mark-on-writes.md), ADR-0015). It
+closes a silent lost write after a restore, found by the techo.el client.
+Next after it, the owner's word of 2026-12-02: slice 12, the tags'
+normalise route (issue 33), not planned yet.
 
 **Slice 10 is merged** (2026-12-01, #29): a request ID on writes,
 replayed not repeated; `GET /v1/requests/{id}`; migration 11
@@ -283,6 +291,8 @@ Task `DONE`.
 | 9a | Backup and restore | merged, #27 | |
 | 9b | The image: one compiled program, `guix pack`, `techo health` | merged, #28 | 9a |
 | 10 | A request ID on writes, replayed not repeated | merged, #29 | |
+| 11 | The restore mark on writes: a wrong one is refused | built, not merged | |
+| 12 | A route that normalises tags and stores nothing ([issue 33](https://github.com/Kiyomi-Computation-Systems/techo/issues/33)) | not planned | 11 |
 
 ## Sibling projects
 
