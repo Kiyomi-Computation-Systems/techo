@@ -1376,6 +1376,11 @@ then the mark, then the node. So:
    after [the feed's `410`](#keeping-a-copy), and read again each node you
    have a write waiting on. Keep each waiting write with the node **as it
    was when you made the write**: you need that in step 5.
+
+   **The mark you are now synced to is the one the sync's own reads
+   show,** not the mark of the answer that told you: that answer may be a
+   late one, from a database already replaced. Every read of one sync
+   shows the same mark. If two differ, start the sync again.
 4. **An answer settles a request only when it shows the mark the request
    is judged under:** the mark it was sent with, or, once you have synced,
    the mark you synced to. An answer made by the database the restore
@@ -1396,6 +1401,10 @@ then the mark, then the node. So:
      send the request again unchanged, with the same ID and the new mark.
      If not, your write is lost to the restore: merge as after a `412`,
      and send the result as a new request with a new ID.
+   - A link or an unlink names no node to compare: after
+     `unknown_request` it is sent again unchanged.
+   - A request you gave up is never sent again or merged. The lookup
+     settles it, and `unknown_request` is its end.
 
 `unknown_request` is final here only because every copy carried a mark.
 A copy sent with no mark can still land.
