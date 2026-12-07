@@ -64,14 +64,14 @@ GOAL = $(strip $(if $(MAKECMDGOALS),$(MAKECMDGOALS),$@))
 # submodule is shallow and brings no tags, so a tag would not resolve there.
 # Moving a pin is its own commit, with the reason (ADR-0011); `make
 # check-pins` fails unless each gitlink is its PIN.
-#   circuit           a39346c (no release yet): await-outside, and (circuit worker)
+#   circuit           45697ce (no release yet): await-outside, (circuit worker), and routes-table
 #   chez-sqlite3      v0.1.1
 #   chez-curl         v0.1.2
 #   chez-http-server  v0.12.0, until the index has it (ADR-0011, amended)
 #   chez-sodium       v0.1.0
 #   unique-id         v0.1.0
 SUBMODULE_PINS := \
-  circuit:a39346c31d4242df4a261b6945c411992ee7a504 \
+  circuit:45697ce22cbfe8ac6893a96a7a0a33f8d9e6413d \
   chez-sqlite3:960d9f0028ce09b51019cd7050d5833af30f98e0 \
   chez-curl:15197e8a699c4b2d6c12e2b62c7dc76be7729780 \
   chez-http-server:bba2ba6fea252996d31bffc6255d8be36e9bdfd2 \
