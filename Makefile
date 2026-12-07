@@ -176,7 +176,7 @@ TIMEOUT ?= $(or $(shell command -v timeout 2>/dev/null),$(shell command -v gtime
 
 # One physical line: check-help reads it with awk, and fails if it ends in
 # a backslash.
-.PHONY: help submodules check-help check-makefile check-guix check-guix-inside akku-deps lock check-akku-lock fetch check-pins check-chez deps dev libdirs test check-suites check-test-fails check-ci run program run-program check-program image check-image image-push machines request-traces clean
+.PHONY: help submodules check-help check-makefile check-guix check-guix-inside akku-deps lock check-akku-lock fetch check-pins check-chez deps dev libdirs test check-suites check-test-fails check-ci run program run-program check-program image check-image image-push machines request-traces openapi check-openapi clean
 
 .DEFAULT_GOAL := help
 
@@ -647,6 +647,41 @@ request-traces: deps ## Write the request model's traces as JSON into build/requ
 	  mv $(BUILD_DIR)/request-traces/$$n.json.tmp $(BUILD_DIR)/request-traces/$$n.json; \
 	done; \
 	echo "request-traces: wrote $$(echo $$names | wc -w) files into $(BUILD_DIR)/request-traces/"
+
+# Writes docs/openapi.yaml, the API's OpenAPI 3.1.0 description, for
+# tools: scripts/openapi.sps prints tests/openapi.sls's document as
+# (openapi-yaml) writes it. The file is committed. A temporary name from
+# mktemp, renamed into place, so a failed run leaves the old file whole;
+# mktemp makes it 0600, so it is made 0644 first.
+openapi: deps ## Write docs/openapi.yaml, the API's OpenAPI description, from tests/openapi.sls
+	@scripts/require-tools "$(GOAL)" $(CHEZ) mktemp
+	@tmp=$$(mktemp docs/.openapi.yaml.XXXXXX) || exit 1; \
+	if $(CHEZ) --libdirs $(LIBDIRS) --program scripts/openapi.sps > "$$tmp"; then \
+	  chmod 644 "$$tmp" && mv "$$tmp" docs/openapi.yaml && echo "openapi: wrote docs/openapi.yaml"; \
+	else \
+	  rm -f "$$tmp"; exit 1; \
+	fi
+
+# Fails, naming the fix, unless docs/openapi.yaml is byte for byte what
+# scripts/openapi.sps prints: the data changed and the file was not written
+# again, or the file was edited by hand. The first lines that differ go to
+# stderr. tests/test-openapi.sps holds the data to the build.
+check-openapi: deps ## Fail unless docs/openapi.yaml is what tests/openapi.sls prints (make openapi writes it)
+	@scripts/require-tools "$(GOAL)" $(CHEZ) mktemp cmp diff
+	@tmp=$$(mktemp $(BUILD_DIR)/check-openapi.XXXXXX) || exit 1; \
+	if ! $(CHEZ) --libdirs $(LIBDIRS) --program scripts/openapi.sps > "$$tmp"; then \
+	  rm -f "$$tmp"; echo "check-openapi: scripts/openapi.sps failed" >&2; exit 1; \
+	fi; \
+	if [ ! -f docs/openapi.yaml ]; then \
+	  rm -f "$$tmp"; echo "check-openapi: there is no docs/openapi.yaml: run make openapi, and commit it" >&2; exit 1; \
+	fi; \
+	if cmp -s "$$tmp" docs/openapi.yaml; then \
+	  rm -f "$$tmp"; echo "check-openapi: docs/openapi.yaml is what tests/openapi.sls prints"; \
+	else \
+	  diff -u docs/openapi.yaml "$$tmp" | head -40 >&2; rm -f "$$tmp"; \
+	  echo "check-openapi: docs/openapi.yaml is not what tests/openapi.sls prints: run make openapi, and commit docs/openapi.yaml" >&2; \
+	  exit 1; \
+	fi
 
 # Every action a workflow uses is pinned to a full commit SHA, with its tag in
 # a comment (scripts/ci/check-action-pins.sh).

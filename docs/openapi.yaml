@@ -1,0 +1,5219 @@
+openapi: "3.1.0"
+info:
+  title: "Techo API"
+  version: "0.0.0"
+  description: |
+    Techo keeps notes, tasks and contacts, as nodes, behind a JSON API.
+
+    This file is for tools: client generators, API browsers, mock servers.
+    The guide is the contract. It says how a client should behave, which a
+    schema cannot: where the two differ, the guide wins and this file has a
+    bug. Each operation links its section of the guide.
+
+    Every route but `GET /health` is under `/v1`. Each needs an API key but
+    `POST /v1/login`, which makes one, and `GET /health`.
+    A time is whole milliseconds since 1970, UTC.
+  license:
+    name: "BSD-3-Clause"
+    identifier: "BSD-3-Clause"
+servers:
+  - url: "http://127.0.0.1:8080"
+    description: "An example: replace it with your server's address."
+externalDocs:
+  description: "The guide: the contract"
+  url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md"
+tags:
+  - name: "Login"
+    description: "An email and a password make an API key."
+  - name: "Account"
+    description: "Who a key belongs to."
+  - name: "Keys"
+    description: "The account's keys: list, revoke, regenerate."
+  - name: "Nodes"
+    description: "Make, replace, read and list nodes."
+  - name: "Revisions"
+    description: "A node's kept copies, and bringing one back."
+  - name: "Putting away"
+    description: "Archive, trash and untrash a node, and delete one for good."
+  - name: "Tasks"
+    description: "A Task's status, changed by a command."
+  - name: "Folders"
+    description: "Moving nodes into Projects and Journals, and out."
+  - name: "Links"
+    description: "One node pointing at another."
+  - name: "Tags"
+    description: "Short labels on nodes."
+  - name: "Search"
+    description: "Finding nodes by their words."
+  - name: "Changes"
+    description: "The feed of every change, for keeping a copy."
+  - name: "Requests"
+    description: "What became of a write's request ID."
+  - name: "Health"
+    description: "Whether the server answers."
+security:
+  - bearer: []
+paths:
+  "/health":
+    get:
+      operationId: "getHealth"
+      summary: "Whether the server answers"
+      description: |
+        Needs no key, and opens no database: it says only that the server
+        answers. `techo health` asks it. See [Check it](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/running.md#check-it).
+      tags:
+        - "Health"
+      security: []
+      externalDocs:
+        description: "The guide: which routes need a key"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#the-api"
+      responses:
+        "200":
+          description: "The server answers."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Health"
+              example:
+                status: "ok"
+  "/v1/login":
+    post:
+      operationId: "logIn"
+      summary: "Make a key from an email and a password"
+      description: |
+        An email and a password make a new API key. It is shown once, in `key`: keep it.
+        Every login makes a new key; an account may have 100 active ones.
+        A wrong email and a wrong password get the same answer, on purpose: do not try to tell them apart.
+        5 wrong tries for one email, or 20 tries of any kind from one address, in 15 minutes, and the next is a 429.
+        If the answer never arrives, a key may have been made: `GET /v1/keys` lists it under its name.
+      tags:
+        - "Login"
+      security: []
+      externalDocs:
+        description: "The guide: Log in"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#log-in"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/LoginRequest"
+            examples:
+              login:
+                summary: "A login from a laptop"
+                value:
+                  email: "ada@example.com"
+                  password: "correct horse battery"
+                  name: "laptop"
+      responses:
+        "201":
+          description: "A new key, and its secret, shown this once."
+          headers:
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/KeyWithSecret"
+              example:
+                id: "0193a5c0-8000-7000-8000-000000000001"
+                name: "laptop"
+                created: 1795515226123
+                last_used: null
+                revoked: null
+                key: "techo_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "400":
+          "$ref": "#/components/responses/BadBody"
+        "401":
+          description: "The email or the password is wrong: the two look the same."
+          headers:
+            WWW-Authenticate:
+              "$ref": "#/components/headers/WWW-Authenticate"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 401
+                      code:
+                        enum:
+                          - "invalid_credentials"
+              example:
+                type: "about:blank"
+                title: "Unauthorized"
+                status: 401
+                code: "invalid_credentials"
+                detail: "The email or password is wrong."
+        "409":
+          description: "The password was right, but the account has 100 active keys. Revoke one first."
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 409
+                      code:
+                        enum:
+                          - "too_many_keys"
+              example:
+                type: "about:blank"
+                title: "Conflict"
+                status: 409
+                code: "too_many_keys"
+                detail: "This account has 100 active keys; revoke one first."
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "415":
+          "$ref": "#/components/responses/NotJson"
+        "429":
+          description: "Too many tries. Wait as Retry-After says, at most 900 seconds."
+          headers:
+            Retry-After:
+              "$ref": "#/components/headers/Retry-After"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 429
+                      code:
+                        enum:
+                          - "rate_limited"
+              example:
+                type: "about:blank"
+                title: "Too Many Requests"
+                status: 429
+                code: "rate_limited"
+                detail: "Too many login attempts; try again later."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/account":
+    get:
+      operationId: "getAccount"
+      summary: "Who the key belongs to"
+      tags:
+        - "Account"
+      externalDocs:
+        description: "The guide: GET /v1/account"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1account"
+      responses:
+        "200":
+          description: "The key's account."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Account"
+              example:
+                id: "0193a5c0-7b1e-7000-8000-0123456789ab"
+                username: "ada"
+                email: "ada@example.com"
+                created: 1795515226123
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/keys":
+    get:
+      operationId: "listKeys"
+      summary: "The account's keys"
+      description: |
+        The account's keys, in id order, paged. Never a secret.
+        `last_used` counts writes, not reads: a key that only reads shows null.
+      tags:
+        - "Keys"
+      externalDocs:
+        description: "The guide: GET /v1/keys"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1keys"
+      parameters:
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/KeysAfter"
+      responses:
+        "200":
+          description: "A page of keys."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/KeyPage"
+              example:
+                items:
+                  - id: "0193a5c0-8000-7000-8000-000000000001"
+                    name: "laptop"
+                    created: 1795515226123
+                    last_used: 1795601626123
+                    revoked: null
+                  - id: "0193a5c0-8000-7000-8000-000000000002"
+                    name: "phone"
+                    created: 1795515300000
+                    last_used: null
+                    revoked: null
+                next: "0193a5c0-8000-7000-8000-000000000002"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/keys/{id}/revoke":
+    post:
+      operationId: "revokeKey"
+      summary: "Stop a key from working"
+      description: |
+        Stops a key of the account from working, any key, this one too. It takes no body.
+        Revoking a key twice answers the same; but a key that revoked itself gets a 401 on its second try.
+        Another account's key looks like no key: a 404.
+      tags:
+        - "Keys"
+      externalDocs:
+        description: "The guide: POST /v1/keys/{id}/revoke"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#post-v1keysidrevoke"
+      parameters:
+        - "$ref": "#/components/parameters/KeyId"
+      responses:
+        "200":
+          description: "The key, with `revoked` set."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Key"
+              example:
+                id: "0193a5c0-8000-7000-8000-000000000002"
+                name: "phone"
+                created: 1795515300000
+                last_used: null
+                revoked: 1795602000000
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          "$ref": "#/components/responses/KeyNotFound"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/keys/{id}/regenerate":
+    post:
+      operationId: "regenerateKey"
+      summary: "Swap a key's secret for a new one"
+      description: |
+        Swaps the asking key's secret for a new one, shown once in `key`. The old secret stops working at once.
+        Only the key itself may do this: another key of the account gets a 403. It takes no body.
+        If the answer never arrives, try the old secret once: a 401 means that key is gone, so revoke it from another.
+      tags:
+        - "Keys"
+      externalDocs:
+        description: "The guide: POST /v1/keys/{id}/regenerate"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#post-v1keysidregenerate"
+      parameters:
+        - "$ref": "#/components/parameters/KeyId"
+      responses:
+        "200":
+          description: "The key and its new secret, shown this once."
+          headers:
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/KeyWithSecret"
+              example:
+                id: "0193a5c0-8000-7000-8000-000000000001"
+                name: "laptop"
+                created: 1795515226123
+                last_used: 1795601626123
+                revoked: null
+                key: "techo_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Another key of the account: a key can only regenerate itself."
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 403
+                      code:
+                        enum:
+                          - "forbidden"
+              example:
+                type: "about:blank"
+                title: "Forbidden"
+                status: 403
+                code: "forbidden"
+                detail: "A key can only regenerate itself."
+        "404":
+          "$ref": "#/components/responses/KeyNotFound"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes":
+    get:
+      operationId: "listNodes"
+      summary: "Your nodes, without their bodies"
+      description: |
+        Your nodes in one state, active unless you ask, in id order, without their bodies. Paged.
+        `parent` lists one node's children; without it the list is flat. `tag` lists the nodes that carry every tag named.
+      tags:
+        - "Nodes"
+      externalDocs:
+        description: "The guide: GET /v1/nodes"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1nodes"
+      parameters:
+        - "$ref": "#/components/parameters/State"
+        - "$ref": "#/components/parameters/Parent"
+        - "$ref": "#/components/parameters/TagFilter"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/NodesAfter"
+      responses:
+        "200":
+          description: "A page of nodes."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/NodePage"
+              example:
+                items:
+                  - id: "0193a5c0-9000-7000-8000-000000000001"
+                    kind: "note"
+                    state: "active"
+                    parent: null
+                    title: "Shopping"
+                    content_type: "text/org"
+                    props: {}
+                    tags:
+                      - "errands"
+                    revision: 1
+                    created: 1795515226123
+                    updated: 1795515226123
+                next: null
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          description: "The `parent` named is no node of yours."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "not_found"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "not_found"
+                detail: "There is no such thing here."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}":
+    get:
+      operationId: "getNode"
+      summary: "A node, whole"
+      description: "The node, with its body and its ETag."
+      tags:
+        - "Nodes"
+      externalDocs:
+        description: "The guide: GET /v1/nodes/{id}"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1nodesid"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+      responses:
+        "200":
+          description: "The node, whole."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETag"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Node"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "active"
+                parent: null
+                title: "Shopping"
+                body: |-
+                  * apples
+                  * pears
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 1
+                created: 1795515226123
+                updated: 1795515226123
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+    put:
+      operationId: "putNode"
+      summary: "Make a node, or replace its content"
+      description: |
+        One route, two writes; the header says which.
+
+        - `If-None-Match: *` makes the node: 201, the node, its ETag and Location. Add `parent` to make it in a Project or a Journal.
+        - `If-Match: "N"` replaces its content, if it is still at revision N: 200, the node and its new ETag.
+          Send the whole content. Left out, `props` and `tags` are kept.
+
+        With neither header, it is a 428. A stale revision, or an id already used, is a 412: read the node, merge, write again.
+        Techo never merges. With a request ID, sending it again is safe: it is applied once, then replayed.
+        Send the restore mark you read the revision with.
+      tags:
+        - "Nodes"
+      externalDocs:
+        description: "The guide: make a node, and replace one"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#put-v1nodesid-make-a-node"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfNoneMatch"
+        - "$ref": "#/components/parameters/IfMatchToReplace"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              anyOf:
+                - "$ref": "#/components/schemas/NodeCreate"
+                - "$ref": "#/components/schemas/NodeReplace"
+            examples:
+              make:
+                summary: "Make a Note (If-None-Match: *)"
+                value:
+                  kind: "note"
+                  title: "Shopping"
+                  body: "* apples"
+                  content_type: "text/org"
+              makeTagged:
+                summary: "Make a Note with tags: they come back stored, errands and home-life"
+                value:
+                  kind: "note"
+                  title: "Shopping"
+                  body: "* apples"
+                  content_type: "text/org"
+                  tags:
+                    - "Errands"
+                    - "Home Life"
+              makeNoteAt:
+                summary: "Make a Note about a time"
+                value:
+                  kind: "note"
+                  title: "Standup"
+                  body: ""
+                  content_type: "text/org"
+                  props:
+                    at: "2026-12-01T15:00"
+              makeFinishedTask:
+                summary: "Bring in a finished Task"
+                value:
+                  kind: "task"
+                  title: "Call the bank"
+                  body: ""
+                  content_type: "text/org"
+                  props:
+                    status: "DONE"
+                    closed: 1795515226123
+                    deadline: "2026-12-01"
+                    scheduled: "2026-11-30T09:00"
+              makeContact:
+                summary: "Make a Contact"
+                value:
+                  kind: "contact"
+                  title: "Ada Lovelace"
+                  body: ""
+                  content_type: "text/org"
+                  props:
+                    name:
+                      components:
+                        - kind: "given"
+                          value: "Ada"
+                        - kind: "surname"
+                          value: "Lovelace"
+                    emails:
+                      e1:
+                        address: "ada@example.com"
+                        contexts:
+                          work: true
+                        pref: 1
+                    phones:
+                      p1:
+                        number: "+44 20 7946 0000"
+                        features:
+                          mobile: true
+                    speakToAs:
+                      pronouns:
+                        k1:
+                          pronouns: "she/her"
+              replace:
+                summary: "Replace its content (If-Match: \"1\")"
+                value:
+                  title: "Shopping"
+                  body: |-
+                    * apples
+                    * pears
+                  content_type: "text/org"
+      responses:
+        "200":
+          description: "Replaced: the node, whole. A copy of a create that already landed is answered here too, as a replay. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/Node"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "active"
+                parent: null
+                title: "Shopping"
+                body: |-
+                  * apples
+                  * pears
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 2
+                created: 1795515226123
+                updated: 1795515300000
+        "201":
+          description: "Made: the node, whole."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETag"
+            Location:
+              "$ref": "#/components/headers/Location"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Node"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "active"
+                parent: null
+                title: "Shopping"
+                body: |-
+                  * apples
+                  * pears
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 1
+                created: 1795515226123
+                updated: 1795515226123
+        "400":
+          description: "The body is not JSON, or not a node's content; a bad id or header; or props the node's kind does not take."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMarkIfRead"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 400
+                      code:
+                        enum:
+                          - "invalid_json"
+                          - "invalid_request"
+              example:
+                type: "about:blank"
+                title: "Bad Request"
+                status: 400
+                code: "invalid_json"
+                detail: "The request body is not valid JSON."
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          description: "Another kind, in the trash, a parent that cannot hold it, a Task's status or closed changed; or the request ID is on another change."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 409
+                      code:
+                        enum:
+                          - "kind_fixed"
+                          - "wrong_state"
+                          - "invalid_parent"
+                          - "status_fixed"
+                          - "request_id_reused"
+              example:
+                type: "about:blank"
+                title: "Conflict"
+                status: 409
+                code: "kind_fixed"
+                detail: "A node's kind cannot be changed."
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "413":
+          description: "The body is over 1 MiB, or the request over 2 MiB; or the props over 4,096 bytes."
+          headers:
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 413
+                      code:
+                        enum:
+                          - "payload_too_large"
+                          - "props_too_large"
+              example:
+                type: "about:blank"
+                title: "Content Too Large"
+                status: 413
+                code: "payload_too_large"
+                detail: "The request body is too large."
+        "415":
+          "$ref": "#/components/responses/NotJsonEchoed"
+        "428":
+          description: "Neither If-Match nor If-None-Match."
+          headers:
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 428
+                      code:
+                        enum:
+                          - "precondition_required"
+              example:
+                type: "about:blank"
+                title: "Precondition Required"
+                status: 428
+                code: "precondition_required"
+                detail: "A write needs If-Match, or If-None-Match: * to create."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+    delete:
+      operationId: "deleteNode"
+      summary: "Delete a trashed node, for good"
+      description: |
+        Removes a node in the trash, and every revision of it. It cannot be undone. It takes no body.
+        A node that still holds anything is a 409 has_children: empty it first.
+        Afterwards every route answers 404 for that id, and making a node with it is a 412.
+      tags:
+        - "Putting away"
+      externalDocs:
+        description: "The guide: Putting a node away"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#putting-a-node-away"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "A replay: the feed's item for the change this request made. Nothing was changed."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/ReplayedAlways"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/FeedItem"
+              example:
+                seq: 20
+                op: "purge"
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                revision: 5
+                created: 1795515500000
+                request: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+                node: null
+        "204":
+          description: "Deleted."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          description: "Not in the trash, or it holds other nodes; or the request ID is on another change."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 409
+                      code:
+                        enum:
+                          - "wrong_state"
+                          - "has_children"
+                          - "request_id_reused"
+              example:
+                type: "about:blank"
+                title: "Conflict"
+                status: 409
+                code: "wrong_state"
+                detail: "The node's state does not allow this request."
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/revisions":
+    get:
+      operationId: "listRevisions"
+      summary: "A node's kept copies"
+      description: |
+        Every copy of the node's content Techo kept, newest first, without bodies. Paged, by revision number.
+        The numbers can skip: a change of state, a move, and a rename or removal of a tag keep no copy.
+      tags:
+        - "Revisions"
+      externalDocs:
+        description: "The guide: GET /v1/nodes/{id}/revisions"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1nodesidrevisions"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/RevisionsAfter"
+      responses:
+        "200":
+          description: "A page of kept copies."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/RevisionPage"
+              example:
+                items:
+                  - revision: 2
+                    title: "Shopping"
+                    content_type: "text/org"
+                    props: {}
+                    created: 1795515300000
+                  - revision: 1
+                    title: "Shopping"
+                    content_type: "text/org"
+                    props: {}
+                    created: 1795515226123
+                next: null
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/revisions/{n}":
+    get:
+      operationId: "getRevision"
+      summary: "One kept copy, whole"
+      description: "One old revision, whole, with its body and its tags."
+      tags:
+        - "Revisions"
+      externalDocs:
+        description: "The guide: GET /v1/nodes/{id}/revisions/{n}"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1nodesidrevisionsn"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/RevisionNumber"
+      responses:
+        "200":
+          description: "The revision."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Revision"
+              example:
+                revision: 1
+                title: "Shopping"
+                body: "* apples"
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                created: 1795515226123
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          description: "No such node of yours, or it kept no copy at that revision."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "not_found"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "not_found"
+                detail: "There is no such thing here."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/revisions/{n}/restore":
+    post:
+      operationId: "restoreRevision"
+      summary: "Bring an old revision back as a new one"
+      description: |
+        Makes a new revision with revision n's title, body, content type, props and tags. Nothing old is changed.
+        A Task keeps its present status and closed. It does not move the node back. It takes no body.
+      tags:
+        - "Revisions"
+      externalDocs:
+        description: "The guide: POST /v1/nodes/{id}/revisions/{n}/restore"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#post-v1nodesidrevisionsnrestore"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/RevisionNumber"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "Restored: the node, whole. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/Node"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "active"
+                parent: null
+                title: "Shopping"
+                body: |-
+                  * apples
+                  * pears
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 2
+                created: 1795515226123
+                updated: 1795515300000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/StateConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/archive":
+    post:
+      operationId: "archiveNode"
+      summary: "Archive a node"
+      description: |
+        From active to archived. It takes no body, and needs If-Match.
+        The revision goes up by one. Any other move is a 409 wrong_state.
+      tags:
+        - "Putting away"
+      externalDocs:
+        description: "The guide: Putting a node away"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#putting-a-node-away"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The node without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "trashed"
+                parent: null
+                title: "Shopping"
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 3
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/StateConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/unarchive":
+    post:
+      operationId: "unarchiveNode"
+      summary: "Bring an archived node back"
+      description: |
+        From archived to active. It takes no body, and needs If-Match.
+        The revision goes up by one. Any other move is a 409 wrong_state.
+      tags:
+        - "Putting away"
+      externalDocs:
+        description: "The guide: Putting a node away"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#putting-a-node-away"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The node without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "trashed"
+                parent: null
+                title: "Shopping"
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 3
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/StateConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/trash":
+    post:
+      operationId: "trashNode"
+      summary: "Put a node in the trash"
+      description: |
+        From active or archived to trashed. It takes no body, and needs If-Match.
+        The revision goes up by one. Any other move is a 409 wrong_state.
+      tags:
+        - "Putting away"
+      externalDocs:
+        description: "The guide: Putting a node away"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#putting-a-node-away"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The node without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "trashed"
+                parent: null
+                title: "Shopping"
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 3
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/StateConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/untrash":
+    post:
+      operationId: "untrashNode"
+      summary: "Take a node out of the trash"
+      description: |
+        From trashed to active, even if it was archived before. It takes no body, and needs If-Match.
+        The revision goes up by one. Any other move is a 409 wrong_state.
+      tags:
+        - "Putting away"
+      externalDocs:
+        description: "The guide: Putting a node away"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#putting-a-node-away"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The node without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "trashed"
+                parent: null
+                title: "Shopping"
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 3
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/StateConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/done":
+    post:
+      operationId: "markTaskDone"
+      summary: "Mark a Task done"
+      description: |
+        A Task from TODO or WONTDO to DONE. It takes no body, and needs If-Match.
+        Each is a revision, with a copy. `closed` is set when a Task leaves TODO and removed by a reopen.
+        One that changes nothing is a 409 wrong_status; a node that is no Task, not_a_task; in the trash, wrong_state.
+      tags:
+        - "Tasks"
+      externalDocs:
+        description: "The guide: A Task"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#a-task"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The Task without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000004"
+                kind: "task"
+                state: "active"
+                parent: null
+                title: "Call the bank"
+                content_type: "text/org"
+                props:
+                  status: "DONE"
+                  closed: 1795515400000
+                  deadline: "2026-12-01"
+                tags: []
+                revision: 4
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/TaskConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/wontdo":
+    post:
+      operationId: "markTaskWontDo"
+      summary: "Mark a Task as won't do"
+      description: |
+        A Task from TODO or DONE to WONTDO. It takes no body, and needs If-Match.
+        Each is a revision, with a copy. `closed` is set when a Task leaves TODO and removed by a reopen.
+        One that changes nothing is a 409 wrong_status; a node that is no Task, not_a_task; in the trash, wrong_state.
+      tags:
+        - "Tasks"
+      externalDocs:
+        description: "The guide: A Task"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#a-task"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The Task without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000004"
+                kind: "task"
+                state: "active"
+                parent: null
+                title: "Call the bank"
+                content_type: "text/org"
+                props:
+                  status: "DONE"
+                  closed: 1795515400000
+                  deadline: "2026-12-01"
+                tags: []
+                revision: 4
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/TaskConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/reopen":
+    post:
+      operationId: "reopenTask"
+      summary: "Reopen a Task"
+      description: |
+        A Task from DONE or WONTDO to TODO. It takes no body, and needs If-Match.
+        Each is a revision, with a copy. `closed` is set when a Task leaves TODO and removed by a reopen.
+        One that changes nothing is a 409 wrong_status; a node that is no Task, not_a_task; in the trash, wrong_state.
+      tags:
+        - "Tasks"
+      externalDocs:
+        description: "The guide: A Task"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#a-task"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "The Task without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000004"
+                kind: "task"
+                state: "active"
+                parent: null
+                title: "Call the bank"
+                content_type: "text/org"
+                props:
+                  status: "DONE"
+                  closed: 1795515400000
+                  deadline: "2026-12-01"
+                tags: []
+                revision: 4
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          "$ref": "#/components/responses/TaskConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/move":
+    post:
+      operationId: "moveNode"
+      summary: "Move a node to another parent"
+      description: |
+        Moves the node under another Project or Journal, or to the top level.
+        The revision goes up by one, even when the parent is the one it had. A move keeps no copy:
+        restoring an old revision does not move a node back.
+      tags:
+        - "Folders"
+      externalDocs:
+        description: "The guide: Folders"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#folders"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/MoveRequest"
+            examples:
+              intoFolder:
+                summary: "Into a folder"
+                value:
+                  parent: "0193a5c0-9000-7000-8000-000000000002"
+              toTop:
+                summary: "To the top level"
+                value:
+                  parent: null
+      responses:
+        "200":
+          description: "The node without its body, and its new ETag. Or a replay: the feed's item for the change this request made, with `Techo-Replayed: true`, and no `ETag`."
+          headers:
+            ETag:
+              "$ref": "#/components/headers/ETagUnlessReplay"
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/NodeSummary"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                kind: "note"
+                state: "active"
+                parent: "0193a5c0-9000-7000-8000-000000000002"
+                title: "Shopping"
+                content_type: "text/org"
+                props: {}
+                tags:
+                  - "errands"
+                revision: 4
+                created: 1795515226123
+                updated: 1795515400000
+        "400":
+          "$ref": "#/components/responses/BadBodyEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          "$ref": "#/components/responses/NotFoundEchoed"
+        "409":
+          description: "In the trash, a parent that cannot hold it, or a parent under it; or the request ID is on another change."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 409
+                      code:
+                        enum:
+                          - "wrong_state"
+                          - "invalid_parent"
+                          - "would_loop"
+                          - "request_id_reused"
+              example:
+                type: "about:blank"
+                title: "Conflict"
+                status: 409
+                code: "wrong_state"
+                detail: "The node's state does not allow this request."
+        "412":
+          "$ref": "#/components/responses/StaleEchoed"
+        "413":
+          "$ref": "#/components/responses/TooLargeEchoed"
+        "415":
+          "$ref": "#/components/responses/NotJsonEchoed"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequiredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/move-children":
+    post:
+      operationId: "moveChildren"
+      summary: "Move a folder's children to another parent"
+      description: |
+        Moves the node's children to another parent, at most 1,000 a call: call it until `moved` is 0.
+        If-Match is the folder's revision, which does not change. Each child moved gets a new revision.
+        `left` counts what is still inside. Once `moved` is 0, those are trashed, or of a kind the new parent cannot hold.
+        It takes no request ID: one call changes many nodes, so Techo-Request-Id is a 400. Sending it twice is safe.
+      tags:
+        - "Folders"
+      externalDocs:
+        description: "The guide: Deleting a folder"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#deleting-a-folder"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/IfMatch"
+        - "$ref": "#/components/parameters/Mark"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/MoveRequest"
+            examples:
+              toTop:
+                summary: "To the top level"
+                value:
+                  parent: null
+      responses:
+        "200":
+          description: "How many moved, and how many are left."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Moved"
+              example:
+                moved: 12
+                left: 3
+        "400":
+          "$ref": "#/components/responses/BadBody"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          description: "No such folder of yours: the one you name. A missing new parent is a 409."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "not_found"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "not_found"
+                detail: "There is no such thing here."
+        "409":
+          description: "The new parent cannot hold children, is missing or in the trash, or is the folder or under it."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 409
+                      code:
+                        enum:
+                          - "invalid_parent"
+                          - "would_loop"
+              example:
+                type: "about:blank"
+                title: "Conflict"
+                status: 409
+                code: "invalid_parent"
+                detail: "The parent cannot hold this node."
+        "412":
+          description: "Not at the revision you gave, or the mark you sent is not the database's. Nothing was written."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 412
+                      code:
+                        enum:
+                          - "precondition_failed"
+                          - "restored"
+              example:
+                type: "about:blank"
+                title: "Precondition Failed"
+                status: 412
+                code: "precondition_failed"
+                detail: "The node has changed or already exists; read it again."
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "415":
+          "$ref": "#/components/responses/NotJson"
+        "428":
+          "$ref": "#/components/responses/PreconditionRequired"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/links":
+    get:
+      operationId: "listLinks"
+      summary: "A node's links"
+      description: |
+        The node's links, out (what it points at) unless you ask for in, each with the node at the other end,
+        without its body. By type, then the other node's id. Paged. Links to a trashed node are listed.
+      tags:
+        - "Links"
+      externalDocs:
+        description: "The guide: Links"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#links"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/Direction"
+        - "$ref": "#/components/parameters/LinkTypeFilter"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/LinksAfter"
+      responses:
+        "200":
+          description: "A page of links."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/LinkPage"
+              example:
+                items:
+                  - type: "mentions"
+                    created: 1795515226123
+                    node:
+                      id: "0193a5c0-9000-7000-8000-000000000002"
+                      kind: "contact"
+                      state: "active"
+                      parent: null
+                      title: "Ada"
+                      content_type: "text/org"
+                      props: {}
+                      tags: []
+                      revision: 4
+                      created: 1795515226123
+                      updated: 1795515220000
+                next: null
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/nodes/{id}/links/{type}/{target}":
+    put:
+      operationId: "putLink"
+      summary: "Make a link from one node to another"
+      description: |
+        Makes the link: 201. Already there: 200, with when it was first made. So sending it twice is safe.
+        No body and no If-Match: If-Match is a 400. Neither node's revision changes.
+        A 404 comes before a 409: either end no node of yours. No new link to or from a node in the trash.
+      tags:
+        - "Links"
+      externalDocs:
+        description: "The guide: Links"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#links"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/LinkType"
+        - "$ref": "#/components/parameters/LinkTarget"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "It was already there: the link, when it was first made. Or a replay: the feed's item, with `Techo-Replayed: true`."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/Replayed"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStoreOnReplay"
+          content:
+            "application/json":
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/Link"
+                  - "$ref": "#/components/schemas/FeedItem"
+              example:
+                source: "0193a5c0-9000-7000-8000-000000000001"
+                type: "mentions"
+                target: "0193a5c0-9000-7000-8000-000000000002"
+                created: 1795515226123
+        "201":
+          description: "Made."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Link"
+              example:
+                source: "0193a5c0-9000-7000-8000-000000000001"
+                type: "mentions"
+                target: "0193a5c0-9000-7000-8000-000000000002"
+                created: 1795515226123
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          description: "Either end is no node of yours."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "not_found"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "not_found"
+                detail: "There is no such thing here."
+        "409":
+          "$ref": "#/components/responses/StateConflictEchoed"
+        "412":
+          "$ref": "#/components/responses/RestoredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+    delete:
+      operationId: "deleteLink"
+      summary: "Remove a link"
+      description: |
+        Removes the link: 204. A 404 means there is no such link, so after an answer that never
+        arrived, a 404 on the second try means it is done.
+      tags:
+        - "Links"
+      externalDocs:
+        description: "The guide: Links"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#links"
+      parameters:
+        - "$ref": "#/components/parameters/NodeId"
+        - "$ref": "#/components/parameters/LinkType"
+        - "$ref": "#/components/parameters/LinkTarget"
+        - "$ref": "#/components/parameters/RequestId"
+        - "$ref": "#/components/parameters/Mark"
+      responses:
+        "200":
+          description: "A replay: the feed's item for the change this request made. Nothing was changed."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+            Techo-Replayed:
+              "$ref": "#/components/headers/ReplayedAlways"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/FeedItem"
+              example:
+                seq: 19
+                op: "unlink"
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                revision: 3
+                created: 1795515400000
+                link:
+                  type: "mentions"
+                  target: "0193a5c0-9000-7000-8000-000000000002"
+                request: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+                node:
+                  id: "0193a5c0-9000-7000-8000-000000000001"
+                  kind: "note"
+                  state: "active"
+                  parent: null
+                  title: "Shopping"
+                  content_type: "text/org"
+                  props: {}
+                  tags: []
+                  revision: 3
+                  created: 1795515226123
+                  updated: 1795515300000
+                  snapshot: 3
+        "204":
+          description: "Removed."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+        "400":
+          "$ref": "#/components/responses/BadRequestEchoed"
+        "401":
+          "$ref": "#/components/responses/UnauthorizedEchoed"
+        "404":
+          description: "No such link, or no such node of yours."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "not_found"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "not_found"
+                detail: "There is no such thing here."
+        "409":
+          description: "The request ID is on another change."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Techo-Request-Id:
+              "$ref": "#/components/headers/RequestIdEcho"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 409
+                      code:
+                        enum:
+                          - "request_id_reused"
+              example:
+                type: "about:blank"
+                title: "Conflict"
+                status: 409
+                code: "request_id_reused"
+                detail: "The request ID was used for another request."
+        "412":
+          "$ref": "#/components/responses/RestoredEchoed"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/tags":
+    get:
+      operationId: "listTags"
+      summary: "Your tags, each with how many nodes carry it"
+      description: |
+        Your tags, in order, each with its count, in every state. Paged: `after` and `next` are a tag,
+        so percent-encode `next` when you send it back. A count of 1000 means 1,000 or more.
+      tags:
+        - "Tags"
+      externalDocs:
+        description: "The guide: GET /v1/tags"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1tags"
+      parameters:
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/TagsAfter"
+      responses:
+        "200":
+          description: "A page of tags."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/TagPage"
+              example:
+                items:
+                  - tag: "errands"
+                    count: 12
+                  - tag: "home-life"
+                    count: 1000
+                next: "home-life"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/tags/rename":
+    post:
+      operationId: "renameTag"
+      summary: "Rename a tag on every node"
+      description: |
+        Renames a tag on every node that carries it. Onto a tag that exists, the two merge.
+        Each call changes at most 500 nodes, in every state: call it again until `left` is 0.
+        Each node changed gets a new revision, but no copy. No If-Match: it names no one node,
+        so If-Match or If-None-Match is a 400, and so is Techo-Request-Id. Sending it twice is safe.
+      tags:
+        - "Tags"
+      externalDocs:
+        description: "The guide: Rename or remove a tag"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#rename-or-remove-a-tag"
+      parameters:
+        - "$ref": "#/components/parameters/Mark"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/RenameRequest"
+            examples:
+              guide:
+                summary: "The guide's"
+                value:
+                  from: "home-life"
+                  to: "home"
+      responses:
+        "200":
+          description: "One step: how many nodes it changed, and how many are left."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Renamed"
+              example:
+                renamed: 500
+                left: 700
+        "400":
+          "$ref": "#/components/responses/BadBody"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "412":
+          "$ref": "#/components/responses/Restored"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "415":
+          "$ref": "#/components/responses/NotJson"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/tags/remove":
+    post:
+      operationId: "removeTag"
+      summary: "Remove a tag from every node"
+      description: |
+        Takes a tag off every node that carries it.
+        Each call changes at most 500 nodes, in every state: call it again until `left` is 0.
+        Each node changed gets a new revision, but no copy. No If-Match: it names no one node,
+        so If-Match or If-None-Match is a 400, and so is Techo-Request-Id. Sending it twice is safe.
+      tags:
+        - "Tags"
+      externalDocs:
+        description: "The guide: Rename or remove a tag"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#rename-or-remove-a-tag"
+      parameters:
+        - "$ref": "#/components/parameters/Mark"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/RemoveRequest"
+            examples:
+              guide:
+                summary: "The guide's"
+                value:
+                  tag: "errands"
+      responses:
+        "200":
+          description: "One step: how many nodes it changed, and how many are left."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Removed"
+              example:
+                removed: 12
+                left: 0
+        "400":
+          "$ref": "#/components/responses/BadBody"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "412":
+          "$ref": "#/components/responses/Restored"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "415":
+          "$ref": "#/components/responses/NotJson"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/tags/normalise":
+    post:
+      operationId: "normaliseTags"
+      summary: "Ask what tags would be stored as"
+      description: |
+        For each word, what a write would store as a tag, or null when Techo refuses it. Nothing is stored.
+        Each word is answered alone, in the order sent. It ignores If-Match, If-None-Match, Techo-Request-Id
+        and Techo-Mark, and shows no Techo-Mark: the answer is the same whatever the database holds.
+      tags:
+        - "Tags"
+      externalDocs:
+        description: "The guide: Ask what a tag would be stored as"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#ask-what-a-tag-would-be-stored-as"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/NormaliseRequest"
+            examples:
+              guide:
+                summary: "The guide's"
+                value:
+                  tags:
+                    - "Work"
+                    - "日本"
+                    - "a\tb"
+      responses:
+        "200":
+          description: "Each word's stored form, or null."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Stored"
+              example:
+                stored:
+                  - "work"
+                  - "日本"
+                  - null
+        "400":
+          description: "The body is not JSON, or not exactly `tags`: a list of at most 50 strings."
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 400
+                      code:
+                        enum:
+                          - "invalid_json"
+                          - "invalid_request"
+              example:
+                type: "about:blank"
+                title: "Bad Request"
+                status: 400
+                code: "invalid_json"
+                detail: "The request body is not valid JSON."
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "413":
+          "$ref": "#/components/responses/TooLarge"
+        "415":
+          "$ref": "#/components/responses/NotJson"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/search":
+    get:
+      operationId: "searchNodes"
+      summary: "Find your nodes by their words"
+      description: |
+        Finds your nodes by their words: a title, the newest body, the tags, a Contact's words. Every word must be there.
+        Newest made first, without bodies, each with an excerpt of the body. Paged. The list's filters apply.
+        A search that passes 10 seconds is stopped: a 504.
+      tags:
+        - "Search"
+      externalDocs:
+        description: "The guide: Search"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#search"
+      parameters:
+        - "$ref": "#/components/parameters/SearchQ"
+        - "$ref": "#/components/parameters/SearchKind"
+        - "$ref": "#/components/parameters/State"
+        - "$ref": "#/components/parameters/Parent"
+        - "$ref": "#/components/parameters/TagFilter"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/NodesAfter"
+      responses:
+        "200":
+          description: "A page of the nodes found."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/SearchPage"
+              example:
+                items:
+                  - id: "0193a5c0-9000-7000-8000-000000000001"
+                    kind: "note"
+                    state: "active"
+                    parent: null
+                    title: "Shopping"
+                    content_type: "text/org"
+                    props: {}
+                    tags:
+                      - "errands"
+                    revision: 2
+                    created: 1795515226123
+                    updated: 1795515300000
+                    excerpt: |-
+                      * apples
+                      * green pears
+                next: null
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "404":
+          description: "The `parent` named is no node of yours."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "not_found"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "not_found"
+                detail: "There is no such thing here."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/changes":
+    get:
+      operationId: "listChanges"
+      summary: "What changed since a cursor"
+      description: |
+        Every change to your nodes after the cursor, oldest first, each with its node as it is now.
+        Pass the answer's `cursor` as the next `after`; it is never null. You are caught up when a page is empty,
+        or its last seq reaches `latest.seq`. A 410 means the database was restored: start again.
+        How to keep a copy: [Keeping a copy](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#keeping-a-copy).
+      tags:
+        - "Changes"
+      externalDocs:
+        description: "The guide: Changes"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#changes"
+      parameters:
+        - "$ref": "#/components/parameters/ChangesAfter"
+        - "$ref": "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: "A page of changes."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ChangesPage"
+              example:
+                items:
+                  - seq: 17
+                    op: "link"
+                    id: "0193a5c0-9000-7000-8000-000000000001"
+                    revision: 2
+                    created: 1795515280000
+                    link:
+                      type: "mentions"
+                      target: "0193a5c0-9000-7000-8000-000000000002"
+                    request: null
+                    node:
+                      id: "0193a5c0-9000-7000-8000-000000000001"
+                      kind: "note"
+                      state: "active"
+                      parent: null
+                      title: "Shopping"
+                      content_type: "text/org"
+                      props: {}
+                      tags: []
+                      revision: 3
+                      created: 1795515226123
+                      updated: 1795515300000
+                      snapshot: 3
+                  - seq: 18
+                    op: "update"
+                    id: "0193a5c0-9000-7000-8000-000000000001"
+                    revision: 3
+                    created: 1795515300000
+                    request: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+                    node:
+                      id: "0193a5c0-9000-7000-8000-000000000001"
+                      kind: "note"
+                      state: "active"
+                      parent: null
+                      title: "Shopping"
+                      content_type: "text/org"
+                      props: {}
+                      tags: []
+                      revision: 3
+                      created: 1795515226123
+                      updated: 1795515300000
+                      snapshot: 3
+                cursor: "00000000000000120000000000000012dcb7ef5c130781745d1c0a3f9e2b4471"
+                latest:
+                  seq: 18
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "410":
+          description: "The cursor no longer fits: the database was restored, or the cursor is from an older Techo. Sync again from the start."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 410
+                      code:
+                        enum:
+                          - "cursor_expired"
+              example:
+                type: "about:blank"
+                title: "Gone"
+                status: 410
+                code: "cursor_expired"
+                detail: "The cursor is no longer valid; start again from the beginning."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/changes/latest":
+    get:
+      operationId: "getLatestChange"
+      summary: "Where the feed ends now"
+      description: "The cursor at your newest change, and its seq: 0 with no change yet. The first step of keeping a copy."
+      tags:
+        - "Changes"
+      externalDocs:
+        description: "The guide: Changes"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#changes"
+      responses:
+        "200":
+          description: "Where the feed ends."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/Latest"
+              example:
+                cursor: "00000000000000120000000000000012dcb7ef5c130781745d1c0a3f9e2b4471"
+                seq: 18
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+  "/v1/requests/{id}":
+    get:
+      operationId: "getRequest"
+      summary: "What became of a request ID"
+      description: |
+        Asks, without writing, what became of a request ID: 200 and the feed's item for the change it made,
+        or 404 unknown_request, "not so far": a copy still on its way can land later. Another account's ID
+        is unknown too. Read [Giving a request up](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#giving-a-request-up) before you rely on an unknown_request.
+      tags:
+        - "Requests"
+      externalDocs:
+        description: "The guide: GET /v1/requests/{id}"
+        url: "https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#get-v1requestsid"
+      parameters:
+        - "$ref": "#/components/parameters/RequestIdPath"
+      responses:
+        "200":
+          description: "The feed's item for the change this ID made."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/FeedItem"
+              example:
+                seq: 18
+                op: "update"
+                id: "0193a5c0-9000-7000-8000-000000000001"
+                revision: 3
+                created: 1795515300000
+                request: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+                node:
+                  id: "0193a5c0-9000-7000-8000-000000000001"
+                  kind: "note"
+                  state: "active"
+                  parent: null
+                  title: "Shopping"
+                  content_type: "text/org"
+                  props: {}
+                  tags: []
+                  revision: 3
+                  created: 1795515226123
+                  updated: 1795515300000
+                  snapshot: 3
+        "400":
+          description: "Not a request ID: 36 characters, lower-case hex."
+          headers:
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 400
+                      code:
+                        enum:
+                          - "invalid_request"
+              example:
+                type: "about:blank"
+                title: "Bad Request"
+                status: 400
+                code: "invalid_request"
+                detail: "The request is not valid."
+        "401":
+          description: "No key, a key in the wrong shape, an unknown key or a revoked one: all alike."
+          headers:
+            WWW-Authenticate:
+              "$ref": "#/components/headers/WWW-Authenticate"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 401
+                      code:
+                        enum:
+                          - "unauthorized"
+              example:
+                type: "about:blank"
+                title: "Unauthorized"
+                status: 401
+                code: "unauthorized"
+                detail: "A valid API key is needed."
+        "404":
+          description: "No change of yours carries this ID, so far."
+          headers:
+            Techo-Mark:
+              "$ref": "#/components/headers/TechoMark"
+            Cache-Control:
+              "$ref": "#/components/headers/NoStore"
+          content:
+            "application/problem+json":
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Problem"
+                  - properties:
+                      status:
+                        const: 404
+                      code:
+                        enum:
+                          - "unknown_request"
+              example:
+                type: "about:blank"
+                title: "Not Found"
+                status: 404
+                code: "unknown_request"
+                detail: "No change carries this request ID."
+        "500":
+          "$ref": "#/components/responses/Internal"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+        "504":
+          "$ref": "#/components/responses/Timeout"
+components:
+  securitySchemes:
+    bearer:
+      type: "http"
+      scheme: "bearer"
+      bearerFormat: "techo_ and 64 lower-case hex digits"
+      description: |
+        An API key, sent as `Authorization: Bearer techo_...`. A login makes
+        one, and shows it once. No header, a key in the wrong shape, an
+        unknown key and a revoked key all get the same 401.
+  parameters:
+    NodeId:
+      name: "id"
+      in: "path"
+      required: true
+      description: "The node's id: a UUID of version 7, which you make. Upper and lower case are the same node."
+      schema:
+        type: "string"
+        format: "uuid"
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+      example: "0193a5c0-9000-7000-8000-000000000001"
+    KeyId:
+      name: "id"
+      in: "path"
+      required: true
+      description: "The key's id: a UUID, either case."
+      schema:
+        type: "string"
+        format: "uuid"
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+      example: "0193a5c0-8000-7000-8000-000000000002"
+    RequestIdPath:
+      name: "id"
+      in: "path"
+      required: true
+      description: "A request ID: 36 characters, lower-case hex."
+      schema:
+        type: "string"
+        minLength: 36
+        maxLength: 36
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      example: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+    RevisionNumber:
+      name: "n"
+      in: "path"
+      required: true
+      description: "A revision number: digits, no leading zero."
+      schema:
+        type: "integer"
+        minimum: 1
+        maximum: 9007199254740992
+      example: 1
+    LinkType:
+      name: "type"
+      in: "path"
+      required: true
+      description: "The link's type. Techo treats the three alike."
+      schema:
+        type: "string"
+        enum:
+          - "blocks"
+          - "mentions"
+          - "related"
+      example: "mentions"
+    LinkTarget:
+      name: "target"
+      in: "path"
+      required: true
+      description: "The node the link points at. Not the node itself."
+      schema:
+        type: "string"
+        format: "uuid"
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+      example: "0193a5c0-9000-7000-8000-000000000002"
+    Limit:
+      name: "limit"
+      in: "query"
+      description: "How many, 1 or more. Over 100 counts as 100."
+      schema:
+        type: "integer"
+        minimum: 1
+        default: 50
+      example: 50
+    KeysAfter:
+      name: "after"
+      in: "query"
+      description: "A page's `next`: the page starts after this key."
+      schema:
+        type: "string"
+        format: "uuid"
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+      example: "0193a5c0-8000-7000-8000-000000000001"
+    NodesAfter:
+      name: "after"
+      in: "query"
+      description: "A page's `next`: the page starts after this node."
+      schema:
+        type: "string"
+        format: "uuid"
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+      example: "0193a5c0-9000-7000-8000-000000000001"
+    RevisionsAfter:
+      name: "after"
+      in: "query"
+      description: "A page's `next`: the page starts below this revision."
+      schema:
+        type: "integer"
+        minimum: 1
+        maximum: 9007199254740992
+      example: 2
+    LinksAfter:
+      name: "after"
+      in: "query"
+      description: "A page's `next`: a type and an id, as `mentions:<id>`. With `type`, of that type."
+      schema:
+        type: "string"
+        maxLength: 45
+        pattern: "^(related|mentions|blocks):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+      example: "mentions:0193a5c0-9000-7000-8000-000000000002"
+    TagsAfter:
+      name: "after"
+      in: "query"
+      description: "A page's `next`: a tag. Percent-encode it, `+` as `%2B`."
+      schema:
+        type: "string"
+        minLength: 1
+        maxLength: 256
+      example: "errands"
+    ChangesAfter:
+      name: "after"
+      in: "query"
+      description: |
+        A cursor, exactly as an answer gave it. Never build or edit one. Left out: from your first change.
+        Treat it as opaque text of up to 255 characters. One from an older Techo is still sent: it gets the 410 that tells you to sync again.
+      schema:
+        type: "string"
+        minLength: 1
+        maxLength: 255
+      example: "00000000000000120000000000000012dcb7ef5c130781745d1c0a3f9e2b4471"
+    State:
+      name: "state"
+      in: "query"
+      description: "Which state to list: one a call."
+      schema:
+        type: "string"
+        enum:
+          - "active"
+          - "archived"
+          - "trashed"
+        default: "active"
+      example: "archived"
+    Parent:
+      name: "parent"
+      in: "query"
+      description: "One node's children, or `null` for the top level. Left out: every node, wherever it is."
+      schema:
+        type: "string"
+        pattern: "^(null|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$"
+      example: "null"
+    TagFilter:
+      name: "tag"
+      in: "query"
+      description: "Only the nodes that carry every tag named, each folded as a stored tag is. At most 10."
+      schema:
+        type: "array"
+        items:
+          "$ref": "#/components/schemas/TagInput"
+        maxItems: 10
+      example:
+        - "errands"
+        - "home-life"
+      style: "form"
+      explode: true
+    Direction:
+      name: "direction"
+      in: "query"
+      description: "`out`: what the node points at. `in`: what points at it."
+      schema:
+        type: "string"
+        enum:
+          - "out"
+          - "in"
+        default: "out"
+      example: "in"
+    LinkTypeFilter:
+      name: "type"
+      in: "query"
+      description: "One type only. Left out: all three."
+      schema:
+        type: "string"
+        enum:
+          - "blocks"
+          - "mentions"
+          - "related"
+      example: "mentions"
+    SearchQ:
+      name: "q"
+      in: "query"
+      required: true
+      description: |
+        The words to find: every one must be there. `"a phrase"` finds words side by side;
+        one `prefix*` a query. 1 to 256 characters, at most 10 terms and 16 words.
+        Percent-encode it. [Search](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#search) has the rest.
+      schema:
+        type: "string"
+        minLength: 1
+        maxLength: 256
+      example: "apples \"green pears\""
+    SearchKind:
+      name: "kind"
+      in: "query"
+      description: "One kind only. Left out: every kind."
+      schema:
+        type: "string"
+        enum:
+          - "project"
+          - "journal"
+          - "note"
+          - "task"
+          - "contact"
+      example: "note"
+    IfMatch:
+      name: "If-Match"
+      in: "header"
+      required: true
+      description: "The revision you expect, in quotes: only if the node is still at it. Build it from the JSON's `revision`."
+      schema:
+        type: "string"
+        pattern: "^\"[1-9][0-9]{0,15}\"$"
+      example: "\"7\""
+    IfMatchToReplace:
+      name: "If-Match"
+      in: "header"
+      description: "To replace: the revision you expect, in quotes. Send this or If-None-Match, not both."
+      schema:
+        type: "string"
+        pattern: "^\"[1-9][0-9]{0,15}\"$"
+      example: "\"7\""
+    IfNoneMatch:
+      name: "If-None-Match"
+      in: "header"
+      description: "To make: `*`, only if the id is not used yet. Send this or If-Match, not both."
+      schema:
+        type: "string"
+        const: "*"
+      example: "*"
+    RequestId:
+      name: "Techo-Request-Id"
+      in: "header"
+      description: |
+        A UUID you make, lower-case hex, any version: the same on every copy of one request,
+        a new one for a new request. Sending it again is then safe: applied once, replayed after.
+        How to rely on it: [Request IDs](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#request-ids).
+      schema:
+        type: "string"
+        minLength: 36
+        maxLength: 36
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      example: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+    Mark:
+      name: "Techo-Mark"
+      in: "header"
+      description: |
+        A restore mark, exactly as an answer showed it. With `If-Match`: the mark from the answer you read that revision in. On a write that names no revision (a create, a link, a tag's rename or removal): the mark of your last sync.
+        A mark that is not the database's is a 412 restored: nothing is written.
+        What a client does: [The restore mark](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#the-restore-mark).
+      schema:
+        type: "string"
+        minLength: 16
+        maxLength: 16
+        pattern: "^[0-7][0-9a-f]{15}$"
+      example: "3f9a1c0be77d2a54"
+  headers:
+    WWW-Authenticate:
+      description: "On every 401."
+      required: true
+      schema:
+        type: "string"
+        const: "Bearer"
+      example: "Bearer"
+    Retry-After:
+      description: "Seconds to wait before trying again."
+      required: true
+      schema:
+        type: "integer"
+        minimum: 0
+      example: 5
+    ETag:
+      description: "The node's revision, in quotes. Build If-Match from the JSON's `revision`, not from this."
+      required: true
+      schema:
+        type: "string"
+        pattern: "^\"[1-9][0-9]{0,15}\"$"
+      example: "\"1\""
+    ETagUnlessReplay:
+      description: "The node's revision, in quotes. Not on a replay."
+      schema:
+        type: "string"
+        pattern: "^\"[1-9][0-9]{0,15}\"$"
+      example: "\"2\""
+    Location:
+      description: "The new node's path."
+      required: true
+      schema:
+        type: "string"
+      example: "/v1/nodes/0193a5c0-9000-7000-8000-000000000001"
+    TechoMark:
+      description: "The database's restore mark, read with the answer's data. Keep it with each revision you hold."
+      required: true
+      schema:
+        type: "string"
+        minLength: 16
+        maxLength: 16
+        pattern: "^[0-7][0-9a-f]{15}$"
+      example: "3f9a1c0be77d2a54"
+    TechoMarkIfRead:
+      description: "The restore mark, when the 400 needed the node read first."
+      schema:
+        type: "string"
+        minLength: 16
+        maxLength: 16
+        pattern: "^[0-7][0-9a-f]{15}$"
+      example: "3f9a1c0be77d2a54"
+    RequestIdEcho:
+      description: "The request ID sent, back, when it was a good one: this server keeps the request ID's promises."
+      schema:
+        type: "string"
+        minLength: 36
+        maxLength: 36
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      example: "5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10"
+    Replayed:
+      description: "On a replay: this request had landed before, and nothing was changed."
+      schema:
+        type: "string"
+        const: "true"
+      example: "true"
+    ReplayedAlways:
+      description: "This request had landed before, and nothing was changed."
+      required: true
+      schema:
+        type: "string"
+        const: "true"
+      example: "true"
+    NoStore:
+      description: "Not to be kept by a cache."
+      required: true
+      schema:
+        type: "string"
+        const: "no-store"
+      example: "no-store"
+    NoStoreOnReplay:
+      description: "On a replay: not to be kept by a cache."
+      schema:
+        type: "string"
+        const: "no-store"
+      example: "no-store"
+  schemas:
+    Problem:
+      type: "object"
+      required:
+        - "type"
+        - "title"
+        - "status"
+        - "code"
+        - "detail"
+      properties:
+        type:
+          type: "string"
+          const: "about:blank"
+        title:
+          type: "string"
+          description: "The status's standard name."
+        status:
+          type: "integer"
+          description: "The HTTP status again."
+          minimum: 400
+          maximum: 599
+        code:
+          type: "string"
+          description: "Techo's own word. Switch on this."
+        detail:
+          type: "string"
+          description: "A plain sentence, for a person."
+      description: |
+        An error: RFC 9457 problem details, with Techo's own `code`.
+        Switch on `code`. Show `detail` to a person; do not parse it.
+    Time:
+      type: "integer"
+      description: "Whole milliseconds since 1970, UTC."
+      minimum: 0
+      examples:
+        - 1795515226123
+    When:
+      type: "string"
+      minLength: 10
+      maxLength: 20
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}(:[0-9]{2}Z)?)?$"
+      description: |
+        A date, a local time or a moment, as you set it: `2026-12-01`, `2026-12-01T15:00`
+        or `2026-12-01T20:00:00Z`. A real date, hours 00 to 23, minutes and seconds 00 to 59.
+        Techo stores it as sent, and never converts or compares it.
+      examples:
+        - "2026-12-01"
+        - "2026-12-01T15:00"
+        - "2026-12-01T20:00:00Z"
+    Health:
+      type: "object"
+      required:
+        - "status"
+      properties:
+        status:
+          type: "string"
+          const: "ok"
+    Account:
+      type: "object"
+      required:
+        - "id"
+        - "username"
+        - "email"
+        - "created"
+      properties:
+        id:
+          type: "string"
+          format: "uuid"
+          description: "The account's id. It never changes, a restore's too."
+        username:
+          type: "string"
+        email:
+          type: "string"
+          description: "As stored: one `@`, no blanks. It may hold letters outside ASCII."
+        created:
+          "$ref": "#/components/schemas/Time"
+          description: "When the account was made."
+    Key:
+      type: "object"
+      required:
+        - "id"
+        - "name"
+        - "created"
+        - "last_used"
+        - "revoked"
+      properties:
+        id:
+          type: "string"
+          format: "uuid"
+          description: "The key's id. Not the secret."
+        name:
+          type: "string"
+          minLength: 1
+          maxLength: 64
+          description: "The device it was made for."
+        created:
+          "$ref": "#/components/schemas/Time"
+        last_used:
+          type:
+            - "integer"
+            - "null"
+          minimum: 0
+          description: "The last time this key changed something, to the day; null if never. Reads do not count."
+        revoked:
+          type:
+            - "integer"
+            - "null"
+          minimum: 0
+          description: "When it was revoked; null while it works."
+      description: "An API key, never its secret."
+    KeyWithSecret:
+      description: "A key and its secret, shown this once."
+      allOf:
+        - "$ref": "#/components/schemas/Key"
+        - type: "object"
+          required:
+            - "key"
+          properties:
+            key:
+              type: "string"
+              minLength: 70
+              maxLength: 70
+              pattern: "^techo_[0-9a-f]{64}$"
+              description: "The secret: send it as `Authorization: Bearer ...`. Keep it: it is never shown again."
+    Page:
+      type: "object"
+      required:
+        - "items"
+        - "next"
+      properties:
+        items:
+          type: "array"
+        next:
+          description: "Pass it as `after` for the next page; null on the last."
+      description: "A page of a list."
+    KeyPage:
+      allOf:
+        - "$ref": "#/components/schemas/Page"
+        - properties:
+            items:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/Key"
+            next:
+              type:
+                - "string"
+                - "null"
+              format: "uuid"
+    Tag:
+      type: "string"
+      minLength: 1
+      maxLength: 64
+      description: "A tag as Techo stores it: its one form."
+    TagInput:
+      type: "string"
+      minLength: 1
+      maxLength: 256
+      description: |
+        A tag as sent: folded to its stored form (NFKC, lower case, dashes and spaces as -).
+        At most 64 characters once stored. Some characters are refused: see [Tags](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#tags).
+    TagListInput:
+      type: "array"
+      items:
+        "$ref": "#/components/schemas/TagInput"
+      maxItems: 50
+      description: "At most 50, counted as sent."
+    ProjectProps:
+      type: "object"
+      description: "A Project's props: none today, {}."
+    JournalProps:
+      type: "object"
+      description: "A Journal's props: none today, {}."
+    NoteProps:
+      type: "object"
+      properties:
+        at:
+          "$ref": "#/components/schemas/When"
+          description: "When the note is about."
+    TaskProps:
+      type: "object"
+      required:
+        - "status"
+      properties:
+        status:
+          type: "string"
+          description: "`TODO`, `DONE` or `WONTDO` today."
+        closed:
+          "$ref": "#/components/schemas/Time"
+          description: "When it stopped being TODO. Not there while it is TODO."
+        deadline:
+          "$ref": "#/components/schemas/When"
+        scheduled:
+          "$ref": "#/components/schemas/When"
+      description: "A Task's props. A command changes the status, never a replace."
+    ProjectPropsInput:
+      type: "object"
+      description: "A Project takes none: {}."
+      additionalProperties: false
+    JournalPropsInput:
+      type: "object"
+      description: "A Journal takes none: {}."
+      additionalProperties: false
+    NotePropsInput:
+      type: "object"
+      properties:
+        at:
+          "$ref": "#/components/schemas/When"
+      additionalProperties: false
+    TaskPropsInput:
+      type: "object"
+      properties:
+        status:
+          type: "string"
+          enum:
+            - "TODO"
+            - "DONE"
+            - "WONTDO"
+          description: "On a create: TODO unless you say. On a replace: the Task's own, or left out."
+        closed:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+          description: "Only when you make a Task that is already DONE or WONTDO; on a replace, the Task's own, or left out."
+        deadline:
+          "$ref": "#/components/schemas/When"
+        scheduled:
+          "$ref": "#/components/schemas/When"
+      additionalProperties: false
+    NodeSummary:
+      type: "object"
+      required:
+        - "id"
+        - "kind"
+        - "state"
+        - "parent"
+        - "title"
+        - "content_type"
+        - "props"
+        - "tags"
+        - "revision"
+        - "created"
+        - "updated"
+      properties:
+        id:
+          type: "string"
+          format: "uuid"
+          description: "A UUID of version 7, which you made. Answered in lower case."
+        kind:
+          type: "string"
+          enum:
+            - "project"
+            - "journal"
+            - "note"
+            - "task"
+            - "contact"
+          description: "Set when the node is made; it never changes."
+        state:
+          type: "string"
+          enum:
+            - "active"
+            - "archived"
+            - "trashed"
+        parent:
+          type:
+            - "string"
+            - "null"
+          format: "uuid"
+          description: "The Project or Journal it is in; null at the top level."
+        title:
+          type: "string"
+          maxLength: 1000
+        content_type:
+          type: "string"
+          minLength: 1
+          maxLength: 255
+        props:
+          type: "object"
+          description: "What is particular to the kind: its kind's props schema."
+        tags:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Tag"
+          maxItems: 50
+          description: "Sorted by code point; [] for none."
+        revision:
+          type: "integer"
+          minimum: 1
+          description: "1 when made, one more after every change. Send it back in If-Match."
+        created:
+          "$ref": "#/components/schemas/Time"
+        updated:
+          "$ref": "#/components/schemas/Time"
+          description: "Changes only when revision does."
+      description: "A node without its body, as a list, a change of state, a move and a Task's command answer it."
+      oneOf:
+        - required:
+            - "kind"
+          properties:
+            kind:
+              const: "project"
+            props:
+              "$ref": "#/components/schemas/ProjectProps"
+        - required:
+            - "kind"
+          properties:
+            kind:
+              const: "journal"
+            props:
+              "$ref": "#/components/schemas/JournalProps"
+        - required:
+            - "kind"
+          properties:
+            kind:
+              const: "note"
+            props:
+              "$ref": "#/components/schemas/NoteProps"
+        - required:
+            - "kind"
+          properties:
+            kind:
+              const: "task"
+            props:
+              "$ref": "#/components/schemas/TaskProps"
+        - required:
+            - "kind"
+          properties:
+            kind:
+              const: "contact"
+            props:
+              "$ref": "#/components/schemas/ContactProps"
+    Node:
+      description: "A node whole, with its body."
+      allOf:
+        - "$ref": "#/components/schemas/NodeSummary"
+        - type: "object"
+          required:
+            - "body"
+          properties:
+            body:
+              type: "string"
+    NodeCreate:
+      type: "object"
+      required:
+        - "kind"
+        - "title"
+        - "body"
+        - "content_type"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "project"
+            - "journal"
+            - "note"
+            - "task"
+            - "contact"
+          description: "Set now; it never changes."
+        title:
+          type: "string"
+          maxLength: 1000
+          description: "Up to 1,000 characters; may be empty; kept as sent. No U+0000."
+        body:
+          type: "string"
+          description: "Up to 1 MiB (1,048,576 bytes of UTF-8); may be empty; kept as sent. No U+0000."
+        content_type:
+          type: "string"
+          minLength: 1
+          maxLength: 255
+          pattern: "^[ -~]*/[ -~]*$"
+          description: "What the body is, such as text/org: printable ASCII with a /. Techo does nothing with it."
+        props:
+          type: "object"
+          description: "The kind's props (see the ...PropsInput schemas). Left out: {}. At most 4,096 bytes as stored: else a 413."
+        tags:
+          "$ref": "#/components/schemas/TagListInput"
+          description: "Left out: none."
+        parent:
+          type:
+            - "string"
+            - "null"
+          format: "uuid"
+          pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+          description: "A Project or Journal to make it in, or null for the top level."
+      additionalProperties: false
+      anyOf:
+        - properties:
+            kind:
+              const: "project"
+            props:
+              "$ref": "#/components/schemas/ProjectPropsInput"
+        - properties:
+            kind:
+              const: "journal"
+            props:
+              "$ref": "#/components/schemas/JournalPropsInput"
+        - properties:
+            kind:
+              const: "note"
+            props:
+              "$ref": "#/components/schemas/NotePropsInput"
+        - properties:
+            kind:
+              const: "task"
+            props:
+              "$ref": "#/components/schemas/TaskPropsInput"
+        - properties:
+            kind:
+              const: "contact"
+            props:
+              "$ref": "#/components/schemas/ContactPropsInput"
+      description: "A create's body, with If-None-Match: *. The props must suit `kind`."
+    NodeReplace:
+      type: "object"
+      required:
+        - "title"
+        - "body"
+        - "content_type"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "project"
+            - "journal"
+            - "note"
+            - "task"
+            - "contact"
+          description: "May be left out. Given, it must be the node's own: else a 409 kind_fixed."
+        title:
+          type: "string"
+          maxLength: 1000
+          description: "Up to 1,000 characters; may be empty; kept as sent. No U+0000."
+        body:
+          type: "string"
+          description: "Up to 1 MiB (1,048,576 bytes of UTF-8); may be empty; kept as sent. No U+0000."
+        content_type:
+          type: "string"
+          minLength: 1
+          maxLength: 255
+          pattern: "^[ -~]*/[ -~]*$"
+          description: "What the body is, such as text/org: printable ASCII with a /. Techo does nothing with it."
+        props:
+          type: "object"
+          description: "The kind's props, all of them. Left out: the node's are kept. {} clears them. A Task's status and closed are kept, and another value is a 409 status_fixed."
+        tags:
+          "$ref": "#/components/schemas/TagListInput"
+          description: "Left out: the node's are kept. [] clears them. A list replaces them whole."
+      additionalProperties: false
+      anyOf:
+        - properties:
+            kind:
+              const: "project"
+            props:
+              "$ref": "#/components/schemas/ProjectPropsInput"
+        - properties:
+            kind:
+              const: "journal"
+            props:
+              "$ref": "#/components/schemas/JournalPropsInput"
+        - properties:
+            kind:
+              const: "note"
+            props:
+              "$ref": "#/components/schemas/NotePropsInput"
+        - properties:
+            kind:
+              const: "task"
+            props:
+              "$ref": "#/components/schemas/TaskPropsInput"
+        - properties:
+            kind:
+              const: "contact"
+            props:
+              "$ref": "#/components/schemas/ContactPropsInput"
+      description: "A replace's body, with If-Match. The props must suit the node's kind. `id`, `revision`, the times and `parent` are a 400."
+    NodePage:
+      allOf:
+        - "$ref": "#/components/schemas/Page"
+        - properties:
+            items:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/NodeSummary"
+            next:
+              type:
+                - "string"
+                - "null"
+              format: "uuid"
+    MoveRequest:
+      type: "object"
+      required:
+        - "parent"
+      properties:
+        parent:
+          type:
+            - "string"
+            - "null"
+          format: "uuid"
+          pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+          description: "The new parent's id, or null for the top level."
+      description: "Exactly one member, `parent`. At most 16 KiB."
+      additionalProperties: false
+    Moved:
+      type: "object"
+      required:
+        - "moved"
+        - "left"
+      properties:
+        moved:
+          type: "integer"
+          minimum: 0
+          maximum: 1000
+          description: "How many moved: at most 1,000 a call. Call again until it is 0."
+        left:
+          type: "integer"
+          minimum: 0
+          description: "How many are still inside."
+    RevisionSummary:
+      type: "object"
+      required:
+        - "revision"
+        - "title"
+        - "content_type"
+        - "props"
+        - "created"
+      properties:
+        revision:
+          type: "integer"
+          minimum: 1
+        title:
+          type: "string"
+        content_type:
+          type: "string"
+        props:
+          type: "object"
+          description: "As the node's kind takes them, a Task's status filled in."
+        created:
+          "$ref": "#/components/schemas/Time"
+      description: "A kept copy of a node's content, without its body or tags."
+    Revision:
+      description: "A kept copy of a node's content, whole."
+      allOf:
+        - "$ref": "#/components/schemas/RevisionSummary"
+        - type: "object"
+          required:
+            - "body"
+            - "tags"
+          properties:
+            body:
+              type: "string"
+            tags:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/Tag"
+    RevisionPage:
+      allOf:
+        - "$ref": "#/components/schemas/Page"
+        - properties:
+            items:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/RevisionSummary"
+            next:
+              type:
+                - "integer"
+                - "null"
+              minimum: 1
+    Link:
+      type: "object"
+      required:
+        - "source"
+        - "type"
+        - "target"
+        - "created"
+      properties:
+        source:
+          type: "string"
+          format: "uuid"
+        type:
+          type: "string"
+          enum:
+            - "blocks"
+            - "mentions"
+            - "related"
+        target:
+          type: "string"
+          format: "uuid"
+        created:
+          "$ref": "#/components/schemas/Time"
+          description: "When it was first made."
+      description: "One node pointing at another."
+    LinkItem:
+      type: "object"
+      required:
+        - "type"
+        - "created"
+        - "node"
+      properties:
+        type:
+          type: "string"
+          enum:
+            - "blocks"
+            - "mentions"
+            - "related"
+        created:
+          "$ref": "#/components/schemas/Time"
+        node:
+          "$ref": "#/components/schemas/NodeSummary"
+          description: "The node at the other end, without its body."
+    LinkPage:
+      allOf:
+        - "$ref": "#/components/schemas/Page"
+        - properties:
+            items:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/LinkItem"
+            next:
+              type:
+                - "string"
+                - "null"
+              pattern: "^(related|mentions|blocks):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+              description: "A type and an id, as mentions:<id>."
+    TagCount:
+      type: "object"
+      required:
+        - "tag"
+        - "count"
+      properties:
+        tag:
+          "$ref": "#/components/schemas/Tag"
+        count:
+          type: "integer"
+          minimum: 1
+          maximum: 1000
+          description: "How many nodes carry it, in every state. 1000 means 1,000 or more."
+    TagPage:
+      allOf:
+        - "$ref": "#/components/schemas/Page"
+        - properties:
+            items:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/TagCount"
+            next:
+              type:
+                - "string"
+                - "null"
+              description: "A tag: percent-encode it as after."
+    RenameRequest:
+      type: "object"
+      required:
+        - "from"
+        - "to"
+      properties:
+        from:
+          "$ref": "#/components/schemas/TagInput"
+        to:
+          "$ref": "#/components/schemas/TagInput"
+      description: "Exactly `from` and `to`, at most 16 KiB. One tag once stored is a 400."
+      additionalProperties: false
+    RemoveRequest:
+      type: "object"
+      required:
+        - "tag"
+      properties:
+        tag:
+          "$ref": "#/components/schemas/TagInput"
+      description: "Exactly `tag`, at most 16 KiB."
+      additionalProperties: false
+    Renamed:
+      type: "object"
+      required:
+        - "renamed"
+        - "left"
+      properties:
+        renamed:
+          type: "integer"
+          minimum: 0
+          maximum: 500
+        left:
+          type: "integer"
+          minimum: 0
+          description: "Call again until it is 0."
+    Removed:
+      type: "object"
+      required:
+        - "removed"
+        - "left"
+      properties:
+        removed:
+          type: "integer"
+          minimum: 0
+          maximum: 500
+        left:
+          type: "integer"
+          minimum: 0
+          description: "Call again until it is 0."
+    NormaliseRequest:
+      type: "object"
+      required:
+        - "tags"
+      properties:
+        tags:
+          type: "array"
+          items:
+            type: "string"
+          maxItems: 50
+          description: "Words of any length: one over 256 characters is answered null."
+      description: "Exactly `tags`, at most 16 KiB."
+      additionalProperties: false
+    Stored:
+      type: "object"
+      required:
+        - "stored"
+      properties:
+        stored:
+          type: "array"
+          items:
+            type:
+              - "string"
+              - "null"
+            minLength: 1
+            maxLength: 64
+          description: "One entry for each word sent, in order: its stored form, or null when Techo refuses it as a tag."
+    SearchItem:
+      allOf:
+        - "$ref": "#/components/schemas/NodeSummary"
+        - type: "object"
+          required:
+            - "excerpt"
+          properties:
+            excerpt:
+              type: "string"
+              maxLength: 240
+              description: "Up to 240 characters of the body around the first match, or its opening; \"\" for an empty body."
+    SearchPage:
+      allOf:
+        - "$ref": "#/components/schemas/Page"
+        - properties:
+            items:
+              type: "array"
+              items:
+                "$ref": "#/components/schemas/SearchItem"
+            next:
+              type:
+                - "string"
+                - "null"
+              format: "uuid"
+    LinkEdge:
+      type: "object"
+      required:
+        - "type"
+        - "target"
+      properties:
+        type:
+          type: "string"
+          enum:
+            - "blocks"
+            - "mentions"
+            - "related"
+        target:
+          type: "string"
+          format: "uuid"
+    FeedNode:
+      description: "The node as it is now, without its body."
+      allOf:
+        - "$ref": "#/components/schemas/NodeSummary"
+        - type: "object"
+          required:
+            - "snapshot"
+          properties:
+            snapshot:
+              type: "integer"
+              minimum: 1
+              description: "The revision of its newest kept content. The body changed after revision R only if this is above R."
+    FeedItem:
+      type: "object"
+      required:
+        - "seq"
+        - "op"
+        - "id"
+        - "revision"
+        - "created"
+        - "request"
+        - "node"
+      properties:
+        seq:
+          type: "integer"
+          minimum: 1
+          description: "The change's number in your account: 1, 2, 3, none skipped."
+        op:
+          type: "string"
+          description: "What happened: `create`, `update`, `restore`, `archive`, `unarchive`, `trash`, `untrash`, `move`, `tags`, `done`, `wontdo`, `reopen`, `link`, `unlink` or `purge` today. Treat a word you do not know as \"this node changed\"."
+        id:
+          type: "string"
+          format: "uuid"
+          description: "The node."
+        revision:
+          type: "integer"
+          minimum: 1
+          description: "The node's revision at that change. Do not send it as If-Match."
+        created:
+          "$ref": "#/components/schemas/Time"
+          description: "When it happened."
+        link:
+          anyOf:
+            - "$ref": "#/components/schemas/LinkEdge"
+            - type: "null"
+          description: "On link and unlink only: the edge, from id to target. null on a change from before the feed had it."
+        request:
+          type:
+            - "string"
+            - "null"
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          description: "The request ID of the write that made it, or null."
+        node:
+          anyOf:
+            - "$ref": "#/components/schemas/FeedNode"
+            - type: "null"
+          description: "The node as it is now, or null once it is deleted."
+      description: "One change to a node. An item may gain members: ignore one you do not know."
+    ChangesPage:
+      type: "object"
+      required:
+        - "items"
+        - "cursor"
+        - "latest"
+      properties:
+        items:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/FeedItem"
+        cursor:
+          type: "string"
+          minLength: 1
+          maxLength: 255
+          description: "Pass it as the next after. Never null; an empty page gives your after back."
+        latest:
+          type: "object"
+          required:
+            - "seq"
+          properties:
+            seq:
+              type: "integer"
+              minimum: 0
+              description: "The newest change's seq, read with the items."
+    Latest:
+      type: "object"
+      required:
+        - "cursor"
+        - "seq"
+      properties:
+        cursor:
+          type: "string"
+          minLength: 1
+          maxLength: 255
+        seq:
+          type: "integer"
+          minimum: 0
+          description: "The newest change's seq; 0 with no change yet."
+    LoginRequest:
+      type: "object"
+      required:
+        - "email"
+        - "password"
+        - "name"
+      properties:
+        email:
+          type: "string"
+          description: "Its ASCII letters are not case sensitive. It may hold letters outside ASCII."
+        password:
+          type: "string"
+          description: "Case sensitive, all of it. At most 1,024 bytes."
+        name:
+          type: "string"
+          minLength: 1
+          maxLength: 64
+          description: "The new key's name, such as the device. No control character."
+      description: "Exactly these three. At most 16 KiB."
+      additionalProperties: false
+    ContactProps:
+      type: "object"
+      properties:
+        kind:
+          type: "string"
+          description: "One of `individual`, `org` or `location` today: show or keep a word you do not know."
+        name:
+          "$ref": "#/components/schemas/ContactName"
+        organizations:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactOrganization"
+        titles:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactTitle"
+        emails:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactEmail"
+        phones:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactPhone"
+        addresses:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactAddress"
+        anniversaries:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactAnniversary"
+        links:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactLink"
+        onlineServices:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactOnlineService"
+        speakToAs:
+          "$ref": "#/components/schemas/ContactSpeakToAs"
+      description: |
+        A Contact's props: part of JSContact (RFC 9553), its names and shapes.
+        The contact's full name is the node's `title`. Techo will add members:
+        send back what you do not know.
+    ContactName:
+      type: "object"
+      required:
+        - "components"
+      properties:
+        components:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ContactNameComponent"
+        isOrdered:
+          type: "boolean"
+    ContactNameComponent:
+      type: "object"
+      required:
+        - "kind"
+        - "value"
+      properties:
+        kind:
+          type: "string"
+          description: "One of `title`, `given`, `given2`, `surname`, `surname2`, `credential` or `generation` today: show or keep a word you do not know."
+        value:
+          type: "string"
+    ContactOrganization:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        units:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ContactOrgUnit"
+        contexts:
+          "$ref": "#/components/schemas/ContactContexts"
+    ContactOrgUnit:
+      type: "object"
+      required:
+        - "name"
+      properties:
+        name:
+          type: "string"
+    ContactTitle:
+      type: "object"
+      required:
+        - "name"
+      properties:
+        name:
+          type: "string"
+        kind:
+          type: "string"
+          description: "One of `title` or `role` today: show or keep a word you do not know."
+        organizationId:
+          type: "string"
+    ContactEmail:
+      type: "object"
+      required:
+        - "address"
+      properties:
+        address:
+          type: "string"
+        contexts:
+          "$ref": "#/components/schemas/ContactContexts"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+    ContactPhone:
+      type: "object"
+      required:
+        - "number"
+      properties:
+        number:
+          type: "string"
+        features:
+          "$ref": "#/components/schemas/ContactPhoneFeatures"
+        contexts:
+          "$ref": "#/components/schemas/ContactContexts"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+    ContactAddress:
+      type: "object"
+      properties:
+        components:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ContactAddressComponent"
+        isOrdered:
+          type: "boolean"
+        countryCode:
+          type: "string"
+        full:
+          type: "string"
+        contexts:
+          "$ref": "#/components/schemas/ContactAddressContexts"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+    ContactAddressComponent:
+      type: "object"
+      required:
+        - "kind"
+        - "value"
+      properties:
+        kind:
+          type: "string"
+          description: "One of `room`, `apartment`, `floor`, `building`, `number`, `name`, `block`, `subdistrict`, `district`, `locality`, `region`, `postcode`, `country`, `direction`, `landmark` or `postOfficeBox` today: show or keep a word you do not know."
+        value:
+          type: "string"
+    ContactAnniversary:
+      type: "object"
+      required:
+        - "kind"
+        - "date"
+      properties:
+        kind:
+          type: "string"
+          description: "One of `birth`, `death` or `wedding` today: show or keep a word you do not know."
+        date:
+          "$ref": "#/components/schemas/ContactPartialDate"
+    ContactPartialDate:
+      type: "object"
+      properties:
+        year:
+          type: "integer"
+          minimum: 1
+          maximum: 9999
+        month:
+          type: "integer"
+          minimum: 1
+          maximum: 12
+        day:
+          type: "integer"
+          minimum: 1
+          maximum: 31
+      description: "A year alone, a year and a month, or a month and a day with no year; a real date. 29 February with no year is one."
+    ContactLink:
+      type: "object"
+      required:
+        - "uri"
+      properties:
+        uri:
+          type: "string"
+          format: "uri"
+        kind:
+          type: "string"
+          description: "One of `contact` today: show or keep a word you do not know."
+        contexts:
+          "$ref": "#/components/schemas/ContactContexts"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+    ContactOnlineService:
+      type: "object"
+      properties:
+        service:
+          type: "string"
+        uri:
+          type: "string"
+          format: "uri"
+        user:
+          type: "string"
+        contexts:
+          "$ref": "#/components/schemas/ContactContexts"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+    ContactSpeakToAs:
+      type: "object"
+      properties:
+        grammaticalGender:
+          type: "string"
+          description: "One of `animate`, `common`, `feminine`, `inanimate`, `masculine` or `neuter` today: show or keep a word you do not know."
+        pronouns:
+          type: "object"
+          description: "A map, keyed by an id the client chose."
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactPronouns"
+    ContactPronouns:
+      type: "object"
+      required:
+        - "pronouns"
+      properties:
+        pronouns:
+          type: "string"
+        contexts:
+          "$ref": "#/components/schemas/ContactContexts"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+    ContactContexts:
+      type: "object"
+      description: "A set: each member's value is true."
+      properties:
+        private:
+          const: true
+        work:
+          const: true
+    ContactAddressContexts:
+      type: "object"
+      description: "A set: each member's value is true."
+      properties:
+        private:
+          const: true
+        work:
+          const: true
+        billing:
+          const: true
+        delivery:
+          const: true
+    ContactPhoneFeatures:
+      type: "object"
+      description: "A set: each member's value is true."
+      properties:
+        mobile:
+          const: true
+        voice:
+          const: true
+        text:
+          const: true
+        video:
+          const: true
+        main-number:
+          const: true
+        textphone:
+          const: true
+        fax:
+          const: true
+        pager:
+          const: true
+    ContactPropsInput:
+      type: "object"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "individual"
+            - "org"
+            - "location"
+        name:
+          "$ref": "#/components/schemas/ContactNameInput"
+        organizations:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactOrganizationInput"
+        titles:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactTitleInput"
+        emails:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactEmailInput"
+        phones:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactPhoneInput"
+        addresses:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactAddressInput"
+        anniversaries:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactAnniversaryInput"
+        links:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactLinkInput"
+        onlineServices:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactOnlineServiceInput"
+        speakToAs:
+          "$ref": "#/components/schemas/ContactSpeakToAsInput"
+      additionalProperties: false
+      description: |
+        A Contact's props: part of JSContact (RFC 9553), its names and shapes.
+        Every member is optional, and {} is a Contact. A member not listed is a 400.
+        A title's `organizationId` must be a key of `organizations`.
+        Where Techo is stricter than JSContact: [A Contact](https://github.com/Kiyomi-Computation-Systems/techo/blob/main/docs/api.md#a-contact).
+    ContactNameInput:
+      type: "object"
+      required:
+        - "components"
+      properties:
+        components:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ContactNameComponentInput"
+          minItems: 1
+        isOrdered:
+          type: "boolean"
+        "@type":
+          const: "Name"
+      additionalProperties: false
+      minProperties: 1
+    ContactNameComponentInput:
+      type: "object"
+      required:
+        - "kind"
+        - "value"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "title"
+            - "given"
+            - "given2"
+            - "surname"
+            - "surname2"
+            - "credential"
+            - "generation"
+        value:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "NameComponent"
+      additionalProperties: false
+      minProperties: 1
+    ContactOrganizationInput:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        units:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ContactOrgUnitInput"
+          minItems: 1
+        contexts:
+          "$ref": "#/components/schemas/ContactContextsInput"
+        "@type":
+          const: "Organization"
+      additionalProperties: false
+      minProperties: 1
+      anyOf:
+        - required:
+            - "name"
+        - required:
+            - "units"
+    ContactOrgUnitInput:
+      type: "object"
+      required:
+        - "name"
+      properties:
+        name:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "OrgUnit"
+      additionalProperties: false
+      minProperties: 1
+    ContactTitleInput:
+      type: "object"
+      required:
+        - "name"
+      properties:
+        name:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        kind:
+          type: "string"
+          enum:
+            - "title"
+            - "role"
+        organizationId:
+          type: "string"
+          minLength: 1
+          maxLength: 255
+          pattern: "^[A-Za-z0-9_-]+$"
+        "@type":
+          const: "Title"
+      additionalProperties: false
+      minProperties: 1
+    ContactEmailInput:
+      type: "object"
+      required:
+        - "address"
+      properties:
+        address:
+          type: "string"
+          minLength: 3
+          maxLength: 254
+          description: "Plain name@domain, in ASCII: no quoted name, no brackets."
+        contexts:
+          "$ref": "#/components/schemas/ContactContextsInput"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "EmailAddress"
+      additionalProperties: false
+      minProperties: 1
+    ContactPhoneInput:
+      type: "object"
+      required:
+        - "number"
+      properties:
+        number:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        features:
+          "$ref": "#/components/schemas/ContactPhoneFeaturesInput"
+        contexts:
+          "$ref": "#/components/schemas/ContactContextsInput"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "Phone"
+      additionalProperties: false
+      minProperties: 1
+    ContactAddressInput:
+      type: "object"
+      properties:
+        components:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ContactAddressComponentInput"
+          minItems: 1
+        isOrdered:
+          type: "boolean"
+        countryCode:
+          type: "string"
+          minLength: 2
+          maxLength: 2
+          pattern: "^[A-Z]{2}$"
+          description: "Two capital letters. Techo does not check the country exists."
+        full:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "The one string that may hold a line break: \\n, never \\r\\n."
+        contexts:
+          "$ref": "#/components/schemas/ContactAddressContextsInput"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        "@type":
+          const: "Address"
+      additionalProperties: false
+      minProperties: 1
+      anyOf:
+        - required:
+            - "components"
+        - required:
+            - "countryCode"
+        - required:
+            - "full"
+    ContactAddressComponentInput:
+      type: "object"
+      required:
+        - "kind"
+        - "value"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "room"
+            - "apartment"
+            - "floor"
+            - "building"
+            - "number"
+            - "name"
+            - "block"
+            - "subdistrict"
+            - "district"
+            - "locality"
+            - "region"
+            - "postcode"
+            - "country"
+            - "direction"
+            - "landmark"
+            - "postOfficeBox"
+        value:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "AddressComponent"
+      additionalProperties: false
+      minProperties: 1
+    ContactAnniversaryInput:
+      type: "object"
+      required:
+        - "kind"
+        - "date"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "birth"
+            - "death"
+            - "wedding"
+        date:
+          "$ref": "#/components/schemas/ContactPartialDateInput"
+        "@type":
+          const: "Anniversary"
+      additionalProperties: false
+      minProperties: 1
+    ContactPartialDateInput:
+      type: "object"
+      properties:
+        year:
+          type: "integer"
+          minimum: 1
+          maximum: 9999
+        month:
+          type: "integer"
+          minimum: 1
+          maximum: 12
+        day:
+          type: "integer"
+          minimum: 1
+          maximum: 31
+        "@type":
+          const: "PartialDate"
+      additionalProperties: false
+      minProperties: 1
+      description: "A year alone, a year and a month, or a month and a day with no year; a real date. 29 February with no year is one."
+    ContactLinkInput:
+      type: "object"
+      required:
+        - "uri"
+      properties:
+        uri:
+          type: "string"
+          format: "uri"
+          minLength: 1
+          maxLength: 1000
+          description: "A URI with a scheme, in ASCII. Any scheme is taken: check it before you open one."
+        kind:
+          type: "string"
+          enum:
+            - "contact"
+        contexts:
+          "$ref": "#/components/schemas/ContactContextsInput"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "Link"
+      additionalProperties: false
+      minProperties: 1
+    ContactOnlineServiceInput:
+      type: "object"
+      properties:
+        service:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        uri:
+          type: "string"
+          format: "uri"
+          minLength: 1
+          maxLength: 1000
+          description: "A URI with a scheme, in ASCII. Any scheme is taken: check it before you open one."
+        user:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        contexts:
+          "$ref": "#/components/schemas/ContactContextsInput"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        label:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        "@type":
+          const: "OnlineService"
+      additionalProperties: false
+      minProperties: 1
+      anyOf:
+        - required:
+            - "uri"
+        - required:
+            - "user"
+    ContactSpeakToAsInput:
+      type: "object"
+      properties:
+        grammaticalGender:
+          type: "string"
+          enum:
+            - "animate"
+            - "common"
+            - "feminine"
+            - "inanimate"
+            - "masculine"
+            - "neuter"
+        pronouns:
+          type: "object"
+          description: "A map, keyed by an id you choose: 1 to 255 of letters, digits, - and _."
+          propertyNames:
+            type: "string"
+            minLength: 1
+            maxLength: 255
+            pattern: "^[A-Za-z0-9_-]+$"
+          minProperties: 1
+          additionalProperties:
+            "$ref": "#/components/schemas/ContactPronounsInput"
+        "@type":
+          const: "SpeakToAs"
+      additionalProperties: false
+      minProperties: 1
+      anyOf:
+        - required:
+            - "grammaticalGender"
+        - required:
+            - "pronouns"
+    ContactPronounsInput:
+      type: "object"
+      required:
+        - "pronouns"
+      properties:
+        pronouns:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+          description: "Not empty or only white space; no control character, U+2028 or U+2029."
+        contexts:
+          "$ref": "#/components/schemas/ContactContextsInput"
+        pref:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          description: "1 is the most preferred."
+        "@type":
+          const: "Pronouns"
+      additionalProperties: false
+      minProperties: 1
+    ContactContextsInput:
+      type: "object"
+      description: "A set: each member's value is true."
+      properties:
+        private:
+          const: true
+        work:
+          const: true
+      additionalProperties: false
+      minProperties: 1
+    ContactAddressContextsInput:
+      type: "object"
+      description: "A set: each member's value is true."
+      properties:
+        private:
+          const: true
+        work:
+          const: true
+        billing:
+          const: true
+        delivery:
+          const: true
+      additionalProperties: false
+      minProperties: 1
+    ContactPhoneFeaturesInput:
+      type: "object"
+      description: "A set: each member's value is true."
+      properties:
+        mobile:
+          const: true
+        voice:
+          const: true
+        text:
+          const: true
+        video:
+          const: true
+        main-number:
+          const: true
+        textphone:
+          const: true
+        fax:
+          const: true
+        pager:
+          const: true
+      additionalProperties: false
+      minProperties: 1
+  responses:
+    Unauthorized:
+      description: "No key, a key in the wrong shape, an unknown key or a revoked one: all alike."
+      headers:
+        WWW-Authenticate:
+          "$ref": "#/components/headers/WWW-Authenticate"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 401
+                  code:
+                    enum:
+                      - "unauthorized"
+          example:
+            type: "about:blank"
+            title: "Unauthorized"
+            status: 401
+            code: "unauthorized"
+            detail: "A valid API key is needed."
+    UnauthorizedEchoed:
+      description: "No key, a key in the wrong shape, an unknown key or a revoked one: all alike. Read nothing from an echo here."
+      headers:
+        WWW-Authenticate:
+          "$ref": "#/components/headers/WWW-Authenticate"
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 401
+                  code:
+                    enum:
+                      - "unauthorized"
+          example:
+            type: "about:blank"
+            title: "Unauthorized"
+            status: 401
+            code: "unauthorized"
+            detail: "A valid API key is needed."
+    BadRequest:
+      description: "A bad id or query."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 400
+                  code:
+                    enum:
+                      - "invalid_request"
+          example:
+            type: "about:blank"
+            title: "Bad Request"
+            status: 400
+            code: "invalid_request"
+            detail: "The request is not valid."
+    BadRequestEchoed:
+      description: "A bad id, header or path, or a header this route refuses."
+      headers:
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 400
+                  code:
+                    enum:
+                      - "invalid_request"
+          example:
+            type: "about:blank"
+            title: "Bad Request"
+            status: 400
+            code: "invalid_request"
+            detail: "The request is not valid."
+    BadBody:
+      description: "The body is not JSON, or not the object this route takes. On a write that takes headers, a bad header too."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 400
+                  code:
+                    enum:
+                      - "invalid_json"
+                      - "invalid_request"
+          example:
+            type: "about:blank"
+            title: "Bad Request"
+            status: 400
+            code: "invalid_json"
+            detail: "The request body is not valid JSON."
+    BadBodyEchoed:
+      description: "The body is not JSON, or not the object this route takes; or a bad id or header."
+      headers:
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 400
+                  code:
+                    enum:
+                      - "invalid_json"
+                      - "invalid_request"
+          example:
+            type: "about:blank"
+            title: "Bad Request"
+            status: 400
+            code: "invalid_json"
+            detail: "The request body is not valid JSON."
+    NotFound:
+      description: "No such node of yours: another account's and a deleted one look the same."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 404
+                  code:
+                    enum:
+                      - "not_found"
+          example:
+            type: "about:blank"
+            title: "Not Found"
+            status: 404
+            code: "not_found"
+            detail: "There is no such thing here."
+    NotFoundEchoed:
+      description: "No such node of yours: another account's and a deleted one look the same. For a kept copy's restore, also: no copy at that revision."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 404
+                  code:
+                    enum:
+                      - "not_found"
+          example:
+            type: "about:blank"
+            title: "Not Found"
+            status: 404
+            code: "not_found"
+            detail: "There is no such thing here."
+    KeyNotFound:
+      description: "No such key of yours: another account's looks the same."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 404
+                  code:
+                    enum:
+                      - "not_found"
+          example:
+            type: "about:blank"
+            title: "Not Found"
+            status: 404
+            code: "not_found"
+            detail: "There is no such thing here."
+    StaleEchoed:
+      description: "Not at the revision you gave, or the mark you sent is not the database's. Nothing was written."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 412
+                  code:
+                    enum:
+                      - "precondition_failed"
+                      - "restored"
+          example:
+            type: "about:blank"
+            title: "Precondition Failed"
+            status: 412
+            code: "precondition_failed"
+            detail: "The node has changed or already exists; read it again."
+    Restored:
+      description: "The mark you sent is not the database's: it was restored from a backup. Sync again. Nothing was written."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 412
+                  code:
+                    enum:
+                      - "restored"
+          example:
+            type: "about:blank"
+            title: "Precondition Failed"
+            status: 412
+            code: "restored"
+            detail: "The data was restored from a backup since you read it; sync again."
+    RestoredEchoed:
+      description: "The mark you sent is not the database's: it was restored from a backup. Sync again. Nothing was written."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 412
+                  code:
+                    enum:
+                      - "restored"
+          example:
+            type: "about:blank"
+            title: "Precondition Failed"
+            status: 412
+            code: "restored"
+            detail: "The data was restored from a backup since you read it; sync again."
+    StateConflictEchoed:
+      description: "The node's state does not allow this; or the request ID is on another change."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 409
+                  code:
+                    enum:
+                      - "wrong_state"
+                      - "request_id_reused"
+          example:
+            type: "about:blank"
+            title: "Conflict"
+            status: 409
+            code: "wrong_state"
+            detail: "The node's state does not allow this request."
+    TaskConflictEchoed:
+      description: "In the trash, no Task, or a status the command cannot leave; or the request ID is on another change."
+      headers:
+        Techo-Mark:
+          "$ref": "#/components/headers/TechoMark"
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 409
+                  code:
+                    enum:
+                      - "wrong_state"
+                      - "not_a_task"
+                      - "wrong_status"
+                      - "request_id_reused"
+          example:
+            type: "about:blank"
+            title: "Conflict"
+            status: 409
+            code: "wrong_state"
+            detail: "The node's state does not allow this request."
+    TooLarge:
+      description: "The body is over 16 KiB."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 413
+                  code:
+                    enum:
+                      - "payload_too_large"
+          example:
+            type: "about:blank"
+            title: "Content Too Large"
+            status: 413
+            code: "payload_too_large"
+            detail: "The request body is too large."
+    TooLargeEchoed:
+      description: "The body is over 16 KiB."
+      headers:
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 413
+                  code:
+                    enum:
+                      - "payload_too_large"
+          example:
+            type: "about:blank"
+            title: "Content Too Large"
+            status: 413
+            code: "payload_too_large"
+            detail: "The request body is too large."
+    NotJson:
+      description: "Content-Type is not application/json."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 415
+                  code:
+                    enum:
+                      - "unsupported_media_type"
+          example:
+            type: "about:blank"
+            title: "Unsupported Media Type"
+            status: 415
+            code: "unsupported_media_type"
+            detail: "The request body must be application/json."
+    NotJsonEchoed:
+      description: "Content-Type is not application/json."
+      headers:
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 415
+                  code:
+                    enum:
+                      - "unsupported_media_type"
+          example:
+            type: "about:blank"
+            title: "Unsupported Media Type"
+            status: 415
+            code: "unsupported_media_type"
+            detail: "The request body must be application/json."
+    PreconditionRequired:
+      description: "No If-Match."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 428
+                  code:
+                    enum:
+                      - "precondition_required"
+          example:
+            type: "about:blank"
+            title: "Precondition Required"
+            status: 428
+            code: "precondition_required"
+            detail: "A write needs If-Match, or If-None-Match: * to create."
+    PreconditionRequiredEchoed:
+      description: "No If-Match."
+      headers:
+        Techo-Request-Id:
+          "$ref": "#/components/headers/RequestIdEcho"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 428
+                  code:
+                    enum:
+                      - "precondition_required"
+          example:
+            type: "about:blank"
+            title: "Precondition Required"
+            status: 428
+            code: "precondition_required"
+            detail: "A write needs If-Match, or If-None-Match: * to create."
+    Internal:
+      description: "Something broke. A write may or may not have happened."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 500
+                  code:
+                    enum:
+                      - "internal"
+          example:
+            type: "about:blank"
+            title: "Internal Server Error"
+            status: 500
+            code: "internal"
+            detail: "Something went wrong on the server."
+    Unavailable:
+      description: "Busy, stopping, or the database moved. Try again later."
+      headers:
+        Retry-After:
+          "$ref": "#/components/headers/Retry-After"
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 503
+                  code:
+                    enum:
+                      - "unavailable"
+          example:
+            type: "about:blank"
+            title: "Service Unavailable"
+            status: 503
+            code: "unavailable"
+            detail: "The service is busy or not ready; try again soon."
+    Timeout:
+      description: "It took too long. A read was stopped; a write may still land."
+      content:
+        "application/problem+json":
+          schema:
+            allOf:
+              - "$ref": "#/components/schemas/Problem"
+              - properties:
+                  status:
+                    const: 504
+                  code:
+                    enum:
+                      - "timeout"
+          example:
+            type: "about:blank"
+            title: "Gateway Timeout"
+            status: 504
+            code: "timeout"
+            detail: "The request took too long."

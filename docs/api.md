@@ -6,6 +6,10 @@ Every route is under `/v1`, speaks JSON, and needs an API key, except
 An account is made at the command line, not over the API: see
 [Make an account](running.md#make-an-account).
 
+For tools there is [`openapi.yaml`](openapi.yaml), an OpenAPI 3.1
+description of every route. This guide is the contract: it says how a
+client should behave, which that file cannot.
+
 ## Log in
 
 An email and a password make a new API key.
@@ -1149,7 +1153,7 @@ and replays it after that.**
 ```sh
 curl -X PUT -H "Authorization: Bearer $KEY" -H 'If-Match: "7"' \
   -H 'Techo-Request-Id: 5f0c2f6e-8f0a-4c56-9d3b-2a1e7b9c4d10' \
-  -H 'Content-Type: application/json' -d '{"title":"Shopping","body":"milk"}' \
+  -H 'Content-Type: application/json' -d '{"title":"Shopping","body":"milk","content_type":"text/org"}' \
   http://127.0.0.1:8080/v1/nodes/0193a5c0-9000-7000-8000-000000000001
 ```
 
@@ -1564,11 +1568,15 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 | `invalid_parent` | 409 | The parent cannot hold this node. |
 | `would_loop` | 409 | The move would put a node under itself. |
 | `has_children` | 409 | The node still has children. |
+| `not_a_task` | 409 | The node is not a Task. |
+| `wrong_status` | 409 | The Task's status does not allow this request. |
+| `status_fixed` | 409 | A replace cannot change a Task's status or closed time. |
 | `request_id_reused` | 409 | The request ID was used for another request. |
 | `cursor_expired` | 410 | The feed's cursor no longer fits the server's changes; sync again from the start. |
 | `precondition_failed` | 412 | The node has changed, or already exists; read it again. |
 | `restored` | 412 | The data was restored from a backup since you read it; sync again. |
 | `payload_too_large` | 413 | The request body is too large. |
+| `props_too_large` | 413 | A node's `props` are too large. |
 | `unsupported_media_type` | 415 | The request body must be `application/json`. |
 | `precondition_required` | 428 | A write needs `If-Match`, or `If-None-Match: *` to make a node. |
 | `rate_limited` | 429 | Too many login attempts. Has `Retry-After`. |
