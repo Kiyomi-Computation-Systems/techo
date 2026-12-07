@@ -238,13 +238,16 @@ was restored byte for byte.
   **Added here, on the owner's word.**
 - **`HEAD`** is answered on every `GET` route, by the router. The guide
   does not say so; the description leaves it out.
-- **The guide's list of answers without a mark** does not name "a 400 for
-  a bad query". The server sends none there.
+- **The guide's list of answers without a mark** did not name "a 400 for
+  a bad query". The server sends none there. **Added here, on the
+  owner's word (2026-12-07).**
 - **`GET /health`** has no section in the guide.
 - The guide's example cursor ends in a mark that is not its example
   `Techo-Mark`.
 
-The other four are not changed in this slice.
+The other three are left as they are, on the owner's word: `HEAD`
+stays unpromised, `/health` stays in the admin's guide, and the example
+cursor stays.
 
 ## The closing review (2026-12-06, Opus, read-only)
 

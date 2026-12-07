@@ -363,9 +363,10 @@ From [outline.md](outline.md) §14, each for the slice named:
 - **Closed before the PR, on the owner's word:** the suite reads
   patterns (SRFI 115 from chez-srfi, no new dependency) and the formats
   `uuid` and `uri`, holds every request a case sends to its operation's
-  parameters, and has rows at every pattern's edges. Two of the six
-  guide faults are fixed: the Request IDs example and the Errors table.
-- **Left open:** four guide faults for the owner (the plan lists them).
+  parameters, and has rows at every pattern's edges. Three of the six
+  guide faults are fixed: the Request IDs example, the Errors table and
+  the unmarked `400` for a bad query. The owner left the other three as
+  they are (the plan lists them).
 
 ### Slice 12: the tags' normalise route (merged 2026-12-04, #37)
 

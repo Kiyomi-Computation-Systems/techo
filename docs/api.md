@@ -1341,8 +1341,8 @@ status: a `200`, a `404`, a `409`, a `412`. It was read at the same moment
 as the answer's data.
 
 It is not on a `401`; a `413`, `415` or `428`, or a `400` for a bad
-header, path or body shape (they are answered before anything is read); a
-`500`, `503` or `504`; nor on login, keys, account, health and
+header, path, query or body shape (they are answered before anything is
+read); a `500`, `503` or `504`; nor on login, keys, account, health and
 [`tags/normalise`](#ask-what-a-tag-would-be-stored-as). A `400`
 that needed the node read first has it.
 
