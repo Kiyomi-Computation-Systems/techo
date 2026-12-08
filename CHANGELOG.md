@@ -172,6 +172,9 @@ Each release's changes. Dates are UTC.
   land on another device's edit. See "The restore mark" in `docs/api.md`.
 - `POST /v1/tags/normalise` answers what each sent tag would be stored
   as, or `null` for one Techo refuses, and stores nothing.
+- `docs/openapi.yaml`: an OpenAPI 3.1 description of every route, for
+  tools. It is made from data by `make openapi` and held to the server
+  by tests. The guide stays the contract.
 
 ### Changed
 

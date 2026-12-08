@@ -3,7 +3,7 @@
 ;;; router, and the middlewares around it, in their order. It reads no
 ;;; clock, no entropy and no environment of its own: they are arguments.
 (library (techo app)
-  (export make-app wrap-app wrap-errors wrap-server request-timeout-ms)
+  (export make-app app-routes wrap-app wrap-errors wrap-server request-timeout-ms)
   (import (rnrs)
           (only (chezscheme) real-time)
           (circuit)
@@ -59,12 +59,20 @@
                  (list read write wall-clock random-bytes clock))
        (unless (or (not kit) (login-kit? kit))
          (assertion-violation 'make-app "a login kit is make-login-kit's, or #f" kit))
-       (make-router
-        (cons (route "/health" (GET health))
-              (append (key-routes read write wall-clock random-bytes clock)
-                      (node-routes read write wall-clock clock)
-                      (if kit (login-routes read write wall-clock random-bytes clock kit) '())))
-        not-found))))
+       (make-router (app-routes read write wall-clock random-bytes clock kit) not-found))))
+
+  ;; app-routes : Runner Runner (-> Integer) (Natural -> Bytevector) (-> Integer) (U LoginKit #f)
+  ;;              -> (Listof Route)
+  ;; Every route make-app serves, as it hands them to make-router: /health,
+  ;; the key routes, the node routes, and POST /v1/login when KIT is a kit.
+  ;; The arguments are make-app's, unchecked here. circuit's routes-table
+  ;; lists them as data, which is how the API's description is held to
+  ;; the routes (tests/test-openapi.sps).
+  (define (app-routes read write wall-clock random-bytes clock kit)
+    (cons (route "/health" (GET health))
+          (append (key-routes read write wall-clock random-bytes clock)
+                  (node-routes read write wall-clock clock)
+                  (if kit (login-routes read write wall-clock random-bytes clock kit) '()))))
 
   ;; wrap-app : Handler (String -> Void) [Natural] -> Handler
   ;; HANDLER inside the stack, innermost first: wrap-db (an unavailable

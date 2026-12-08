@@ -432,3 +432,26 @@ disagree, the record wins and this file gets fixed.
   `tests/test-tags.sps`: each alone, and each after a letter, where a mark
   composes and a rule of place (the final sigma) shows. A change there is a broken promise of the guide's,
   the owner's to rule on, never a number to update.
+
+## The API's description (slice 13; ADR-0016)
+
+- **`docs/openapi.yaml` is generated.** Change `tests/openapi.sls`, run
+  `make openapi`, commit both. Never edit the YAML by hand.
+- **A change to a route changes the description in the same slice:** a
+  new route, method, status, error code, header or answer member fails
+  `tests/test-openapi.sps` until it is described and a case makes it
+  happen.
+- **The guide wins.** The description restates no client rule; it links
+  the guide's section.
+- **A request is as the server judges it; an answer is left open.**
+- **A `pattern`, `format` or limit on a request is never narrower than
+  the server.** A new pattern needs rows at its edges, the widest value
+  the server takes and one just outside: in the suite's `body-cases` for
+  a request body, in `edge-params` for a parameter. A pattern in a form
+  `tests/openapi-pattern.sls` does not read fails the suite: add the form
+  there, with its tests. So does a `format` the checker does not read
+  (it reads `uuid` and `uri`): add it to the checker with its judge, or
+  leave the format out.
+- **Examples are made up and look it.** No value that could be a real
+  key.
+

@@ -891,6 +891,15 @@ it.
 - **Rule:** no string a route is handed holds a lone surrogate; a test of
   one expects `invalid_json`, not a refused word.
 
+## `mktemp` makes its file readable by its owner alone
+
+- **What:** `mktemp` creates its file with mode 600, whatever the umask.
+  A generated file written there and renamed into place is unreadable by
+  others. Seen on the first `docs/openapi.yaml`.
+- **To see it:** `t=$(mktemp build/x.XXXXXX); stat -c %a "$t"` prints
+  `600` under umask 0002.
+- **Rule:** `chmod 644` a file meant to be committed before the `mv`.
+
 The siblings' traps apply wherever Techo touches the same ground. Read them there:
 
 - chez-sqlite3: `.plans/traps.md`
