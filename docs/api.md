@@ -1581,7 +1581,7 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 | `precondition_required` | 428 | A write needs `If-Match`, or `If-None-Match: *` to make a node. |
 | `rate_limited` | 429 | Too many login attempts. Has `Retry-After`. |
 | `internal` | 500 | Something went wrong on the server. |
-| `unavailable` | 503 | The service is busy or not ready; try again soon. |
+| `unavailable` | 503 | The service is busy or not ready; try again soon. Has `Retry-After`. |
 | `timeout` | 504 | The request took too long. |
 | `error` | other | The request could not be completed. |
 

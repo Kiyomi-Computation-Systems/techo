@@ -332,3 +332,33 @@ Two of the gaps below were closed before the PR.
 - The echo on a `DELETE`'s replay-only `200` is always sent and is not
   marked required.
 - `info.version` is the server's, `0.0.0` until a release.
+
+## The client's read (2026-12-07, Q12)
+
+The techo.el session read the file at `ef122af`, by reading and not by
+running. Every request techo.el sends fits the file. It sent eight
+notes on text that could mislead a client author. Its notes are not
+decisions; the owner ruled.
+
+- **Fixed in the description's prose:**
+  - a `412` is told apart by code: `precondition_failed` is read, merge,
+    write again; `restored` is sync first, do not merge yet;
+  - a replace's `200` no longer reads as if a create's replay were the
+    whole node;
+  - `Techo-Mark`: an answer without it (an older Techo, a proxy) is not
+    covered, not malformed;
+  - a plain `not_found` on the request lookup and on `normalise` is a
+    Techo from before the route;
+  - the `Mark` parameter says to send none before the first answer, and
+    the replace's text fits a create.
+- **Closed request schemas stay** (Q7). The replace's text now warns
+  that a later Techo takes more members and words, so a client must not
+  check what it sends back against an older copy of the file.
+- **The guide's `unavailable` row gains "Has `Retry-After`".** The server
+  sends it on every `503` and the suite holds that; the guide had
+  promised it for login only.
+- **The mark's pattern and the guide's "16 hex digits" are both left.**
+  A client copies a mark and never makes one.
+- **Left, as already on record:** revision bounds that differ by place;
+  a create with no `kind` fits the replace branch (the server tells them
+  apart by header); `/health` lists no error.

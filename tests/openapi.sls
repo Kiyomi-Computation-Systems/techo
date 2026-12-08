@@ -217,10 +217,11 @@
   ;; with its ETag when ETAG?; or, on a replay, the feed's item for the
   ;; change the request made, Techo-Replayed and Cache-Control: no-store,
   ;; and no ETag.
-  (define (replayable description name example etag?)
+  (define (replayable description name example etag? . after)
     (json-response
      (s+ description " Or a replay: the feed's item for the change this request made, with"
-         " `Techo-Replayed: true`, and no `ETag`.")
+         " `Techo-Replayed: true`, and no `ETag`."
+         (if (null? after) "" (s+ " " (car after))))
      (obj "oneOf" (arr (sref name) (sref "FeedItem")))
      example
      (append (if etag? (list etag-unless-replay-h) '())
@@ -869,7 +870,7 @@
                               (s+ "How to rely on it: " (see "Request IDs" "request-ids") "."))
                         request-id-example)
      "Mark" (param "Techo-Mark" "header" #f (typed "string" "minLength" 16 "maxLength" 16 "pattern" mark-pattern)
-                   (text "A restore mark, exactly as an answer showed it. With `If-Match`: the mark from the answer you read that revision in. On a write that names no revision (a create, a link, a tag's rename or removal): the mark of your last sync."
+                   (text "A restore mark, exactly as an answer showed it. With `If-Match`: the mark from the answer you read that revision in. On a write that names no revision (a create, a link, a tag's rename or removal): the mark of your last sync. Before your first answer you hold no mark: send none."
                          "A mark that is not the database's is a 412 restored: nothing is written."
                          (s+ "What a client does: " (see "The restore mark" "the-restore-mark") "."))
                    mark-example)))
@@ -893,7 +894,9 @@
          "ETagUnlessReplay" (header "The node's revision, in quotes. Not on a replay." #f
                                     (typed "string" "pattern" etag-pattern) "\"2\"")
          "Location" (header "The new node's path." #t (typed "string") (s+ "/v1/nodes/" id-1))
-         "TechoMark" (header "The database's restore mark, read with the answer's data. Keep it with each revision you hold."
+         "TechoMark" (header (s+ "The database's restore mark, read with the answer's data. Keep it with each revision you hold."
+                                 " A Techo from before the mark sends none, and a proxy may strip it: an answer without it is"
+                                 " not covered by the mark, not malformed.")
                              #t mark-schema mark-example)
          "TechoMarkIfRead" (header "The restore mark, when the 400 needed the node read first." #f
                                    mark-schema mark-example)
@@ -927,7 +930,9 @@
      (problem "No such node of yours: another account's and a deleted one look the same. For a kept copy's restore, also: no copy at that revision." '("not_found") (list mark-h echo-h))
      "KeyNotFound" (problem "No such key of yours: another account's looks the same." '("not_found"))
      "StaleEchoed"
-     (problem "Not at the revision you gave, or the mark you sent is not the database's. Nothing was written."
+     (problem (s+ "Nothing was written. `precondition_failed`: not at the revision you gave; read, merge, write again."
+                  " `restored`: the mark you sent is not the database's; sync first, and do not merge yet. See "
+                  (see "The restore mark" "the-restore-mark") ".")
               '("precondition_failed" "restored") (list mark-h echo-h))
      "Restored"
      (problem "The mark you sent is not the database's: it was restored from a backup. Sync again. Nothing was written."
@@ -1080,9 +1085,16 @@
               "- `If-Match: \"N\"` replaces its content, if it is still at revision N: 200, the node and its new ETag."
               "  Send the whole content. Left out, `props` and `tags` are kept."
               ""
-              "With neither header, it is a 428. A stale revision, or an id already used, is a 412: read the node, merge, write again."
-              "Techo never merges. With a request ID, sending it again is safe: it is applied once, then replayed."
-              "Send the restore mark you read the revision with.")
+              "With neither header, it is a 428. A stale revision, or an id already used, is a 412 `precondition_failed`:"
+              "read the node, merge, write again. Techo never merges."
+              (s+ "A 412 `restored` is another matter: sync first, and do not merge yet. See " (see "The restore mark" "the-restore-mark") ".")
+              "With a request ID, sending it again is safe: it is applied once, then replayed."
+              ""
+              "The restore mark: with `If-Match`, the one you read the revision with; on a create, the one of your last sync."
+              "Before your first answer you hold none: send none."
+              ""
+              "The props you may send are listed exactly, as this Techo judges them. A later Techo takes more members and"
+              "more words: do not check what you send back against an older copy of this file.")
         "Nodes" (guide "put-v1nodesid-make-a-node" "The guide: make a node, and replace one")
         (list (pref "NodeId") (pref "IfNoneMatch") (pref "IfMatchToReplace") (pref "RequestId") (pref "Mark"))
         (json-body (obj "anyOf" (arr (sref "NodeCreate") (sref "NodeReplace")))
@@ -1103,7 +1115,8 @@
                         "replace" (example "Replace its content (If-Match: \"1\")"
                                            (obj "title" "Shopping" "body" "* apples\n* pears" "content_type" "text/org"))))
         (append
-         (obj "200" (replayable "Replaced: the node, whole. A copy of a create that already landed is answered here too, as a replay." "Node" note-replaced-example #t)
+         (obj "200" (replayable "Replaced: the node, whole." "Node" note-replaced-example #t
+                                "A copy of a create that already landed is a replay too, and is answered here.")
               "201" (json-response "Made: the node, whole." (sref "Node") note-example
                                    (list etag-h location-h mark-h echo-h))
               "400" (problem "The body is not JSON, or not a node's content; a bad id or header; or props the node's kind does not take."
@@ -1299,7 +1312,9 @@
               "404" (problem "No such folder of yours: the one you name. A missing new parent is a 409." '("not_found") (list mark-h))
               "409" (problem "The new parent cannot hold children, is missing or in the trash, or is the folder or under it."
                              '("invalid_parent" "would_loop") (list mark-h))
-              "412" (problem "Not at the revision you gave, or the mark you sent is not the database's. Nothing was written."
+              "412" (problem (s+ "Nothing was written. `precondition_failed`: not at the revision you gave; read, merge, write again."
+                  " `restored`: the mark you sent is not the database's; sync first, and do not merge yet. See "
+                  (see "The restore mark" "the-restore-mark") ".")
                              '("precondition_failed" "restored") (list mark-h))
               "413" (rref "TooLarge")
               "415" (rref "NotJson")
@@ -1416,7 +1431,8 @@
     (op "normaliseTags" "Ask what tags would be stored as"
         (text "For each word, what a write would store as a tag, or null when Techo refuses it. Nothing is stored."
               "Each word is answered alone, in the order sent. It ignores If-Match, If-None-Match, Techo-Request-Id"
-              "and Techo-Mark, and shows no Techo-Mark: the answer is the same whatever the database holds.")
+              "and Techo-Mark, and shows no Techo-Mark: the answer is the same whatever the database holds."
+              "A Techo from before this route answers 404 `not_found`.")
         "Tags" (guide "ask-what-a-tag-would-be-stored-as" "The guide: Ask what a tag would be stored as") '()
         (json-body (sref "NormaliseRequest")
                    (obj "guide" (example "The guide's" (obj "tags" (arr "Work" "\x65E5;\x672C;" "a\tb")))))
@@ -1499,7 +1515,9 @@
               "400" (problem "Not a request ID: 36 characters, lower-case hex." '("invalid_request") (list no-store-h))
               "401" (problem "No key, a key in the wrong shape, an unknown key or a revoked one: all alike."
                              '("unauthorized") (list www-h no-store-h))
-              "404" (problem "No change of yours carries this ID, so far." '("unknown_request") (list mark-h no-store-h)))
+              "404" (problem (s+ "No change of yours carries this ID, so far. A plain `not_found` for a well-formed ID"
+                                 " is a Techo from before request IDs.")
+                             '("unknown_request") (list mark-h no-store-h)))
          server-errors)))
 
   ;;; The paths
