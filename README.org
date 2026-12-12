@@ -10,8 +10,9 @@ Document storage API specifically geared for note taking.
 
 Early. The server makes accounts and API keys, lets a person log in, and stores
 notes, tasks and contacts with their history, in folders, with links between
-them and tags on them, which can be archived, trashed and deleted. Search and
-sync are not built yet.
+them and tags on them, which can be archived, trashed and deleted. A client can
+search them, and keep its own copy in step through the change feed. The database
+can be backed up and restored. Nothing is released yet.
 [[file:.plans/outline.md][The outline]] says what is planned, and
 [[file:.plans/progress.md][the ledger]] where it stands.
 
@@ -71,7 +72,8 @@ curl -H 'Content-Type: application/json' \
 #+end_src
 
 Send the key as =Authorization: Bearer KEY=. [[file:docs/api.md][The API]] has the
-routes, and [[file:docs/running.md][Running Techo]] the settings.
+routes, [[file:docs/openapi.yaml][openapi.yaml]] describes them for tools, and
+[[file:docs/running.md][Running Techo]] has the settings.
 
 ** License
 
