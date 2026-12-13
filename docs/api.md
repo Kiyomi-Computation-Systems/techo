@@ -185,8 +185,9 @@ next change. Do not rely on another client to keep your exact bytes.
   - `If-Match: "7"` to change one: "only if it is still at revision 7".
 - A write with neither is a `428`. A write that expected wrong is a `412`, and
   nothing is changed.
-- **After a `412`, read the node**, merge your change into what you get, and write
-  again with its revision. Techo never merges.
+- **After a `412`, read the node**, merge your change into what you get, from
+  the revision you expected, and write again with its revision. Techo never
+  merges.
 - **Build `If-Match` from the JSON's `revision`,** not by copying the `ETag`
   header: a proxy in between may change the header's text.
 - `If-Match` is one revision in quotes and nothing else. `*`, a list, and a weak
@@ -266,6 +267,9 @@ lists 4, 2, 1. Revision 3 is a `404`.
 ### `GET /v1/nodes/{id}/revisions/{n}`
 
 One old revision, whole, with its `body` and its `tags`.
+
+A `404` is a revision that kept no copy, or a node that is gone: read the node
+to tell which.
 
 ### `POST /v1/nodes/{id}/revisions/{n}/restore`
 
@@ -1118,7 +1122,8 @@ The rules:
    that page's `latest.seq`. Do not judge by "fewer items than `limit`".
 7. **On `410` `cursor_expired`, start again** from "the first time", and
    replace your copy with what you read. Keep edits you have not sent, to
-   send again.
+   send again, and every write that [the restore mark](#what-a-client-does)'s
+   rule 5 holds back, for that rule to settle.
 
 **What a `410` means:** the database was restored from a backup, so the
 server may have lost changes you hold. Every cursor from before the restore
@@ -1135,9 +1140,10 @@ own change is gone or different, and anything you read after that page can
 differ from the server's for good. If you know the server was restored that
 way, start again.
 
-**What stays:** no change is ever removed from the feed. A deleted node's
-earlier items stay, with `node: null`, and its id can still show as a
-link's `target`. Its title and text are not in them.
+**What stays:** no change is ever removed from the feed. A `DELETE` adds
+one change of its own, `op` `purge`. A deleted node's earlier items stay,
+and all of them have `node: null`. Its id can still show as a link's
+`target`. Its title and text are not in them.
 
 What can go wrong: a `400` `invalid_request` for an `after` that is not a
 cursor, or given twice, and for a `limit` the list refuses; a `410`
@@ -1390,9 +1396,9 @@ then the mark, then the node. So:
    the mark you synced to. An answer made by the database the restore
    replaced, arriving late, settles nothing: not a "landed", not a `412`,
    not a link that was "already there". Drop it.
-5. **After the sync, hold back every request you sent with the old mark,**
-   one you gave up too. Do not send it again or merge it until the
-   database now serving has settled it:
+5. **After the sync, hold back every request you sent with the old mark
+   and had not settled,** one you gave up too. Do not send it again or
+   merge it until the database now serving has settled it:
    - An answer you already hold that shows the new mark settles it. A
      replay that came back with the new mark means it landed.
    - Otherwise ask [`GET /v1/requests/{id}`](#get-v1requestsid). A `200`:
@@ -1412,6 +1418,10 @@ then the mark, then the node. So:
 
 `unknown_request` is final here only because every copy carried a mark.
 A copy sent with no mark can still land.
+
+A write settled under the old mark is not held back. The restore may have
+erased it: the sync shows what the server has now, and you do not send it
+again.
 
 #### What it does not cover
 
