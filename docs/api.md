@@ -179,7 +179,9 @@ next change. Do not rely on another client to keep your exact bytes.
 
 ### The revision is the ETag
 
-- Every answer that holds a node has `ETag: "7"`, the revision in quotes.
+- An answer that is one node (a read, or a write's `200` or `201`) has
+  `ETag: "7"`, the revision in quotes. A list, a search, a feed item and a
+  [replay](#request-ids) have none.
 - **A write must say what it expects**, in a header:
   - `If-None-Match: *` to make a node: "only if this id is not used yet".
   - `If-Match: "7"` to change one: "only if it is still at revision 7".
@@ -206,6 +208,9 @@ curl -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' 
 
 It answers `201`, the node, `ETag: "1"`, and `Location`.
 
+A create needs `kind`, `title`, `body` and `content_type`. `title` and `body`
+may be `""`. Leaving one out is a `400`.
+
 Add `"parent":"<id>"` to make it inside a Project or a Journal. See
 [folders](#folders).
 
@@ -231,8 +236,8 @@ curl -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' 
   them. See [props](#props-by-kind).
 - `tags` may be left out, and the node's are then kept. Send `[]` to clear
   them. See [tags](#tags).
-- Send only the six content fields. `id`, `revision` and the times are a `400`
-  in a request.
+- Send only the six content fields. Anything else is a `400` in a request:
+  `id`, `revision` and the times, and `parent` and `state` too.
 - The same content sent twice makes two revisions.
 
 ### `GET /v1/nodes/{id}`
@@ -246,6 +251,8 @@ Your **active** nodes, in id order, **without their bodies**. [Paged](#paging).
 - `?state=archived` or `?state=trashed` lists those instead. One state a call.
 - `?state=active` is the default. Any other value is a `400`.
 - `?parent=<id>` lists one node's children, and `?parent=null` the top level.
+  A `parent` that is no node of yours, or is deleted, is a `404`, not an
+  empty page.
   Without it the list is flat: every node, wherever it is. See
   [folders](#folders).
 - `?tag=work` lists the nodes that carry a tag, and `&tag=` again those that
@@ -313,8 +320,8 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'If-Match: "3"' \
 - If your revision is stale you get the `412` first. Read the node: its `state`
   tells you the rest.
 
-**`DELETE` removes the node and every revision of it.** It answers `204` and
-nothing else. It cannot be undone.
+**`DELETE` removes the node and every revision of it.** It answers `204` with
+no body; a [replay](#request-ids) is a `200`. It cannot be undone.
 
 - Afterwards every route answers `404` for that id, and making a node with it
   is a `412`, for everyone. Use a new id.
@@ -619,7 +626,7 @@ as a journal entry's time. It is never required, in a Journal or out.
 | Member | What it is |
 |---|---|
 | `status` | `TODO`, `DONE` or `WONTDO`. A new Task is `TODO` unless you say otherwise. |
-| `closed` | When it stopped being `TODO`, in milliseconds. Techo sets it; you may give it only when you make a Task that is already finished. Not there while it is `TODO`. |
+| `closed` | When it stopped being `TODO`, in milliseconds. Techo sets it; you may give it only when you make a Task that is already finished. Not there while it is `TODO`. A whole number from 0 to 9,007,199,254,740,991. |
 | `deadline`, `scheduled` | A When each, or left out. |
 
 **Change the status with a command,** each with `If-Match` and no body:
@@ -670,14 +677,14 @@ shapes exactly. Every member is optional, and `{}` is a Contact.
 | `kind` | `individual` (assumed when left out), `org` or `location` |
 | `name` | `components`, a list of `{"kind", "value"}`: `title`, `given`, `given2`, `surname`, `surname2`, `credential`, `generation`. And `isOrdered`. |
 | `organizations` | each `name`, `units` (a list of `{"name"}`), `contexts`. Needs `name` or `units`. |
-| `titles` | each **`name`**, `kind` (`title` or `role`), `organizationId` |
+| `titles` | each **`name`**, `kind` (`title` or `role`), `organizationId`: a key of this contact's `organizations` |
 | `emails` | each **`address`**, `contexts`, `pref`, `label` |
 | `phones` | each **`number`**, `features`, `contexts`, `pref`, `label` |
 | `addresses` | each `components`, `isOrdered`, `countryCode`, `full`, `contexts`, `pref`. Needs `components`, `countryCode` or `full`. |
 | `anniversaries` | each **`kind`** (`birth`, `death`, `wedding`) and **`date`**: `{"year", "month", "day"}` |
 | `links` | each **`uri`**, `kind` (`contact`), `contexts`, `pref`, `label` |
 | `onlineServices` | each `service`, `uri`, `user`, `contexts`, `pref`, `label`. Needs `uri` or `user`. |
-| `speakToAs` | `grammaticalGender`, and `pronouns`: each **`pronouns`**, `contexts`, `pref`. Needs one of the two. |
+| `speakToAs` | `grammaticalGender` (`animate`, `common`, `feminine`, `inanimate`, `masculine`, `neuter`), and `pronouns`: each **`pronouns`**, `contexts`, `pref`. Needs one of the two. |
 
 A member in **bold** must be there in each entry. A `name` needs its
 `components`, and a component its `kind` and `value`.
@@ -695,7 +702,8 @@ A member in **bold** must be there in each entry. A `name` needs its
   `district`, `locality`, `region`, `postcode`, `country`, `direction`,
   `landmark`, `postOfficeBox`.
 - A date may be partial: a year alone, a year and a month, or a month and a
-  day with no year. 29 February with no year is a date.
+  day with no year. 29 February with no year is a date. A year is 1 to
+  9999, a month 1 to 12, a day 1 to 31.
 - **The contact's full name is the node's `title`.** Props hold its parts.
 - **[Search](#search) finds a Contact by its words:** every string in its
   props, in order: names, emails, phone numbers, addresses, labels, links,
@@ -718,6 +726,7 @@ A member in **bold** must be there in each entry. A `name` needs its
 - A number is whole: `1`, never `1.0`.
 - No string is empty or only white space, and none holds a control
   character or a Unicode line or paragraph separator (U+2028, U+2029).
+- Each string is at most 1,000 characters, and an email address 3 to 254.
 - **The one line break is `\n`, and only in an address's `full`.** `\r\n` is
   refused: send `\n`.
 - A nested object may carry JSContact's `"@type"` if it names the right type.
@@ -1190,8 +1199,8 @@ left. Every other route ignores it.
 the `If-Match`; for a link, by its type and target. **Not by the body,** a
 move's parent or the revision a restore copies.
 
-A replay is `200` with `Techo-Replayed: true`, no `ETag`, and
-[the feed's item](#changes) for that change:
+A replay is `200` with `Techo-Replayed: true`, `Cache-Control: no-store`, no
+`ETag`, and [the feed's item](#changes) for that change:
 
 ```json
 {"seq":18,"op":"update","id":"0193a5c0-9000-7000-8000-000000000001","revision":8,
@@ -1468,8 +1477,8 @@ A `400` `invalid_request` is one of:
 - a bad `q` or `kind` in a [search](#search);
 - more than 10 `tag`s in a list's query;
 - a bad `If-Match` or `If-None-Match`: both at once, `If-None-Match` that is not
-  `*`, `If-None-Match` on a restore, a change of state, a move or a `DELETE`,
-  or either on a link's `PUT` or `DELETE`, or on a tag's rename or removal;
+  `*`, `If-None-Match` on any write but a create, or either on a link's `PUT`
+  or `DELETE`, or on a tag's rename or removal;
 - a `Techo-Request-Id` that is not a UUID as [above](#request-ids), sent
   twice, or sent to a route that refuses it;
 - no body, or a body that is not one JSON object;

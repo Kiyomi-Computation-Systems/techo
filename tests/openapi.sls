@@ -266,9 +266,12 @@
   (define note-moved-example
     (set-member (node-example id-1 "note" "active" 4 1795515400000 #f '() "Shopping" (arr "errands"))
                 "parent" id-2))
-  (define task-done-example
+  ;; task-example : String -> Json     a Task at STATUS; closed unless it is TODO
+  (define (task-example status)
     (node-example id-4 "task" "active" 4 1795515400000 #f
-                  (obj "status" "DONE" "closed" 1795515400000 "deadline" "2026-12-01")
+                  (if (string=? status "TODO")
+                      (obj "status" status "deadline" "2026-12-01")
+                      (obj "status" status "closed" 1795515400000 "deadline" "2026-12-01"))
                   "Call the bank" (arr)))
 
   ;; feed-node : Json Natural -> Json     NODE, without its body, as the feed shows it
@@ -1212,16 +1215,18 @@
 
   ;;; Putting a node away
 
-  ;; state-change : String String String String -> Json
-  ;; POST /v1/nodes/{id}/WORD: archive, unarchive, trash or untrash.
-  (define (state-change id summary from to)
+  ;; state-change : String String String String String -> Json
+  ;; POST /v1/nodes/{id}/WORD: archive, unarchive, trash or untrash. TO is
+  ;; the description's words; STATE the state the example shows.
+  (define (state-change id summary from to state)
     (op id summary
         (text (s+ "From " from " to " to ". It takes no body, and needs If-Match.")
               "The revision goes up by one. Any other move is a 409 wrong_state.")
         "Putting away" (guide "putting-a-node-away" "The guide: Putting a node away")
         (cons (pref "NodeId") revision-write-params) #f
         (append
-         (obj "200" (replayable "The node without its body, and its new ETag." "NodeSummary" note-trashed-example #t)
+         (obj "200" (replayable "The node without its body, and its new ETag." "NodeSummary"
+                             (set-member note-trashed-example "state" state) #t)
               "400" (rref "BadRequestEchoed")
               "401" (rref "UnauthorizedEchoed")
               "404" (rref "NotFoundEchoed")
@@ -1261,7 +1266,7 @@
         "Tasks" (guide "a-task" "The guide: A Task")
         (cons (pref "NodeId") revision-write-params) #f
         (append
-         (obj "200" (replayable "The Task without its body, and its new ETag." "NodeSummary" task-done-example #t)
+         (obj "200" (replayable "The Task without its body, and its new ETag." "NodeSummary" (task-example to) #t)
               "400" (rref "BadRequestEchoed")
               "401" (rref "UnauthorizedEchoed")
               "404" (rref "NotFoundEchoed")
@@ -1534,11 +1539,11 @@
          "/v1/nodes/{id}/revisions" (obj "get" list-revisions)
          "/v1/nodes/{id}/revisions/{n}" (obj "get" get-revision)
          "/v1/nodes/{id}/revisions/{n}/restore" (obj "post" restore-revision)
-         "/v1/nodes/{id}/archive" (obj "post" (state-change "archiveNode" "Archive a node" "active" "archived"))
-         "/v1/nodes/{id}/unarchive" (obj "post" (state-change "unarchiveNode" "Bring an archived node back" "archived" "active"))
-         "/v1/nodes/{id}/trash" (obj "post" (state-change "trashNode" "Put a node in the trash" "active or archived" "trashed"))
+         "/v1/nodes/{id}/archive" (obj "post" (state-change "archiveNode" "Archive a node" "active" "archived" "archived"))
+         "/v1/nodes/{id}/unarchive" (obj "post" (state-change "unarchiveNode" "Bring an archived node back" "archived" "active" "active"))
+         "/v1/nodes/{id}/trash" (obj "post" (state-change "trashNode" "Put a node in the trash" "active or archived" "trashed" "trashed"))
          "/v1/nodes/{id}/untrash" (obj "post" (state-change "untrashNode" "Take a node out of the trash" "trashed"
-                                                            "active, even if it was archived before"))
+                                                            "active, even if it was archived before" "active"))
          "/v1/nodes/{id}/done" (obj "post" (task-command "markTaskDone" "Mark a Task done" "TODO or WONTDO" "DONE"))
          "/v1/nodes/{id}/wontdo" (obj "post" (task-command "markTaskWontDo" "Mark a Task as won't do" "TODO or DONE" "WONTDO"))
          "/v1/nodes/{id}/reopen" (obj "post" (task-command "reopenTask" "Reopen a Task" "DONE or WONTDO" "TODO"))
