@@ -1055,8 +1055,9 @@ curl -H "Authorization: Bearer $KEY" \
 
 - `items`: the changes after the cursor, in `seq` order. Every change is
   there, whatever state its node is in now.
-- `cursor`: pass it as the next `after`. **It is never `null`.** An empty
-  page gives your `after` back. It is at most 255 characters.
+- `cursor`: pass it as the next `after`. **It is never `null` and never
+  empty.** An empty page gives your `after` back, or, with no `after`, a
+  cursor from before your first change. It is at most 255 characters.
 - `latest.seq`: the newest change's `seq`, read at the same moment as the
   items. It is a number, not a cursor.
 
@@ -1536,7 +1537,7 @@ page is newest made first, and `next` is still the last node's id: an
 `after` that is no node of yours gives an empty page.
 
 [The feed](#changes) takes `limit` too, but its `after` is a cursor and its
-answer has `cursor`, never `null`, in place of `next`.
+answer has `cursor`, never `null` or empty, in place of `next`.
 
 ## Times
 
