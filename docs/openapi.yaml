@@ -2234,7 +2234,6 @@ paths:
         For each word, what a write would store as a tag, or null when Techo refuses it. Nothing is stored.
         Each word is answered alone, in the order sent. It ignores If-Match, If-None-Match, Techo-Request-Id
         and Techo-Mark, and shows no Techo-Mark: the answer is the same whatever the database holds.
-        A Techo from before this route answers 404 `not_found`.
       tags:
         - "Tags"
       externalDocs:
@@ -2609,7 +2608,7 @@ paths:
                 code: "unauthorized"
                 detail: "A valid API key is needed."
         "404":
-          description: "No change of yours carries this ID, so far. A plain `not_found` for a well-formed ID is a Techo from before request IDs."
+          description: "No change of yours carries this ID, so far."
           headers:
             Techo-Mark:
               "$ref": "#/components/headers/TechoMark"
@@ -2945,7 +2944,7 @@ components:
         type: "string"
       example: "/v1/nodes/0193a5c0-9000-7000-8000-000000000001"
     TechoMark:
-      description: "The database's restore mark, read with the answer's data. Keep it with each revision you hold. A Techo from before the mark sends none, and a proxy may strip it: an answer without it is not covered by the mark, not malformed."
+      description: "The database's restore mark, read with the answer's data. Keep it with each revision you hold. A proxy may strip it: an answer without it is not covered by the mark, not malformed."
       required: true
       schema:
         type: "string"
@@ -2962,7 +2961,7 @@ components:
         pattern: "^[0-7][0-9a-f]{15}$"
       example: "3f9a1c0be77d2a54"
     RequestIdEcho:
-      description: "The request ID sent, back, when it was a good one: this server keeps the request ID's promises."
+      description: "The request ID sent, back, when it was a good one. A refusal is final only with it."
       schema:
         type: "string"
         minLength: 36
