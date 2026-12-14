@@ -547,6 +547,25 @@ second try says the link is not there now. It settles the request only as
 - **[The feed](#changes) shows a link on its source only.** The node at the
   other end gets no item, for a link, an unlink or a delete.
 
+#### A link written in a body
+
+Techo checks none of this. It is what clients agree on, so that one can
+follow a link another wrote.
+
+- **In a `text/org` body, a link to a node is org's id link:**
+  `[[id:0193a5c0-9000-7000-8000-000000000002][Ada]]`. Write the id in lower
+  case, as Techo answers it: org matches it letter for letter. Other
+  content types have no agreed way yet.
+- **A link in a body makes no link on the server.** A client that wants
+  backlinks for them works them out from the bodies it holds.
+- **Do not make or remove `mentions`, `related` or `blocks` from what a body
+  says.** Those are links a person made on purpose.
+- **A body can name a node you cannot open: show the link as broken, do not
+  fail.** A node in the trash still answers `200`, with `state` `trashed`.
+  A deleted node, another account's, and an id nobody made all answer
+  `404`, and nothing tells them apart. A node your copy has not reached
+  yet looks the same until you sync.
+
 ### Props, by kind
 
 `props` holds what is particular to a kind. Each kind has a fixed set of
