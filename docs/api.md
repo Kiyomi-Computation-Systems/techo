@@ -10,6 +10,9 @@ For tools there is [`openapi.yaml`](openapi.yaml), an OpenAPI 3.1
 description of every route. This guide is the contract: it says how a
 client should behave, which that file cannot.
 
+The first release is the oldest Techo this guide describes. Nothing here
+covers a build from before it.
+
 ## Log in
 
 An email and a password make a new API key.
@@ -931,7 +934,6 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
   is the same whatever the database holds.
 - **Keep a stored form for as long as you like.** A `null` holds only for
   now: a later Techo may take the word, so ask again.
-- A Techo from before this route answers `404` `not_found`.
 
 What can go wrong: a `400` `invalid_json` or `invalid_request`; a `413`
 over 16 KiB; a `415` when `Content-Type` is not `application/json`. Half of
@@ -1226,9 +1228,9 @@ A replay is `200` with `Techo-Replayed: true`, `Cache-Control: no-store`, no
 #### The echo
 
 Every answer one of those routes makes to a request with a good ID has the
-ID back in `Techo-Request-Id`. **The echo means this server keeps these
-promises.** A Techo from before request IDs ignores the header and sends
-no echo.
+ID back in `Techo-Request-Id`. **A refusal is final only with the echo:**
+see [rule 3](#what-you-may-rely-on). An answer without one, on a route
+that should carry it, may be a proxy's.
 
 No echo, on any server: a `500`, a `503`, a `504`; a `404` or `405` for a
 path or method Techo does not have; and a request that was not readable
@@ -1242,9 +1244,6 @@ item for the change the ID made, or `404` with the code
 **`unknown_request`**: "not so far". A copy still on its way can land
 later. Another account's ID is unknown too. Its `200`, `400`, `401` and
 `404` have `Cache-Control: no-store`.
-
-A plain `404` `not_found` for a well-formed ID means the server is a Techo
-from before request IDs.
 
 #### What you may rely on
 
@@ -1291,23 +1290,6 @@ from before request IDs.
    after the backup is gone, and its ID with it. The feed's `410` tells you
    the server was restored, and so does [the restore mark](#the-restore-mark),
    which also guards your next write.
-7. **A Techo from before request IDs kept none.** A final answer is final
-   only for a request **every copy of which went to a server that keeps
-   these promises.** So:
-   - keep one saved flag, "this server keeps the promises": set it on an
-     echo, or on an answer of `GET /v1/requests/{id}` that is a `200` or
-     `unknown_request`; clear it on an answer from one of those routes
-     without the echo (but never on a `401`, or on a status that never has
-     one);
-   - a request with any copy sent while the flag was not set is never
-     final by a `412`, a `404` or `unknown_request`. Only an applied answer
-     or a replay settles it; else ask a person;
-   - before your first write, ask `GET /v1/requests/{a fresh ID}`:
-     `unknown_request` sets the flag.
-
-   This matters once: for requests on their way while the server is
-   upgraded. A link the old Techo made can be made again by the new one,
-   if it was removed in between.
 
 #### Giving a request up
 
@@ -1454,9 +1436,8 @@ again.
 
 - **A client that sends no mark.** Its write can still land on another
   device's edit after a restore, unseen.
-- **A Techo from before the mark** shows none and checks none. No
-  `Techo-Mark` on an answer that should have one means you are not
-  covered. So does a proxy that strips the header.
+- **A proxy that strips the header.** No `Techo-Mark` on an answer that
+  should have one means you are not covered.
 - **A database file put back by hand.** A file `techo backup` did not
   make keeps its old mark. A `techo backup` copy has a mark of its own, but
   only one: put back by hand twice, or rolled back by a disk snapshot, it

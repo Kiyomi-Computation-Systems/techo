@@ -898,12 +898,12 @@
                                     (typed "string" "pattern" etag-pattern) "\"2\"")
          "Location" (header "The new node's path." #t (typed "string") (s+ "/v1/nodes/" id-1))
          "TechoMark" (header (s+ "The database's restore mark, read with the answer's data. Keep it with each revision you hold."
-                                 " A Techo from before the mark sends none, and a proxy may strip it: an answer without it is"
+                                 " A proxy may strip it: an answer without it is"
                                  " not covered by the mark, not malformed.")
                              #t mark-schema mark-example)
          "TechoMarkIfRead" (header "The restore mark, when the 400 needed the node read first." #f
                                    mark-schema mark-example)
-         "RequestIdEcho" (header "The request ID sent, back, when it was a good one: this server keeps the request ID's promises."
+         "RequestIdEcho" (header "The request ID sent, back, when it was a good one. A refusal is final only with it."
                                  #f echo-schema request-id-example)
          "Replayed" (header "On a replay: this request had landed before, and nothing was changed." #f
                             (typed "string" "const" "true") "true")
@@ -1436,8 +1436,7 @@
     (op "normaliseTags" "Ask what tags would be stored as"
         (text "For each word, what a write would store as a tag, or null when Techo refuses it. Nothing is stored."
               "Each word is answered alone, in the order sent. It ignores If-Match, If-None-Match, Techo-Request-Id"
-              "and Techo-Mark, and shows no Techo-Mark: the answer is the same whatever the database holds."
-              "A Techo from before this route answers 404 `not_found`.")
+              "and Techo-Mark, and shows no Techo-Mark: the answer is the same whatever the database holds.")
         "Tags" (guide "ask-what-a-tag-would-be-stored-as" "The guide: Ask what a tag would be stored as") '()
         (json-body (sref "NormaliseRequest")
                    (obj "guide" (example "The guide's" (obj "tags" (arr "Work" "\x65E5;\x672C;" "a\tb")))))
@@ -1520,8 +1519,7 @@
               "400" (problem "Not a request ID: 36 characters, lower-case hex." '("invalid_request") (list no-store-h))
               "401" (problem "No key, a key in the wrong shape, an unknown key or a revoked one: all alike."
                              '("unauthorized") (list www-h no-store-h))
-              "404" (problem (s+ "No change of yours carries this ID, so far. A plain `not_found` for a well-formed ID"
-                                 " is a Techo from before request IDs.")
+              "404" (problem "No change of yours carries this ID, so far."
                              '("unknown_request") (list mark-h no-store-h)))
          server-errors)))
 
