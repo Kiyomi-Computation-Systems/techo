@@ -731,6 +731,30 @@
                                        (responses-of o))))
                          (operations))))))
 
+;; example-200 : String -> Json     the 200's example of the operation named ID, or 'absent
+(define (example-200 id)
+  (let ((os (filter (lambda (o) (equal? (member-of (op-of o) "operationId") id)) (operations))))
+    (if (null? os)
+        'absent
+        (let ((r (assoc "200" (responses-of (car os)))))
+          (if r
+              (member-of (member-of (member-of (cdr r) "content") "application/json") "example")
+              'absent)))))
+
+;; A route that changes a node's state or a Task's status shows, in its
+;; example, where it leads: not one example shared by all of them.
+(test-equal "itself: each state change's example shows the state its route leads to, each Task command's its status, and a reopened Task no closed"
+  '(("archiveNode" "archived") ("unarchiveNode" "active") ("trashNode" "trashed") ("untrashNode" "active")
+    ("markTaskDone" "DONE" #t) ("markTaskWontDo" "WONTDO" #t) ("reopenTask" "TODO" #f))
+  (attempt (lambda ()
+             (append
+              (map (lambda (id) (list id (member-of (example-200 id) "state")))
+                   '("archiveNode" "unarchiveNode" "trashNode" "untrashNode"))
+              (map (lambda (id)
+                     (let ((props (member-of (example-200 id) "props")))
+                       (list id (member-of props "status") (number? (member-of props "closed")))))
+                   '("markTaskDone" "markTaskWontDo" "reopenTask"))))))
+
 ;; example-errors : Json String -> (Listof String)
 ;; Every example in J against its own schema: an object's "example" beside
 ;; its "schema" (media types, parameters, headers), each value of its

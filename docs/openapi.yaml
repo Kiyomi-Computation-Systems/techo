@@ -1112,7 +1112,7 @@ paths:
               example:
                 id: "0193a5c0-9000-7000-8000-000000000001"
                 kind: "note"
-                state: "trashed"
+                state: "archived"
                 parent: null
                 title: "Shopping"
                 content_type: "text/org"
@@ -1180,7 +1180,7 @@ paths:
               example:
                 id: "0193a5c0-9000-7000-8000-000000000001"
                 kind: "note"
-                state: "trashed"
+                state: "active"
                 parent: null
                 title: "Shopping"
                 content_type: "text/org"
@@ -1316,7 +1316,7 @@ paths:
               example:
                 id: "0193a5c0-9000-7000-8000-000000000001"
                 kind: "note"
-                state: "trashed"
+                state: "active"
                 parent: null
                 title: "Shopping"
                 content_type: "text/org"
@@ -1461,7 +1461,7 @@ paths:
                 title: "Call the bank"
                 content_type: "text/org"
                 props:
-                  status: "DONE"
+                  status: "WONTDO"
                   closed: 1795515400000
                   deadline: "2026-12-01"
                 tags: []
@@ -1532,8 +1532,7 @@ paths:
                 title: "Call the bank"
                 content_type: "text/org"
                 props:
-                  status: "DONE"
-                  closed: 1795515400000
+                  status: "TODO"
                   deadline: "2026-12-01"
                 tags: []
                 revision: 4
