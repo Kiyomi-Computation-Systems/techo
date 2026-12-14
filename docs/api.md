@@ -11,7 +11,8 @@ description of every route. This guide is the contract: it says how a
 client should behave, which that file cannot.
 
 The first release is the oldest Techo this guide describes. Nothing here
-covers a build from before it.
+covers a build from before it. Until the first release, this guide
+describes `main`.
 
 ## Log in
 
@@ -1242,7 +1243,8 @@ HTTP or was past the server's size limit. Read nothing from an echo on a
 Asks what became of an ID without writing. It answers `200` and the feed's
 item for the change the ID made, or `404` with the code
 **`unknown_request`**: "not so far". A copy still on its way can land
-later. Another account's ID is unknown too. Its `200`, `400`, `401` and
+later. Another account's ID is unknown too. A `404` with any other code
+is not Techo's answer: it settles nothing. Its `200`, `400`, `401` and
 `404` have `Cache-Control: no-store`.
 
 #### What you may rely on
@@ -1251,7 +1253,7 @@ later. Another account's ID is unknown too. Its `200`, `400`, `401` and
    both, however many copies are on their way, after a `500`, a `504` or
    silence alike.
 2. **An answer that applied, and a replay, are true whenever they arrive,**
-   from any server, before or after a refusal for the same ID. True of the
+   before or after a refusal for the same ID. True of the
    database that made them: after a restore, see
    [the restore mark](#what-a-client-does).
 3. **A refusal is not remembered, and most are not final.** A refused
@@ -1387,7 +1389,8 @@ then the mark, then the node. So:
    A write that names no revision (a create, a link, a tag's `rename` or
    `remove`) sends the mark of your last sync. **Before your first write,
    read once:** [`GET /v1/changes/latest`](#keeping-a-copy) gives you a
-   mark. A client that keeps marks never sends a write without one.
+   mark. A client that keeps marks never sends a write without one. If
+   that answer shows no mark, a proxy is stripping it: send no write.
 3. **An answer whose mark is not the one you last synced to means the
    database was restored.** So does a `412` `restored`. Sync again, as
    after [the feed's `410`](#keeping-a-copy), and read again each node you
@@ -1423,7 +1426,9 @@ then the mark, then the node. So:
    - A request you gave up is never sent again or merged. The lookup
      settles it, and `unknown_request` is its end.
    - An edit made before the sync and not sent yet is held back the same
-     way: its revision was read under the old mark.
+     way: its revision was read under the old mark. It has no ID to look
+     up: read its node. If the node is as it was, send the edit with the
+     new mark; if not, merge.
 
 `unknown_request` is final here only because every copy carried a mark.
 A copy sent with no mark can still land.
