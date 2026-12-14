@@ -187,9 +187,11 @@ next change. Do not rely on another client to keep your exact bytes.
   - `If-Match: "7"` to change one: "only if it is still at revision 7".
 - A write with neither is a `428`. A write that expected wrong is a `412`, and
   nothing is changed.
-- **After a `412`, read the node**, merge your change into what you get, from
-  the revision you expected, and write again with its revision. Techo never
-  merges.
+- **After a `412` `precondition_failed`, read the node**, merge your change
+  into what you get, from the revision you expected, and write again with its
+  revision. Techo never merges.
+- **A `412` `restored` is different:** sync first, and do not merge yet. See
+  [the restore mark](#what-a-client-does).
 - **Build `If-Match` from the JSON's `revision`,** not by copying the `ETag`
   header: a proxy in between may change the header's text.
 - `If-Match` is one revision in quotes and nothing else. `*`, a list, and a weak
@@ -1256,20 +1258,25 @@ from before request IDs.
    later, when a parent is back from the trash, say. Final, **with the
    echo**, and with [the mark](#what-a-client-does) the request is judged
    under when you keep marks:
-   - a `412` `precondition_failed` (never a `412` `restored`), when your
-     `If-Match` was a revision the server gave you. That
-     request did not land and never will; merge from the revision you
-     expected.
+   - a `412` `precondition_failed` (never a `412` `restored`) to a create,
+     or to a write whose `If-Match` was a revision the server gave you.
+     That request did not land and never will; merge from the revision you
+     expected, or for a create from no node.
    - a `404` on a node's own routes, its `DELETE` included, for a node you
      have seen, when your `If-Match` was a revision the server gave you. The
      node is gone, and not by this request.
    - a `409` `request_id_reused`: that ID is spent. Your client has a bug.
    - never a link's `404`: it also means "no such link".
 
+   After a refusal that is not final, send the request again later with
+   the same ID, or [give it up](#giving-a-request-up).
+
    "The server gave you" means in an answer you have read. **Do not send a
-   write to a node before its create is answered,** guessing `If-Match:
-   "1"`: its `404` and `412` are then not final, and if you give the
-   create up, it can land on the node your next create makes, unseen.
+   write to a node until an answer has given you its revision** (its
+   create's `201`, or a read). A create that was refused, or not answered
+   yet, gives none: do not guess `If-Match: "1"`. Such a write's `404` and
+   `412` are not final, and if you give the create up, it can land on the
+   node your next create makes, unseen.
 4. **An ID is kept only on a change.** A link's `PUT` that found the link
    there (`200`) and a link's `DELETE` that found none (`404`) keep none.
    So a late copy of one can make a link again after it was removed, or
@@ -1286,7 +1293,8 @@ from before request IDs.
    - keep one saved flag, "this server keeps the promises": set it on an
      echo, or on an answer of `GET /v1/requests/{id}` that is a `200` or
      `unknown_request`; clear it on an answer from one of those routes
-     without the echo (but the statuses that never have one);
+     without the echo (but never on a `401`, or on a status that never has
+     one);
    - a request with any copy sent while the flag was not set is never
      final by a `412`, a `404` or `unknown_request`. Only an applied answer
      or a replay settles it; else ask a person;
@@ -1306,17 +1314,18 @@ your work into that node (and after a restore, only once you have
 [mark](#the-restore-mark)):
 
 1. **First learn where the node stands:** read it, or, for a create, get an
-   echoed `412` to a create of that node.
+   echoed `412` `precondition_failed` to a create of that node.
 2. **Then, and only then,** ask `GET /v1/requests/{id}` for each ID you gave
    up on that node.
 3. A `200`: it landed, at `revision`. That write is yours: do not merge it
-   in a second time.
+   in a second time. Merge from that revision, not the one you expected.
 4. `unknown_request` is final, "it did not land and never can", **only if
    step 1 showed the old request can no longer apply:**
    - a replace, a move or another write with `If-Match`: the node is past
      that revision, or gone;
-   - a create: the node is there, or you hold an echoed `412` to a create
-     of it. A read that says `404` shows nothing.
+   - a create: the node is there, or you hold an echoed `412`
+     `precondition_failed` to a create of it. A `412` `restored` and a read
+     that says `404` show nothing.
 
    Otherwise it still means "not so far".
 
@@ -1378,7 +1387,8 @@ then the mark, then the node. So:
 - a copy of a write that already landed is still replayed, whatever mark
   it sends, and `request_id_reused` is answered whatever mark it sends;
 - a write refused as `restored` kept no ID: the same request may go again
-  with the same ID (a merged one is a new request, with a new ID);
+  with the same ID, once [rule 5](#what-a-client-does) has settled it (a
+  merged one is a new request, with a new ID);
 - `restored` comes before the node's own `404`, `409` and `412`;
 - the `restored` answer has the request ID's echo.
 
@@ -1402,8 +1412,8 @@ then the mark, then the node. So:
    late one, from a database already replaced. Every read of one sync
    shows the same mark. If two differ, start the sync again.
 4. **An answer settles a request only when it shows the mark the request
-   is judged under:** the mark it was sent with, or, once you have synced,
-   the mark you synced to. An answer made by the database the restore
+   is judged under:** the mark it was sent with, or, for a request rule 5
+   holds back, the mark you synced to. An answer made by the database the restore
    replaced, arriving late, settles nothing: not a "landed", not a `412`,
    not a link that was "already there". Drop it.
 5. **After the sync, hold back every request you sent with the old mark
