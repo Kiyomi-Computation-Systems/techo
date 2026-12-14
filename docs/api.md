@@ -502,8 +502,9 @@ curl -X PUT -H "Authorization: Bearer $KEY" \
   a node's history: restoring an old revision brings back no old links.
 
 **Remove it** with `DELETE` on the same path. It answers `204`. A `404` means
-there is no such link, **so after an answer that never arrived, a `404` on the
-second try means it is done.**
+there is no such link. After an answer that never arrived, a `404` on the
+second try says the link is not there now. It settles the request only as
+[request IDs](#what-you-may-rely-on), rule 3, says.
 
 **List a node's links:** `GET /v1/nodes/{id}/links`.
 
@@ -1133,9 +1134,10 @@ The rules:
 6. **You are caught up** when a page is empty, or its last `seq` reaches
    that page's `latest.seq`. Do not judge by "fewer items than `limit`".
 7. **On `410` `cursor_expired`, start again** from "the first time", and
-   replace your copy with what you read. Keep edits you have not sent, to
-   send again, and every write that [the restore mark](#what-a-client-does)'s
-   rule 5 holds back, for that rule to settle.
+   replace your copy with what you read. Keep edits you have not sent and
+   writes you have not settled. If you keep marks,
+   [the restore mark](#what-a-client-does)'s rule 5 says what to do with
+   each. If not, send them again.
 
 **What a `410` means:** the database was restored from a backup, so the
 server may have lost changes you hold. Every cursor from before the restore
@@ -1266,7 +1268,9 @@ from before request IDs.
      have seen, when your `If-Match` was a revision the server gave you. The
      node is gone, and not by this request.
    - a `409` `request_id_reused`: that ID is spent. Your client has a bug.
-   - never a link's `404`: it also means "no such link".
+   - a link's `PUT` answered `200` (the link was there), and a link's
+     `DELETE` answered `404` (there was none). Nothing changed, and the
+     request is settled. A late copy can still act: see rule 4.
 
    After a refusal that is not final, send the request again later with
    the same ID, or [give it up](#giving-a-request-up).
@@ -1399,8 +1403,9 @@ then the mark, then the node. So:
    again before you write it.
 2. **Send a revision only with the mark from the answer you read it in.**
    A write that names no revision (a create, a link, a tag's `rename` or
-   `remove`) sends the mark of your last sync. Before your first answer
-   you hold no mark: send none.
+   `remove`) sends the mark of your last sync. **Before your first write,
+   read once:** [`GET /v1/changes/latest`](#keeping-a-copy) gives you a
+   mark. A client that keeps marks never sends a write without one.
 3. **An answer whose mark is not the one you last synced to means the
    database was restored.** So does a `412` `restored`. Sync again, as
    after [the feed's `410`](#keeping-a-copy), and read again each node you
@@ -1435,6 +1440,8 @@ then the mark, then the node. So:
      `unknown_request` it is sent again unchanged.
    - A request you gave up is never sent again or merged. The lookup
      settles it, and `unknown_request` is its end.
+   - An edit made before the sync and not sent yet is held back the same
+     way: its revision was read under the old mark.
 
 `unknown_request` is final here only because every copy carried a mark.
 A copy sent with no mark can still land.
