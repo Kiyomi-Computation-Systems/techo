@@ -873,7 +873,7 @@
                               (s+ "How to rely on it: " (see "Request IDs" "request-ids") "."))
                         request-id-example)
      "Mark" (param "Techo-Mark" "header" #f (typed "string" "minLength" 16 "maxLength" 16 "pattern" mark-pattern)
-                   (text "A restore mark, exactly as an answer showed it. With `If-Match`: the mark from the answer you read that revision in. On a write that names no revision (a create, a link, a tag's rename or removal): the mark of your last sync. Before your first answer you hold no mark: send none."
+                   (text "A restore mark, exactly as an answer showed it. With `If-Match`: the mark from the answer you read that revision in. On a write that names no revision (a create, a link, a tag's rename or removal): the mark of your last sync. Before your first write, read once: `GET /v1/changes/latest` gives you a mark."
                          "A mark that is not the database's is a 412 restored: nothing is written."
                          (s+ "What a client does: " (see "The restore mark" "the-restore-mark") "."))
                    mark-example)))
@@ -1094,7 +1094,7 @@
               "With a request ID, sending it again is safe: it is applied once, then replayed."
               ""
               "The restore mark: with `If-Match`, the one you read the revision with; on a create, the one of your last sync."
-              "Before your first answer you hold none: send none."
+              "Before your first write, read once: `GET /v1/changes/latest` gives you a mark."
               ""
               "The props you may send are listed exactly, as this Techo judges them. A later Techo takes more members and"
               "more words: do not check what you send back against an older copy of this file.")
