@@ -248,7 +248,7 @@ curl -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' 
 
 ### `GET /v1/nodes/{id}`
 
-The node, with its `ETag`.
+The node, with its `ETag`. An archived or trashed node answers `200` too.
 
 ### `GET /v1/nodes`
 
@@ -1092,6 +1092,7 @@ curl -H "Authorization: Bearer $KEY" \
 - `cursor`: pass it as the next `after`. **It is never `null` and never
   empty.** An empty page gives your `after` back, or, with no `after`, a
   cursor from before your first change. It is at most 255 characters.
+  **A page is empty only when your `after` is at `latest.seq`.**
 - `latest.seq`: the newest change's `seq`, read at the same moment as the
   items. It is a number, not a cursor.
 
@@ -1106,17 +1107,19 @@ curl -H "Authorization: Bearer $KEY" \
 | `created` | When it happened. |
 | `link` | On `link` and `unlink` items only: the one edge made or removed, from `id` to `target`, of `type`. `null` on a change written before the feed was added: then read the node's [links](#links). |
 | `request` | The [request ID](#request-ids) of the write that made the change, or `null`. Your own writes are the ones that carry your IDs. |
-| `node` | The node **as it is now**, as the list shows it, without its body. `null` once the node is [deleted](#putting-a-node-away). |
+| `node` | The node **as it is now**, as the list shows it, without its body. Its `revision` is the item's `revision` or later. `null` once the node is [deleted](#putting-a-node-away). |
 
 An item may gain members later: ignore one you do not know.
 
-`node.snapshot` is the revision of the node's newest kept content. **The
+`node.snapshot` is the revision of the node's newest kept content. A
+`node` always has it: a number from 1 to `node.revision`. **The
 body changed after revision R only if `snapshot` is above R.** An archive, a
 move and a tag's rename raise `revision` and leave `snapshot`, so they cost
 you no body fetch.
 
 `GET /v1/changes/latest` answers `{"cursor": "...", "seq": 18}`: where the
-feed ends now. With no change yet, `seq` is `0`.
+feed ends now. With no change yet, `seq` is `0`. The two are read at the
+same moment: a page from that cursor starts at `seq + 1`.
 
 #### Keeping a copy
 
@@ -1164,11 +1167,8 @@ The rules:
 **What a `410` means:** the database was restored from a backup, so the
 server may have lost changes you hold. Every cursor from before the restore
 gets one, on every account, the cursor of an empty account too. An absent
-`after` never does.
-
-**One more `410`, once:** a cursor saved from a server before this release
-(48 characters, not 64) gets a `410` the first time it is sent. Sync again
-and carry on.
+`after` never does. A cursor Techo gave you expires only at a later
+restore, or when the file is swapped in by hand (see below).
 
 **What a restore can still hide.** Only when the operator swaps the database
 file in by hand, not with `techo restore`: then a cursor expires only if its
@@ -1369,7 +1369,7 @@ curl -X PUT -H "Authorization: Bearer $KEY" -H 'If-Match: "7"' \
 
 **On answers.** `Techo-Mark` is 16 lower-case hex digits. It is on every
 answer about your nodes, links, tags, changes and requests, whatever the
-status: a `200`, a `404`, a `409`, a `412`. It was read at the same moment
+status: a `200`, a `404`, a `409`, a `410`, a `412`. It was read at the same moment
 as the answer's data.
 
 It is not on a `401`; a `413`, `415` or `428`, or a `400` for a bad
