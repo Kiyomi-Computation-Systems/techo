@@ -506,7 +506,7 @@ curl -X PUT -H "Authorization: Bearer $KEY" \
   a node's history: restoring an old revision brings back no old links.
 
 **Remove it** with `DELETE` on the same path. It answers `204`. A `404` means
-there is no such link. After an answer that never arrived, a `404` on the
+there is no such link, or no such node of yours: the two look the same. After an answer that never arrived, a `404` on the
 second try says the link is not there now. It settles the request only as
 [request IDs](#what-you-may-rely-on), rule 3, says.
 
@@ -1518,6 +1518,9 @@ Other things to know:
   A later Techo may accept what this one refuses.
 - **A bad key is a `401` before the body is looked at.** So fix the key first: a
   `PUT` with a bad key and a bad body answers `401`, not `400` or `413`.
+  But a key Techo does not know is checked after the path, the query and
+  the headers: with one, a bad id or link type is still a `400`, and a
+  missing `If-Match` a `428`. No key at all is a `401` first.
 
 - **Send text as UTF-8, not as `\u` escapes.** The whole request may be 2 MiB. A
   client that escapes every non-ASCII character can pass that with a body well
