@@ -1952,8 +1952,9 @@ paths:
       operationId: "deleteLink"
       summary: "Remove a link"
       description: |
-        Removes the link: 204. A 404 means there is no such link, so after an answer that never
-        arrived, a 404 on the second try means it is done.
+        Removes the link: 204. A 404 means there is no such link, or no such node of yours.
+        After an answer that never arrived, a 404 on the second try says the link is not there
+        now; whether it settles the request is in the guide, under request IDs.
       tags:
         - "Links"
       externalDocs:

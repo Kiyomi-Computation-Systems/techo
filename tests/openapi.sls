@@ -1372,8 +1372,9 @@
 
   (define delete-link
     (op "deleteLink" "Remove a link"
-        (text "Removes the link: 204. A 404 means there is no such link, so after an answer that never"
-              "arrived, a 404 on the second try means it is done.")
+        (text "Removes the link: 204. A 404 means there is no such link, or no such node of yours."
+              "After an answer that never arrived, a 404 on the second try says the link is not there"
+              "now; whether it settles the request is in the guide, under request IDs.")
         "Links" (guide "links" "The guide: Links")
         (list (pref "NodeId") (pref "LinkType") (pref "LinkTarget") (pref "RequestId") (pref "Mark")) #f
         (append
