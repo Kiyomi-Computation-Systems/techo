@@ -1139,7 +1139,8 @@ The two copies differ: the list gives active nodes only, so the first way
 holds an archived or trashed node only once it changes. The second holds
 every node.
 
-After that, page from your saved cursor whenever you like. **Save a
+After that, page from your saved cursor whenever you like. A client that
+polls unattended needs no more than one page a minute. **Save a
 page's cursor only after you have applied its items and done every body and
 links read they call for.** A cursor saved sooner, then a crash, and those
 reads are never made.
@@ -1639,3 +1640,13 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 
 A request the server refuses before Techo sees it, such as a malformed target, gets a
 bare status and no body in this format.
+
+**When Techo is busy:**
+
+- **A `503`'s `Retry-After` is a whole number of seconds.** A `503` may be
+  about one kind of request (a write that had to wait too long, too many
+  logins at once), but waiting that long on every route is always safe.
+- **Only a login is answered `429`.**
+- **To learn whether Techo answers again, read
+  [`GET /v1/changes/latest`](#changes).** `/health` says only that the
+  process is up: it does not ask the database.
