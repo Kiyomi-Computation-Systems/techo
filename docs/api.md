@@ -193,7 +193,9 @@ next change. Do not rely on another client to keep your exact bytes.
   nothing is changed.
 - **After a `412` `precondition_failed`, read the node**, merge your change
   into what you get, from the revision you expected, and write again with its
-  revision. Techo never merges.
+  revision. Techo never merges. The read shows a revision past the one you
+  sent, or a `404`. One at or below it means the database was restored: see
+  [the restore mark](#the-restore-mark).
 - **A `412` `restored` is different:** sync first, and do not merge yet. See
   [the restore mark](#what-a-client-does).
 - **Build `If-Match` from the JSON's `revision`,** not by copying the `ETag`
@@ -248,7 +250,7 @@ curl -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' 
 
 ### `GET /v1/nodes/{id}`
 
-The node, with its `ETag`. An archived or trashed node answers `200` too.
+The whole node, `body` included, with its `ETag`. An archived or trashed node answers `200` too.
 
 ### `GET /v1/nodes`
 
@@ -1340,6 +1342,10 @@ In that order. Asked before step 1, `unknown_request` proves nothing: the
 copy can land between the two. Do not send the old write again to find
 out: it may apply.
 
+What step 1 showed stays true however long the lookups take: a node past a
+revision never returns to it. The node may have moved on again; your
+merge's `If-Match` catches that.
+
 If the node you find is one none of your IDs made, you may merge into it or
 stop and ask a person. Both are safe.
 
@@ -1439,7 +1445,8 @@ then the mark, then the node. So:
      shows: content, state, parent, tags, props**; for a create, no node),
      send the request again unchanged, with the same ID and the new mark.
      If not, your write is lost to the restore: merge as after a `412`,
-     and send the result as a new request with a new ID.
+     and send the result as a new request with a new ID. Or stop and ask
+     a person: both are safe.
    - A link or an unlink names no node to compare: after
      `unknown_request` it is sent again unchanged.
    - A request you gave up is never sent again or merged. The lookup
