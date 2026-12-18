@@ -1260,6 +1260,10 @@ path or method Techo does not have; and a request that was not readable
 HTTP or was past the server's size limit. Read nothing from an echo on a
 `401`.
 
+A `413` `payload_too_large` or `props_too_large` is Techo's answer and has
+the echo. The size limit above is the HTTP server's own, met before Techo
+reads the request.
+
 #### `GET /v1/requests/{id}`
 
 Asks what became of an ID without writing. It answers `200` and the feed's
@@ -1524,6 +1528,10 @@ Other things to know:
   passed: `404`, then `412`, then `wrong_state`, then `kind_fixed`, then
   what is wrong with the props. So a `409` means your revision was right.
   A later Techo may accept what this one refuses.
+- **A `400` for what is wrong comes before a `413` for what is too big:**
+  props that are invalid and over 4,096 bytes are a `400`, and so are bad
+  props or tags beside a `body` over 1 MiB. Only a request body over 2 MiB
+  is refused first.
 - **A bad key is a `401` before the body is looked at.** So fix the key first: a
   `PUT` with a bad key and a bad body answers `401`, not `400` or `413`.
   But a key Techo does not know is checked after the path, the query and
