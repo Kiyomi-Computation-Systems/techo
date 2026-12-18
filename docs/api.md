@@ -166,7 +166,7 @@ takes no `If-Match` and keeps no copy.
 | `kind` | `project`, `journal`, `note`, `task` or `contact`. Set when the node is made; it never changes. |
 | `state` | `active`, `archived` or `trashed`. See [putting a node away](#putting-a-node-away). You never send it. |
 | `parent` | The id of the Project or Journal it is in, or `null` at the top level. See [folders](#folders). You may give it when you make the node, and never in a replace. |
-| `title` | Up to 1,000 characters. May be empty. Kept as sent: line breaks and spaces at either end stay, and nothing is normalised. |
+| `title` | Up to 1,000 characters (code points). May be empty. Kept as sent: line breaks and spaces at either end stay, and nothing is normalised. |
 | `body` | Text, up to 1 MiB (1,048,576 bytes of UTF-8). May be empty. Kept as sent, character for character: `\r\n`, a lone `\r`, and a final newline or none all stay. Techo never reads it. |
 | `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it and does nothing with it: a parameter (`text/org; charset=utf-8`) is kept as part of the string. |
 | `props` | What is particular to the kind: a Task's status, a Contact's details. See [props](#props-by-kind). 4,096 bytes at most. |
@@ -1495,7 +1495,7 @@ again.
 | 409 | `request_id_reused` | The [request ID](#request-ids) is on another change. Make a new ID for a new request. |
 | 412 | `precondition_failed` | The node is not at the revision you gave, or the id you want to make is in use. |
 | 412 | `restored` | The [mark](#the-restore-mark) you sent is not the database's: it was restored from a backup. Sync again. |
-| 413 | `payload_too_large` | The body is over 1 MiB, or the whole request is over 2 MiB. A move's request, or a tag command's, is over 16 KiB. |
+| 413 | `payload_too_large` | The node's `body` is over 1 MiB, or the request's body is over 2 MiB. A move's request body, or a tag command's, is over 16 KiB. |
 | 413 | `props_too_large` | `props` is over 4,096 bytes. |
 | 415 | `unsupported_media_type` | `Content-Type` is not `application/json`. |
 | 428 | `precondition_required` | A write with neither `If-Match` nor `If-None-Match`. |
@@ -1530,9 +1530,12 @@ Other things to know:
   the headers: with one, a bad id or link type is still a `400`, and a
   missing `If-Match` a `428`. No key at all is a `401` first.
 
-- **Send text as UTF-8, not as `\u` escapes.** The whole request may be 2 MiB. A
-  client that escapes every non-ASCII character can pass that with a body well
-  under 1 MiB.
+- **Send text as UTF-8, not as `\u` escapes.** The request's body may be
+  2 MiB, in bytes as sent; headers do not count. A client that escapes every
+  non-ASCII character can pass that with a node's `body` well under 1 MiB.
+- **A limit in characters counts Unicode code points** of the text once the
+  JSON is read: not bytes, not UTF-16 units, not what a person sees as one
+  letter. A limit in bytes says so.
 - **A large write must arrive within 10 seconds,** or it is a `504`.
 - An id is unique across all accounts. Making a node with an id someone else
   holds is a `412`, and reading it is a `404`.
