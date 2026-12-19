@@ -322,8 +322,10 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'If-Match: "3"' \
 - Any other move is a `409` `wrong_state`: archiving a trashed node, deleting one
   that is not trashed.
 - **An archived node is an ordinary node** that the default list leaves out. You
-  can still read and write it, and it stays archived.
-- **A trashed node cannot be written.** A replace or a restore is a `409`. Untrash
+  can still read and write it, and it stays archived. It can be moved, and an
+  archived folder can be a parent: archiving changes neither.
+- **A trashed node cannot be written.** A replace, a restore or a move is a
+  `409` `wrong_state`. Untrash
   it first. Untrash always gives an active node, even if it was archived before.
 - If your revision is stale you get the `412` first. Read the node: its `state`
   tells you the rest.
@@ -378,6 +380,8 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
 - The body may be 16 KiB at most.
 - It answers `200`, the node without its body, and the new `ETag`. The revision
   goes up by one, as for any change, even when the parent is the one it had.
+- A move changes the node's parent, its revision and `updated`, and nothing
+  else.
 - A move keeps no copy in the node's revisions. **Restoring an old revision does
   not move a node back.** Move it back yourself.
 - **If the answer never arrives,** send it again with the same
@@ -461,6 +465,8 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json'
 - **Each child it moves gets a new revision,** without being asked for its old
   one. No content is lost, but a write you had ready for one of them will get a
   `412`: read it again.
+- [The feed](#changes) shows one `move` item for each child it moved, and
+  none for the folder.
 - The new parent cannot be the folder itself or anything inside it
   (`would_loop`), nor a node that is missing, in the trash, or that holds no
   children (`invalid_parent`, not a `404`: the `404` is for the folder you
