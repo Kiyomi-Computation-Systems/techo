@@ -168,7 +168,7 @@ takes no `If-Match` and keeps no copy.
 | `parent` | The id of the Project or Journal it is in, or `null` at the top level. See [folders](#folders). You may give it when you make the node, and never in a replace. |
 | `title` | Up to 1,000 characters (code points). May be empty. Kept as sent: line breaks and spaces at either end stay, and nothing is normalised. |
 | `body` | Text, up to 1 MiB (1,048,576 bytes of UTF-8). May be empty. Kept as sent, character for character: `\r\n`, a lone `\r`, and a final newline or none all stay. Techo never reads it. |
-| `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it and does nothing with it: a parameter (`text/org; charset=utf-8`) is kept as part of the string. |
+| `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it and does nothing with it: a parameter (`text/org; charset=utf-8`) is kept as part of the string. Clients agree on [how to write and read it](#a-link-written-in-a-body). |
 | `props` | What is particular to the kind: a Task's status, a Contact's details. See [props](#props-by-kind). 4,096 bytes at most. |
 | `tags` | Short labels, at most 50: a list, sorted, `[]` for none. Techo stores each in one form. See [tags](#tags). |
 | `revision` | 1 when made, one more after every write, every change of state, every move, every Task command, and every rename or removal of a tag it carries. |
@@ -231,6 +231,7 @@ else's write did: read the node.
 
 The same route with `If-Match`. Send the whole content: `title`, `body` and
 `content_type`. Leaving one out is a `400`. It answers `200`, the node, and the new `ETag`.
+The `content_type` may differ from the one stored: a replace can change it.
 
 ```sh
 curl -X PUT -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
@@ -543,7 +544,8 @@ second try says the link is not there now. It settles the request only as
 **Links and the trash:**
 
 - **No new link is made to or from a node in the trash:** `409` `wrong_state`.
-  The answer does not say which end it was.
+  The answer does not say which end it was. An archived node links like any
+  other, at either end.
 - A `PUT` of a link that is already there still answers `200`, trash or not:
   nothing is made.
 - Links made before stay, and can be removed. The list shows them with the
@@ -564,6 +566,10 @@ follow a link another wrote.
   `[[id:0193a5c0-9000-7000-8000-000000000002][Ada]]`. Write the id in lower
   case, as Techo answers it: org matches it letter for letter. Other
   content types have no agreed way yet.
+- **Write the bare type:** `text/org` for Org, `text/markdown` for Markdown,
+  with no parameter. A body is always UTF-8, so a `charset` says nothing.
+  **When you read, compare the type before any `;`, without regard to
+  case:** `Text/Org; charset=utf-8` is Org.
 - **A link in a body makes no link on the server.** A client that wants
   backlinks for them works them out from the bodies it holds.
 - **Do not make or remove `mentions`, `related` or `blocks` from what a body
