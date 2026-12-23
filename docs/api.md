@@ -168,7 +168,7 @@ takes no `If-Match` and keeps no copy.
 | `parent` | The id of the Project or Journal it is in, or `null` at the top level. See [folders](#folders). You may give it when you make the node, and never in a replace. |
 | `title` | Up to 1,000 characters (code points). May be empty. Kept as sent: line breaks and spaces at either end stay, and nothing is normalised. |
 | `body` | Text, up to 1 MiB (1,048,576 bytes of UTF-8). May be empty. Kept as sent, character for character: `\r\n`, a lone `\r`, and a final newline or none all stay. Techo never reads it. |
-| `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it and does nothing with it: a parameter (`text/org; charset=utf-8`) is kept as part of the string. Clients agree on [how to write and read it](#a-link-written-in-a-body). |
+| `content_type` | What the body is, such as `text/org`: 1 to 255 printable ASCII characters (a space is fine, a tab is not) with a `/`. Techo stores it character for character and does nothing with it: a parameter (`text/org; charset=utf-8`) is kept as part of the string. Clients agree on [how to write and read it](#a-link-written-in-a-body). |
 | `props` | What is particular to the kind: a Task's status, a Contact's details. See [props](#props-by-kind). 4,096 bytes at most. |
 | `tags` | Short labels, at most 50: a list, sorted, `[]` for none. Techo stores each in one form. See [tags](#tags). |
 | `revision` | 1 when made, one more after every write, every change of state, every move, every Task command, and every rename or removal of a tag it carries. |
@@ -537,7 +537,8 @@ second try says the link is not there now. It settles the request only as
   node's id.
 - It is [paged](#paging). `next` looks like
   `mentions:0193a5c0-9000-7000-8000-000000000002`; pass it back as `after`. With
-  `type=`, the `after` must be of that type.
+  `type=`, the `after` must be of that type. **Following `next` always
+  ends:** each page starts past the last link of the one before.
 - There is no route that reads one link. To look without making it, list the
   node's links with its `type`.
 
@@ -568,6 +569,7 @@ follow a link another wrote.
   content types have no agreed way yet.
 - **Write the bare type:** `text/org` for Org, `text/markdown` for Markdown,
   with no parameter. A body is always UTF-8, so a `charset` says nothing.
+  A body you send back without editing it keeps the string you read.
   **When you read, compare the type before any `;`, without regard to
   case:** `Text/Org; charset=utf-8` is Org.
 - **A link in a body makes no link on the server.** A client that wants
@@ -1108,7 +1110,9 @@ curl -H "Authorization: Bearer $KEY" \
   cursor from before your first change. It is at most 255 characters.
   **A page is empty only when your `after` is at `latest.seq`.**
 - `latest.seq`: the newest change's `seq`, read at the same moment as the
-  items. It is a number, not a cursor.
+  items. It is a number, not a cursor. **A read you send after this answer
+  arrives sees every change up to it,** when it shows the same
+  [mark](#the-restore-mark).
 
 **An item:**
 
@@ -1119,7 +1123,7 @@ curl -H "Authorization: Bearer $KEY" \
 | `id` | The node. |
 | `revision` | The node's revision **at that change**. Do not send it as `If-Match`. |
 | `created` | When it happened. |
-| `link` | On `link` and `unlink` items only: the one edge made or removed, from `id` to `target`, of `type`. `null` on a change written before the feed was added: then read the node's [links](#links). |
+| `link` | On every `link` and `unlink` item, and on no other: the one edge made or removed, from `id` to `target`, of `type`. `null` on a change written before the feed was added: then read the node's [links](#links). Every `null` one comes before the first that names its edge. |
 | `request` | The [request ID](#request-ids) of the write that made the change, or `null`. Your own writes are the ones that carry your IDs. |
 | `node` | The node **as it is now**, as the list shows it, without its body. Its `revision` is the item's `revision` or later. `null` once the node is [deleted](#putting-a-node-away). |
 
@@ -1310,6 +1314,10 @@ is not Techo's answer: it settles nothing. Its `200`, `400`, `401` and
    - a link's `PUT` answered `200` (the link was there), and a link's
      `DELETE` answered `404` (there was none). Nothing changed, and the
      request is settled. A late copy can still act: see rule 4.
+   - a link's `PUT` answered `404`, when you have seen both ends. One is
+     deleted, and a deleted node's id is never a node again.
+   - a `400`: the request itself is wrong, and every copy of it is refused
+     the same way.
 
    After a refusal that is not final, send the request again later with
    the same ID, or [give it up](#giving-a-request-up).
@@ -1509,7 +1517,7 @@ again.
 | 409 | `wrong_status` | The Task's status does not allow the command. |
 | 409 | `status_fixed` | A replace sent a `status` or `closed` other than the Task's own. |
 | 409 | `request_id_reused` | The [request ID](#request-ids) is on another change. Make a new ID for a new request. |
-| 412 | `precondition_failed` | The node is not at the revision you gave, or the id you want to make is in use. |
+| 412 | `precondition_failed` | The node is not at the revision you gave, or the id you want to make is in use. A deleted node's id stays in use. |
 | 412 | `restored` | The [mark](#the-restore-mark) you sent is not the database's: it was restored from a backup. Sync again. |
 | 413 | `payload_too_large` | The node's `body` is over 1 MiB, or the request's body is over 2 MiB. A move's request body, or a tag command's, is over 16 KiB. |
 | 413 | `props_too_large` | `props` is over 4,096 bytes. |
@@ -1663,6 +1671,9 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 
 A request the server refuses before Techo sees it, such as a malformed target, gets a
 bare status and no body in this format.
+
+**A `404` is Techo's only with the code `not_found` or `unknown_request`.**
+Any other `404`, a proxy's say, is not: it does not tell you a node is gone.
 
 **When Techo is busy:**
 
