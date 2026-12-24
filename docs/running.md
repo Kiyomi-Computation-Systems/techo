@@ -373,8 +373,19 @@ The image holds Techo and nothing to manage it with: no shell at `/bin/sh`,
 no `curl`. It runs as user 10001, keeps the database in `/data`, and
 listens on port 8080. It is for amd64.
 
-**Build it** (on a machine with Guix and Docker; there is no published
-image yet):
+**Get it.** A built image is at
+`ghcr.io/kiyomi-computation-systems/techo:0.0.0`. The commands below call
+it `techo:0.0.0`, so give it that name:
+
+```sh
+docker pull ghcr.io/kiyomi-computation-systems/techo:0.0.0
+docker tag ghcr.io/kiyomi-computation-systems/techo:0.0.0 techo:0.0.0
+```
+
+If the pull is refused, the package is not public yet: `docker login
+ghcr.io` with an account that may read it, or build the image.
+
+**Or build it** (on a machine with Guix and Docker):
 
 ```sh
 make image

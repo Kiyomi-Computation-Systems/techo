@@ -70,6 +70,14 @@ close-out under **Close-outs**, newest first.
 
 ## Next
 
+**The first image is on ghcr** (2026-12-24, the owner):
+`ghcr.io/kiyomi-computation-systems/techo:0.0.0`, private, not yet a
+release. And **thirteen words-only changes to the guide are merged**
+(2026-12-14 to 24, #48 to #60), from the clients' reports of gaps. Both
+have a close-out below. Next is the owner's: make the package public, a
+first release (a tag, the changelog's first heading, an image built from
+`main`), or new work.
+
 **Slice 13 is merged** (2026-12-08, #39): `docs/openapi.yaml`, an
 OpenAPI 3.1 description of every route, made from data and held to the
 server by `tests/test-openapi.sps`
@@ -348,6 +356,61 @@ From [outline.md](outline.md) §14, each for the slice named:
 | The container's stop grace (30 s) and a check that asks more than `/health` | 9 |
 
 ## Close-outs
+
+### The first image on ghcr (2026-12-24, the owner)
+
+- **What:** the owner ran `make image`, `make check-image` (15 cases, all
+  ok) and `make image-push`. The image is
+  `ghcr.io/kiyomi-computation-systems/techo:0.0.0`, digest
+  `sha256:c2015c599169d367dfa364f863c0c0eb9c04604c4b2c884ee7d0543dc10370d8`,
+  the digest `make image` printed.
+- **It was built from `d6bd7de`, #60's branch, not from `main`.** Its
+  sources are `main`'s at `f2a8cb8`: the two differ only in
+  `docs/api.md`, which is no source of the image. Once #60 is squashed
+  its `revision` label names a commit on no branch. An image built from
+  `main` and pushed again replaces the tag.
+- **The token:** a classic personal access token with `write:packages`
+  alone, kept in Docker's login, not in `gh`. The push right was proved
+  first with a probe package, `techo-probe-push`.
+- **The package is private** (an anonymous pull was a `403` on
+  2026-12-24). **The `source` label did not link it to the repository:**
+  the owner connected the two by hand. Seen once, so it is no trap yet.
+- **It is not a release:** no tag, no heading in the changelog, version
+  `0.0.0`.
+
+### The clients' gap reports (2026-12-14 to 24, #48 to #60)
+
+- **What:** thirteen changes to `docs/api.md`, words only, from reports
+  by the techo.el and TUI client sessions and from
+  [issue 41](https://github.com/Kiyomi-Computation-Systems/techo/issues/41).
+  Each sentence was checked against the source and its tests before it
+  went in, and the owner ruled on the wording. No server bug, no change
+  to the server. #51 also changed `tests/openapi.sls`: #46 had changed a
+  sentence in the guide and not its twin there.
+- **A report from a trace was always right; a reasoned one was sometimes
+  false.** Not adopted: "a `503` is the server's state, not one
+  route's"; "`/health` answers `200` only when the database answers";
+  "only an ID answered `200` or `404` can turn up in a later feed item".
+- **New promises that bind later releases:** what a limit counts (#54);
+  a `400` before a `413`, and the echo on a `413` (#55); what a move
+  changes (#56); a `400` is final, and a read sent after a feed's answer
+  sees every change up to its `latest.seq` (#58); stored props differ
+  from sent ones in three named ways only, so a new default must join
+  that list (#59). No test holds "a `400` is final" or the read rule as
+  a rule.
+- **The guide says for clients what Techo does not check:** org's id
+  link in a body (#49), and how to write and read a content type (#57).
+- **The 48-character cursor's paragraph is cut** (the owner, #50),
+  against the close-out below. The server still answers that cursor a
+  `410`, and a test holds it.
+- **Left:** the description's text on the mark lacks "no mark on the
+  answer: send no write"; a label in `tests/test-request-model.sps`
+  quotes a sentence the guide no longer has.
+- **Next time:** a sentence changed in the guide may have a twin in
+  `tests/openapi.sls`: search for it. Trace a sentence in the source
+  before it merges, not after (#59's Task sentence was put right by
+  #60). Wait on the CI run, not on the pull request's checks, just after
+  a push: the checks can read "none" and exit clean.
 
 ### The guide's comparison pass (2026-12-13, #44 to #47)
 

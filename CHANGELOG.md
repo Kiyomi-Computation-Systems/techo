@@ -151,6 +151,7 @@ Each release's changes. Dates are UTC.
   file, run as user 10001 under `tini`, the database on a volume at
   `/data`, a health check built in. `make check-image` tests it.
   `docs/running.md` has "Run it in Docker". A container needs 256 MiB.
+  A built one is at `ghcr.io/kiyomi-computation-systems/techo:0.0.0`.
 - `make program` compiles Techo to one file, the same bytes every time;
   `make check-program` holds that, in CI too.
 - `techo user add` and `user password` at a terminal with no `stty` now
