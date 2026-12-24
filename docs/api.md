@@ -588,6 +588,11 @@ follow a link another wrote.
 members, and anything else is a `400`. The whole of `props` may be 4,096 bytes
 at most, as Techo stores it: `413` `props_too_large`.
 
+**`props` is always an object,** `{}` when a node has none: on a node you
+read, in the list, in a feed item's `node` and on a revision. It is never
+`null` and never missing, and it is whole wherever it shows. A revision
+shows the props of that revision.
+
 | Kind | Props |
 |---|---|
 | Project, Journal | none: `{}` |
@@ -608,7 +613,14 @@ at most, as Techo stores it: `413` `props_too_large`.
   Show or keep one you do not know. Do not fail on it.
 - **Techo may rewrite what you send.** It stores one form: its own order of
   members, no member that only repeats a default. What you read back means
-  the same and may not be byte for byte what you sent.
+  the same and may not be byte for byte what you sent. **Only three things
+  differ:** the order of members and of a map's entries; a member left out
+  because it is at its default (a contact's `kind` `individual`, an
+  `isOrdered` that is `false`, a title's `kind` `title`); and `"@type"`,
+  which is not kept. A Task's `status` and `closed` are Techo's to
+  set: an answer shows them whether you sent them or not, `status` always.
+- **`props` sent back exactly as an answer gave them are stored
+  unchanged.**
 
 **A replace with no `props` keeps the props the node has.** Send `{}` to clear
 them.
@@ -627,6 +639,11 @@ them: a member that is not there is gone.
   an empty list and an empty map (`"emails": {}`) are each a `400`. Leave the
   member out instead.
 - A Task's `status` and `closed` are the exception: left out, they are kept.
+- **A name given twice is a `400`,** at any depth: a member of `props`, a
+  member of an object inside it, an id in a map.
+- **A number is whole, in digits alone:** `100`, never `100.0` or `1e2`.
+  Each has its own range, and every one is below 2^53. Techo writes them
+  the same way.
 
 #### Dates and times you set: a When
 
