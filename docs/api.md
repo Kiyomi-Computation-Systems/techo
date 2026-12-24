@@ -617,8 +617,10 @@ shows the props of that revision.
   differ:** the order of members and of a map's entries; a member left out
   because it is at its default (a contact's `kind` `individual`, an
   `isOrdered` that is `false`, a title's `kind` `title`); and `"@type"`,
-  which is not kept. A Task's `status` and `closed` are Techo's to
-  set: an answer shows them whether you sent them or not, `status` always.
+  which is not kept. A Task's `status` and `closed` are set at its
+  create and after that only by `done`, `wontdo` and `reopen`: an answer
+  shows them whether you sent them or not, `status` always, `closed` while
+  the Task is closed.
 - **`props` sent back exactly as an answer gave them are stored
   unchanged.**
 
