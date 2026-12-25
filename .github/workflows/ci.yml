@@ -5,6 +5,10 @@ name: CI
 # fetches every dependency as Akku.lock pins it, and runs the checks and
 # `make test`.
 #
+# A pull request that touches only docs-only files (scripts/ci/change-scope.sh
+# says which) gets the checks and the one suite that reads the docs, not
+# every suite: ADR-0017. A push to main always gets everything.
+#
 # Every action is pinned to a full commit SHA, with its tag in a comment: a tag
 # can be moved to other code, a commit cannot. scripts/ci/check-action-pins.sh
 # holds that.
@@ -38,6 +42,28 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+          # Two commits deep: a pull request is checked out as its merge
+          # into the base, and the scope step compares that with its first
+          # parent, the base.
+          fetch-depth: 2
+
+      # docs or full (ADR-0017). Only a pull request can be docs, and only
+      # when HEAD is a merge whose changed names all pass
+      # scripts/ci/change-scope.sh. Anything that goes wrong here leaves
+      # full: a diff that fails gives the script no name, which is full.
+      - name: Decide what to run
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          scope=full
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            scope=$(git diff --name-only 'HEAD^1' HEAD | sh scripts/ci/change-scope.sh) || scope=full
+            [ "$scope" = docs ] || scope=full
+          fi
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "scope: $scope"
+          git diff --name-only 'HEAD^1' HEAD 2>/dev/null | head -50 || true
 
       # build-essential: the C compiler and make, for the libuv shim and for
       # Chez (configured with no X11 or curses). pkg-config and libuv1-dev:
@@ -119,9 +145,18 @@ jobs:
         run: make check-help check-suites check-ci check-makefile check-openapi
 
       - name: Test
+        if: steps.scope.outputs.scope != 'docs'
         run: make test
 
+      # A docs-only change: the one suite that reads the docs.
+      # tests/check-change-scope.sh, in check-ci above, holds that no other
+      # suite does.
+      - name: Test the docs
+        if: steps.scope.outputs.scope == 'docs'
+        run: make test SUITES=tests/test-openapi.sps
+
       - name: Check that failing tests fail
+        if: steps.scope.outputs.scope != 'docs'
         run: make check-test-fails
 
       # Techo as one compiled file, which is what the Docker image holds. The
@@ -129,19 +164,23 @@ jobs:
       # this holds the compile script and the fold, with this job's own
       # libraries.
       - name: Check the compiled program
+        if: steps.scope.outputs.scope != 'docs'
         run: make check-program
 
       # After the tests, not straight after the fetch: there it could not
       # fail, and here it catches a build or a test that wrote into a
       # fetched tree.
       - name: Check pins
+        if: steps.scope.outputs.scope != 'docs'
         run: make check-pins
 
       # Last, so a new release on the Akku index cannot hide the tests'
       # result. check-akku-lock needs Akku 1.2.0 itself, which akku-deps
       # fetches as scripts/akku-tool.lock pins it.
       - name: Fetch the pinned Akku
+        if: steps.scope.outputs.scope != 'docs'
         run: make akku-deps
 
       - name: Check Akku.lock
+        if: steps.scope.outputs.scope != 'docs'
         run: make check-akku-lock
