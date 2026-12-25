@@ -1398,6 +1398,7 @@
             ((lost) #t)
             ((412) (echoed 'precondition_failed))
             ((404) (echoed 'not_found))
+            ((wrong-state) (echoed 'wrong_state))
             ((reused) (echoed 'request_id_reused))
             (else #t)))))
 
