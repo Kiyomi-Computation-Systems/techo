@@ -14,7 +14,10 @@
 ;;;      arrives, before or after a refusal, on any server: it reports a
 ;;;      change made. Final too, but only with the echo (L2), and only when
 ;;;      the If-Match was a revision the server gave (not guessed): a 412,
-;;;      and on a node's own routes a 404 for a node it has seen. Any other
+;;;      and on a node's own routes a 404 for a node it has seen, and a
+;;;      wrong_state (the node was at that revision in a state that refuses
+;;;      the request, and a state changes only with the revision; a link's
+;;;      wrong_state is not final, as an end can leave the trash). Any other
 ;;;      refusal leaves the ID live: it may send it again later, or give the request
 ;;;      up. For an ID it gave up it asks GET /v1/requests/{id}, and never
 ;;;      sends the write again; a 404 there is "not so far", but rule 9;
@@ -211,6 +214,8 @@
 ;;;     final-409        a 409 is final (rule 2 says it is not)
 ;;;     final-link-404   a link's 404 is final, as never (rule 2 says it is
 ;;;                      not)
+;;;     final-link-wrong-state  a link's echoed wrong_state is final, as a
+;;;                      node's is (rule 2 says it is not)
 ;;;     no-dependency    a child's create is sent before its parent's is
 ;;;                      final (C3's rule dropped)
 ;;;     no-covered-rule  the client before the covered rule: every request
@@ -524,15 +529,18 @@
                               (creates-of c (request-node req))))))
             (else (or (eq? rev 'gone) (and (number? rev) (> rev pre)))))))
 
-  ;; client-never-basis : Flags Client Entry -> (U 'lost '412 '404 'reused 'lookup 'refusal #f)
+  ;; client-never-basis : Flags Client Entry -> (U 'lost '412 '404 'wrong-state 'reused 'lookup 'refusal #f)
   ;; The answer a final "did not land" rests on: the marks, when a sync
   ;; found its base lost to a restore (M3: no copy carries the file's
   ;; mark); an echoed 412 (rule 4);
   ;; an echoed 404 on a node's own route for a node the client has seen
-  ;; (rule 2, L2); an echoed request_id_reused (G1); the lookup's own 404
+  ;; (rule 2, L2); an echoed wrong_state on a node's own route (rule 2;
+  ;; under final-link-wrong-state on a link's too); an echoed
+  ;; request_id_reused (G1); the lookup's own 404
   ;; that rule 9 made final; or, for the variants, what they take as final.
-  ;; The 412, the 404 and the lookup's only for a covered request; the 412
-  ;; and the 404 only for one whose If-Match the server gave, not guessed
+  ;; The 412, the 404, the wrong_state and the lookup's only for a covered
+  ;; request; the 412, the 404 and a node's wrong_state only for one whose
+  ;; If-Match the server gave, not guessed
   ;; (a pipelined replace): the node seen now does not make a guess the
   ;; server's (the review of task 10-6, finding 2). Under seen-at-belief,
   ;; the 404 as it was judged before: the node seen when the belief is
@@ -549,6 +557,11 @@
                   (seen? c (request-node r))
                   (or (not (request-guessed? r)) (flag? flags 'seen-at-belief)))
              '404)
+            ((and covered
+                  (exists (lambda (a) (and (refused? a 'wrong_state) (echoed? a))) answers)
+                  (or (and (node-op? (request-operation r)) (not (request-guessed? r)))
+                      (and (flag? flags 'final-link-wrong-state) (link-op? (request-operation r)))))
+             'wrong-state)
             ((exists (lambda (a) (and (refused? a 'request_id_reused) (echoed? a))) answers) 'reused)
             ((and (not (flag? flags 'no-rule-9)) covered
                   (exists (lambda (a) (and (eq? (car a) 'unknown) (eq? (cadr a) 'unknown_request)

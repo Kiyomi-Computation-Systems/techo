@@ -615,12 +615,14 @@
 ;; baseline : (Listof (List String Natural Natural))
 ;; Each of slice 10's files, the length of its text and its FNV-1a, as
 ;; `make request-traces` wrote it before slice 11 (each file's text but
-;; its last newline; taken 2026-12-03 from that copy).
+;; its last newline; taken 2026-12-03 from that copy). depth-trash-purge
+;; was taken again on 2026-12-25: a node's echoed wrong_state is final
+;; there now (the guide's rule 3), so the beliefs it shows changed.
 (define baseline
   '(("depth-replace" 339098 1798921326) ("depth-replace-twice" 401830 3676030242)
     ("depth-create" 385995 1871748446) ("depth-link" 333356 1630086646) ("depth-move" 484766 957678409)
     ("depth-create-purged" 417345 2845778571) ("depth-two-nodes" 553190 1687913947)
-    ("depth-trash-purge" 466486 1870027807) ("depth-create-replace" 66191 374525900)
+    ("depth-trash-purge" 466476 4116090891) ("depth-create-replace" 66191 374525900)
     ("rule-9" 15033 2455143823) ("l2" 3116 1599599549) ("v1" 3393 2462056313) ("v2" 5783 4175980833)
     ("v3" 3657 2796570370) ("v4" 4305 2000459307) ("v6" 3242 2339502674) ("v7" 1773 341373076)
     ("own" 4491 2668789829) ("limits" 3604 49089544) ("upgrade" 26992 503147201) ("reused" 3464 3358376117)))

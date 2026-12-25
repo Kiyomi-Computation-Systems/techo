@@ -1208,6 +1208,11 @@ gets one, on every account, the cursor of an empty account too. An absent
 `after` never does. A cursor Techo gave you expires only at a later
 restore, or when the file is swapped in by hand (see below).
 
+**A restore can bring a deleted node back.** A node deleted after the
+backup was made is a node again, under the same id, as the backup had it.
+"Deleted is for good" holds only between restores: if you dropped that id,
+expect it back.
+
 **What a restore can still hide.** Only when the operator swaps the database
 file in by hand, not with `techo restore`: then a cursor expires only if its
 own change is gone or different, and anything you read after that page can
@@ -1329,6 +1334,11 @@ is not Techo's answer: it settles nothing. Its `200`, `400`, `401` and
    - a `404` on a node's own routes, its `DELETE` included, for a node you
      have seen, when your `If-Match` was a revision the server gave you. The
      node is gone, and not by this request.
+   - a `409` `wrong_state` on a node's own routes, when your `If-Match` was
+     a revision the server gave you. The node was at that revision in a
+     state that refuses the request, and a state changes only with the
+     revision. A link's `wrong_state` is not final: an end can come back
+     from the trash.
    - a `409` `request_id_reused`: that ID is spent. Your client has a bug.
    - a link's `PUT` answered `200` (the link was there), and a link's
      `DELETE` answered `404` (there was none). Nothing changed, and the
@@ -1691,8 +1701,14 @@ An error is [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details,
 A request the server refuses before Techo sees it, such as a malformed target, gets a
 bare status and no body in this format.
 
+**Every refusal of Techo's has a `code` from this table,** on every route:
+`move-children` and a tag's `rename` and `remove` too, which have no
+[echo](#the-echo) to go by. A `4xx` without one, a proxy's say, is not
+Techo's: Techo did not judge the request. A `code` alone does not prove
+the answer is Techo's.
+
 **A `404` is Techo's only with the code `not_found` or `unknown_request`.**
-Any other `404`, a proxy's say, is not: it does not tell you a node is gone.
+Any other `404` does not tell you a node is gone.
 
 **When Techo is busy:**
 

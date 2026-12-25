@@ -224,8 +224,8 @@
                      (and (assoc '(send x1) (model-next c (end-world c (append trace '((peer untrash P))))))
                           #t))))))
 
-(test-equal "clause: beliefs: an echoed 412 or 404 is never, one with no echo unknown, a 409 unknown, an applied answer landed with or without the echo, an echoed request_id_reused never (G1)"
-  '(never unknown never unknown unknown (landed 2) (landed 2) never)
+(test-equal "clause: beliefs: an echoed 412 or 404 is never, one with no echo unknown, an echoed wrong_state never, an applied answer landed with or without the echo, an echoed request_id_reused never (G1)"
+  '(never unknown never unknown never (landed 2) (landed 2) never)
   (attempt (lambda ()
              (let* ((c (world-client (model-start replace-cfg)))
                     (belief (lambda (a) (let ((c2 (client-receive '() c 'x1 a)))
@@ -234,6 +234,33 @@
                              (refused not_found #t) (refused not_found #f)
                              (refused wrong_state #t) (applied 2 #t) (applied 2 #f)
                              (refused request_id_reused #t)))))))
+
+(test-equal "clause: a node's wrong_state is never only with the echo; any other 409 is unknown; a link's wrong_state is unknown, as an end can leave the trash"
+  '(never unknown unknown unknown unknown)
+  (attempt (lambda ()
+             (let* ((c (world-client (model-start replace-cfg)))
+                    (l (world-client (model-start (model-config scenario-link '()))))
+                    (belief (lambda (c a) (let ((c2 (client-receive '() c 'x1 a)))
+                                            (client-belief '() c2 (client-entry c2 'x1))))))
+               (list (belief c '(refused wrong_state #t)) (belief c '(refused wrong_state #f))
+                     (belief c '(refused invalid_parent #t)) (belief c '(refused has_children #t))
+                     (belief l '(refused wrong_state #t)))))))
+
+(test-equal "reach: a replace merged onto a trashed node is refused wrong_state and believed never, and no property breaks; its late copy, the node untrashed, is a 412"
+  '(never () (refused precondition_failed #t))
+  (attempt (lambda ()
+             (let* ((to-refusal '((peer trash A) (send x1) (arrive x1) (deliver x1 (refused precondition_failed #t))
+                                  (merge x1 x2) (send x2) (send x2) (arrive x2) (deliver x2 (refused wrong_state #t))))
+                    (c (world-client (end-world replace-cfg to-refusal)))
+                    (late (append to-refusal '((peer untrash A) (arrive x2)))))
+               (list (client-belief '() c (client-entry c 'x2))
+                     (replayed replace-cfg late)
+                     (caddr (assq 'answer (world-wire (end-world replace-cfg late)))))))))
+
+(test-equal "a link's wrong_state taken as final (final-link-wrong-state): S2 breaks, the end back from the trash"
+  'S2
+  (let ((r (explored scenario-link '((flags . (final-link-wrong-state)) (properties . (S2))))))
+    (if (and (pair? r) (eq? (car r) 'violated)) (car (cadr r)) r)))
 
 (test-equal "clause: a link's 200 that found it, and an unlink's 404, are kept with the echo, unknown without (G2, G3, L2)"
   '(kept unknown kept unknown)
@@ -619,14 +646,15 @@
                (list (client-contract c) (entry-uncovered (client-entry c 'x1))
                      (client-belief f c2 (client-entry c2 'x1)))))))
 
-(test-equal "clause: review: an uncovered request holding an echoed 412 is in review; holding a 409 alone, or covered, it is not"
-  '(#t #f #f)
+(test-equal "clause: review: an uncovered request holding an echoed 412 or an echoed wrong_state is in review; holding another 409 alone, or covered, it is not"
+  '(#t #t #f #f)
   (attempt (lambda ()
              (let* ((u (client-sent '() (world-client (model-start upgrade-cfg)) 'x1))
                     (cov (client-sent '() (world-client (model-start replace-cfg)) 'x1))
                     (review (lambda (c a) (let ((c2 (client-receive '() c 'x1 a)))
                                             (client-review? '() c2 (client-entry c2 'x1))))))
                (list (review u '(refused precondition_failed #t)) (review u '(refused wrong_state #t))
+                     (review u '(refused invalid_parent #t))
                      (review cov '(refused precondition_failed #t)))))))
 
 (test-equal "clause: the probe: offered while the flag is fresh, not once a copy is sent, nor to the client before the rule; its unknown_request sets the flag, a plain not_found leaves it fresh"
@@ -789,8 +817,8 @@
                              (request-guessed? r) (request-assumed r)))
                      (and (assoc '(next x2) (model-next ref (end-world ref pipe-start))) #t))))))
 
-(test-equal "clause: a guessed If-Match: its echoed 404, the node seen, and its echoed 412 are unknown; the same answers to a request on a revision the server gave are never"
-  '(unknown unknown never never)
+(test-equal "clause: a guessed If-Match: its echoed 404, the node seen, its echoed 412 and its echoed wrong_state are unknown; the same answers to a request on a revision the server gave are never"
+  '(unknown unknown unknown never never never)
   (attempt (lambda ()
              (let* ((w (end-world pipe-cfg (append pipe-start '((next x2) (send x1) (arrive x1)
                                                                  (deliver x1 (applied 1 #t))))))
@@ -799,7 +827,9 @@
                     (belief (lambda (c a) (let ((c2 (client-receive '(pipeline) c 'x2 a)))
                                             (client-belief '(pipeline) c2 (client-entry c2 'x2))))))
                (list (belief c '(refused not_found #t)) (belief c '(refused precondition_failed #t))
-                     (belief given '(refused not_found #t)) (belief given '(refused precondition_failed #t)))))))
+                     (belief c '(refused wrong_state #t))
+                     (belief given '(refused not_found #t)) (belief given '(refused precondition_failed #t))
+                     (belief given '(refused wrong_state #t)))))))
 
 (test-equal "right: create-replace, a pipelining client keeping every request: S1 to S5, R1 and the final check hold, with no cycle"
   '(ok)
