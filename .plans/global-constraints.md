@@ -9,6 +9,10 @@ disagree, the record wins and this file gets fixed.
 - **Linux only.** CI runs on Linux; no macOS runner (ADR-0001, `AGENTS.md`). The
   Makefile's everyday targets also run on macOS, for development, tested by hand
   (ADR-0001, amended 2026-11-24).
+- **A docs-only pull request runs the docs' checks, not every suite**
+  (ADR-0017). No suite, script or library but `tests/test-openapi.sps` reads
+  a file under `docs/`, `CHANGELOG.md`, or `.plans/` outside `.plans/machines`,
+  and none builds such a path at run time. `make check-ci` holds the first.
 - **Chez Scheme 10.4.1 or later, threaded** (ADR-0001).
 - **SQLite 3.44 or later, with FTS5** (slice 7b: `group_concat` with
   `ORDER BY`, `octet_length`). CI runs 3.45.1.

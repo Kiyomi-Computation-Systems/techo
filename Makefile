@@ -684,9 +684,13 @@ check-openapi: deps ## Fail unless docs/openapi.yaml is what tests/openapi.sls p
 	fi
 
 # Every action a workflow uses is pinned to a full commit SHA, with its tag in
-# a comment (scripts/ci/check-action-pins.sh).
-check-ci: ## Fail unless every action in .github/workflows is pinned to a full commit SHA
+# a comment (scripts/ci/check-action-pins.sh). And scripts/ci/change-scope.sh,
+# which tells CI a docs-only pull request from any other, answers each list
+# of names as it should, and no suite but the docs run's reads a docs-only
+# path (tests/check-change-scope.sh; ADR-0017).
+check-ci: ## Fail unless every action in .github/workflows is pinned to a full commit SHA, and the docs-only scope holds
 	@sh scripts/ci/check-action-pins.sh .github/workflows
+	@sh tests/check-change-scope.sh
 
 # In a copy of the tree, plants a failing suite, a suite with no test, a
 # hanging suite, a suite without the exit form, and no suite at all, and
