@@ -100,7 +100,8 @@ after the backup is gone with the restore, and made again it has a new `id`.
 
 ### `GET /v1/keys`
 
-The account's keys, in id order. Never a secret.
+The account's keys, in id order. Never a secret. **Revoked keys stay in the
+list,** with `revoked` set.
 
 ```sh
 curl -H "Authorization: Bearer $KEY" 'http://127.0.0.1:8080/v1/keys?limit=2'
@@ -519,7 +520,8 @@ there is no such link, or no such node of yours: the two look the same. After an
 second try says the link is not there now. It settles the request only as
 [request IDs](#what-you-may-rely-on), rule 3, says.
 
-**List a node's links:** `GET /v1/nodes/{id}/links`.
+**List a node's links:** `GET /v1/nodes/{id}/links`. **A node's own read does
+not show them:** a node without links and one with many read the same.
 
 ```json
 {"items":[{"type":"mentions","created":1795515226123,

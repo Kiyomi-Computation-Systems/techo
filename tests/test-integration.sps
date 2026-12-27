@@ -2835,6 +2835,15 @@
                 (integer? (jget (key-by-name is "tablet") "revoked"))))
         r)))
 
+(test-equal "api: a revoked key stays in the list, with revoked set; the others' revoked is null"
+  (list (list id-a1 id-a2 id-a3 id-a4) '(null null #t null))
+  (let ((r (obs "api:keys-after")))
+    (if (ok-obs? "api:keys-after")
+        (list (ids-of "api:keys-after")
+              (map (lambda (k) (let ((v (jget k "revoked"))) (if (integer? v) #t v)))
+                   (jitems (rsp-json r))))
+        r)))
+
 (test-equal "api: regenerate answers the key and a new secret, once, with Cache-Control: no-store"
   (list 200 "no-store" #t key-members id-a1)
   (let ((r (obs "api:regenerate")))
